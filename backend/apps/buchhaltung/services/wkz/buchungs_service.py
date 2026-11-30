@@ -139,47 +139,54 @@ def _naechste_belegnr_wkz(objekt, datum: date) -> str:
     return f"{prefix}{lfd:05d}"
 
 
-def _erzeuge_sammelbuchung(objekt, datum, belegnr, verwendungszweck, wj, erstellt_von,
-                           betrag=None, haben_konto=None):
+def _buche_lieferant_ueber_kreditorkonto(
+    *, objekt, wj, jahr, kreditor, split_konten, belegnr, datum,
+    zahl_haben_konto, zahl_text, erstellt_von,
+):
     """
-    Erzeugt die Parent-Buchung (Sammelbuchung).
-    wj: Wirtschaftsjahr-Instanz (FK-Ziel von Buchung.wirtschaftsjahr).
+    Bucht einen Lieferanten-Zahlvorgang als flache Doppik über das
+    Kreditorkonto (70xxx) — ein Datensatz je Buchungssatz, ohne Parent/Teil-
+    Struktur:
+
+        je Split:  Soll <Aufwand 50xxx> / Haben 70xxx   (Verbindlichkeit)
+        Zahlung:   Soll 70xxx           / Haben <zahl_haben_konto>  (Ausgleich)
+
+    `zahl_haben_konto` ist bei Lastschrift/Bankabgang das Bank-Sachkonto
+    (18xxx), beim Überweisungs-Pfad das Clearing 13600. So erscheint der
+    Vorgang vollständig im Kreditor-Kontoblatt (Haben = Verbindlichkeit,
+    Soll = Ausgleich) und saldiert dort auf 0, während Aufwands- und
+    Bankkonto exakt wie zuvor bebucht werden.
+
+    split_konten: Liste von (soll_konto, betrag, buchungstext).
+
+    Returns (verbindlichkeit_erste, zahlung). Die Zahlung trägt die Gegenseite
+    (Bank/Clearing) und ist die Ausgleichs-/Rückgabebuchung — Aufrufer hängen
+    daran bank_match_buchung / KreditorOP.zahlung_buchung.
     """
     from apps.buchhaltung.models import Buchung
-    return Buchung.objects.create(
-        objekt=objekt,
-        buchungsdatum=datum,
-        belegdatum=datum,
-        belegnr=belegnr,
-        buchungstext=verwendungszweck,
-        verwendungszweck=verwendungszweck,
-        wirtschaftsjahr=wj,
-        wirtschaftsjahr_nr=wj.jahr if wj else None,
-        status='entwurf',
-        erstellt_von=erstellt_von,
-        betrag=betrag,
-        haben_konto=haben_konto,
-    )
+    from apps.rechnungen.services.rechnung_op_service import get_or_create_kreditor_konto
 
+    k_kreditor = get_or_create_kreditor_konto(kreditor, objekt, jahr=jahr)
+    gesamt = sum(betrag for _, betrag, _ in split_konten)
 
-def _erzeuge_teilbuchung(parent, soll_konto, haben_konto, betrag, text, erstellt_von):
-    """Erzeugt eine Teilbuchung zur Sammelbuchung."""
-    from apps.buchhaltung.models import Buchung
-    return Buchung.objects.create(
-        objekt=parent.objekt,
-        parent_buchung=parent,
-        soll_konto=soll_konto,
-        haben_konto=haben_konto,
-        betrag=betrag,
-        buchungsdatum=parent.buchungsdatum,
-        belegdatum=parent.belegdatum,
-        belegnr=parent.belegnr,
-        buchungstext=text or parent.buchungstext,
-        wirtschaftsjahr=parent.wirtschaftsjahr,
-        wirtschaftsjahr_nr=parent.wirtschaftsjahr_nr,
-        status='entwurf',
-        erstellt_von=erstellt_von,
-    )
+    def _b(soll, haben, betrag, text, verwendungszweck=''):
+        return Buchung.objects.create(
+            objekt=objekt, soll_konto=soll, haben_konto=haben, betrag=betrag,
+            buchungsdatum=datum, belegdatum=datum, belegnr=belegnr,
+            buchungstext=text, verwendungszweck=verwendungszweck,
+            wirtschaftsjahr=wj, wirtschaftsjahr_nr=jahr,
+            status='festgeschrieben', erstellt_von=erstellt_von,
+        )
+
+    # 1) Aufwand + Kreditor-Verbindlichkeit je Split: Soll Aufwand / Haben 70xxx
+    verbindlichkeit_erste = None
+    for soll_konto, betrag, text in split_konten:
+        b = _b(soll_konto, k_kreditor, betrag, text)
+        verbindlichkeit_erste = verbindlichkeit_erste or b
+
+    # 2) Zahlung/Ausgleich: Soll 70xxx / Haben Bank (bzw. Clearing)
+    zahlung = _b(k_kreditor, zahl_haben_konto, gesamt, zahl_text, verwendungszweck=zahl_text)
+    return verbindlichkeit_erste, zahlung
 
 
 # ---------------------------------------------------------------------------
@@ -277,13 +284,18 @@ def verbuche_ueberweisung_veranlasst(wkz_op, faelligkeitsdatum, user=None) -> 'B
 @transaction.atomic
 def verbuche_wkz_lastschrift_bankabgang(wkz_op, kontoumsatz, user=None) -> 'Buchung':
     """
-    Lastschrift-WKZ: Der Bankabgang aus dem camt bucht den Aufwand nach
-    Kassenprinzip und schließt die OP:
-        Soll <Aufwand je Split> / Haben Bank (18xxx)
-    Strikt im WJ des Umsatzdatums; schließt WKZ-OP + KreditorOP.
-    (Eigene, WJ-saubere Variante zu verbuche_bankabgang.)
+    Lastschrift-WKZ: Der Bankabgang aus dem camt bucht Aufwand und Zahlung
+    über das Kreditorkonto (70xxx) und schließt die OP:
+
+        je Split:  Soll <Aufwand> / Haben 70xxx
+        Zahlung:   Soll 70xxx     / Haben Bank (18xxx)
+
+    Bei Lastschrift ist das Geld bereits abgeflossen — die Zahlung geht direkt
+    gegen die Bank (kein Clearing 13600). Strikt im WJ des Umsatzdatums;
+    schließt WKZ-OP + KreditorOP.
+
+    Returns: die Zahlungs-/Ausgleichsbuchung (trägt die Bank-Seite).
     """
-    from apps.buchhaltung.models import Buchung
     from apps.konten.models import Konto
     from apps.objekte.models import Wirtschaftsjahr
 
@@ -310,39 +322,34 @@ def verbuche_wkz_lastschrift_bankabgang(wkz_op, kontoumsatz, user=None) -> 'Buch
         raise ValueError(f'Vorlage {vorlage.id} hat keine Splits — Verbuchung nicht möglich.')
     belegnr = _naechste_belegnr_wkz(objekt, datum)
     erstellt_von = user or _system_user()
-    gesamt = sum(s.betrag for s in splits)
-    text = f"{vorlage.bezeichnung} {wkz_op.periode_von.strftime('%m/%Y')} — Lastschrift-Bankabgang"
+    periode = wkz_op.periode_von.strftime('%m/%Y')
+    split_konten = [
+        (_k(s.kontonummer), s.betrag,
+         f"{vorlage.bezeichnung} {periode} — {s.bezeichnung or s.kontonummer}")
+        for s in splits
+    ]
+    zahl_text = f"{vorlage.bezeichnung} {periode} — Lastschrift (Ausgleich Kreditor)"
 
-    parent = Buchung.objects.create(
-        objekt=objekt, betrag=gesamt, soll_konto=None, haben_konto=bank,
-        buchungsdatum=datum, belegdatum=datum, belegnr=belegnr,
-        buchungstext=text, verwendungszweck=text,
-        wirtschaftsjahr=wj, wirtschaftsjahr_nr=jahr,
-        status='festgeschrieben', erstellt_von=erstellt_von,
+    verbindlichkeit, zahlung = _buche_lieferant_ueber_kreditorkonto(
+        objekt=objekt, wj=wj, jahr=jahr, kreditor=vorlage.kreditor,
+        split_konten=split_konten, belegnr=belegnr, datum=datum,
+        zahl_haben_konto=bank, zahl_text=zahl_text, erstellt_von=erstellt_von,
     )
-    for s in splits:
-        Buchung.objects.create(
-            objekt=objekt, parent_buchung=parent,
-            soll_konto=_k(s.kontonummer), haben_konto=None, betrag=s.betrag,
-            buchungsdatum=datum, belegdatum=datum, belegnr=belegnr,
-            buchungstext=s.bezeichnung or text,
-            wirtschaftsjahr=wj, wirtschaftsjahr_nr=jahr,
-            status='festgeschrieben', erstellt_von=erstellt_von,
-        )
 
     wkz_op.status = 'bankabgang_erfolgt'
-    wkz_op.bank_match_buchung = parent
+    wkz_op.bank_match_buchung = zahlung
     wkz_op.save(update_fields=['status', 'bank_match_buchung'])
     kop = wkz_op.kreditor_op
     if kop:
         kop.betrag_offen = Decimal('0')
         kop.status = 'bezahlt'
-        kop.zahlung_buchung = parent
-        kop.save(update_fields=['betrag_offen', 'status', 'zahlung_buchung'])
+        kop.buchung = kop.buchung or verbindlichkeit
+        kop.zahlung_buchung = zahlung
+        kop.save(update_fields=['betrag_offen', 'status', 'buchung', 'zahlung_buchung'])
 
-    logger.info('WKZ-Lastschrift-Bankabgang: WKZ-OP %s, %s €, WJ %s (Soll Aufwand / Haben %s)',
-                wkz_op.id, gesamt, jahr, bank.kontonummer)
-    return parent
+    logger.info('WKZ-Lastschrift-Bankabgang: WKZ-OP %s, %s €, WJ %s über Kreditorkonto (Haben %s)',
+                wkz_op.id, zahlung.betrag, jahr, bank.kontonummer)
+    return zahlung
 
 
 @transaction.atomic
@@ -352,16 +359,15 @@ def verbuche_bankabgang(wkz_op, kontoumsatz, user=None) -> 'Buchung':
     Splits werden gegen das aktive WJ (= buchungsjahr) über kontonummer aufgelöst.
 
     Buchungsbeispiel (Stadtwerke Q2 2026, 850 €):
-        Soll  50100  Wasser              450,00
-        Soll  50200  Müllabfuhr          280,00
-        Haben 18000  Bank Bewirtschaftung 850,00
+        Soll  50100  Wasser               450,00   / Haben 70xxx Kreditor
+        Soll  50200  Müllabfuhr           280,00   / Haben 70xxx Kreditor
+        Soll  70xxx  Kreditor             850,00   / Haben 18000 Bank
 
-    Returns: die erzeugte Parent-Buchung
+    Returns: die Zahlungs-/Ausgleichsbuchung (trägt die Bank-Seite).
     """
     vorlage = wkz_op.vorlage
     objekt = vorlage.objekt
     bank_datum = kontoumsatz.buchungsdatum
-    bank_betrag = abs(kontoumsatz.betrag)
 
     wj_jahr = bestimme_aktives_wj(objekt, bank_datum)
     wj = _hole_wirtschaftsjahr(objekt, wj_jahr)
@@ -372,52 +378,40 @@ def verbuche_bankabgang(wkz_op, kontoumsatz, user=None) -> 'Buchung':
     if not splits:
         raise ValueError(f"Vorlage {vorlage.id} hat keine Splits — Verbuchung nicht möglich.")
 
-    split_konten = []
-    for split in splits:
-        konto = _finde_konto(objekt, split.kontonummer, jahr=bank_datum.year)
-        split_konten.append((split, konto))
-
-    verwendungszweck = (
-        f"{vorlage.bezeichnung} "
-        f"{wkz_op.periode_von.strftime('%m/%Y')}–{wkz_op.periode_bis.strftime('%m/%Y')}"
-    )
+    periode = f"{wkz_op.periode_von.strftime('%m/%Y')}–{wkz_op.periode_bis.strftime('%m/%Y')}"
+    split_konten = [
+        (_finde_konto(objekt, split.kontonummer, jahr=bank_datum.year), split.betrag,
+         f"{vorlage.bezeichnung} {periode} — {split.bezeichnung or split.kontonummer}")
+        for split in splits
+    ]
     belegnr = _naechste_belegnr_wkz(objekt, bank_datum)
     erstellt_von = user or _system_user()
+    zahl_text = f"{vorlage.bezeichnung} {periode} — Bankabgang (Ausgleich Kreditor)"
 
-    # Sammelbuchung anlegen
-    parent = _erzeuge_sammelbuchung(
-        objekt, bank_datum, belegnr, verwendungszweck, wj, erstellt_von,
-        betrag=bank_betrag, haben_konto=bank_konto,
+    verbindlichkeit, zahlung = _buche_lieferant_ueber_kreditorkonto(
+        objekt=objekt, wj=wj, jahr=wj_jahr, kreditor=vorlage.kreditor,
+        split_konten=split_konten, belegnr=belegnr, datum=bank_datum,
+        zahl_haben_konto=bank_konto, zahl_text=zahl_text, erstellt_von=erstellt_von,
     )
-
-    # Teilbuchungen je Split
-    for split, soll_konto in split_konten:
-        _erzeuge_teilbuchung(
-            parent=parent,
-            soll_konto=soll_konto,
-            haben_konto=None,
-            betrag=split.betrag,
-            text=split.bezeichnung,
-            erstellt_von=erstellt_von,
-        )
 
     # WKZ-OP abschließen
     wkz_op.status = 'bankabgang_erfolgt'
-    wkz_op.bank_match_buchung = parent
+    wkz_op.bank_match_buchung = zahlung
     wkz_op.save(update_fields=['status', 'bank_match_buchung'])
 
     # KreditorOP ausgleichen
     op = wkz_op.kreditor_op
     op.betrag_offen = Decimal('0')
     op.status = 'bezahlt'
-    op.zahlung_buchung = parent
-    op.save(update_fields=['betrag_offen', 'status', 'zahlung_buchung'])
+    op.buchung = op.buchung or verbindlichkeit
+    op.zahlung_buchung = zahlung
+    op.save(update_fields=['betrag_offen', 'status', 'buchung', 'zahlung_buchung'])
 
     logger.info(
-        "WKZ Bankabgang verbucht: WKZ-OP %s, Buchung %s, Betrag %s, WJ %s",
-        wkz_op.id, parent.id, bank_betrag, wj_jahr
+        "WKZ Bankabgang verbucht: WKZ-OP %s, Zahlung %s, Betrag %s, WJ %s über Kreditorkonto",
+        wkz_op.id, zahlung.id, zahlung.betrag, wj_jahr
     )
-    return parent
+    return zahlung
 
 
 @transaction.atomic
@@ -430,6 +424,9 @@ def verbuche_mit_anpassung(
 
     splits_override: {kontonummer: Decimal-Betrag, ...}
     SUM(splits_override) muss == abs(kontoumsatz.betrag) sein.
+
+    Bucht wie verbuche_bankabgang über das Kreditorkonto (70xxx).
+    Returns: die Zahlungs-/Ausgleichsbuchung (trägt die Bank-Seite).
     """
     bank_betrag = abs(kontoumsatz.betrag)
     summe = sum(Decimal(str(v)) for v in splits_override.values())
@@ -446,36 +443,27 @@ def verbuche_mit_anpassung(
     wj = _hole_wirtschaftsjahr(objekt, wj_jahr)
     bank_konto = _bestimme_bank_sachkonto(kontoumsatz, objekt)
 
+    periode = f"{wkz_op.periode_von.strftime('%m/%Y')}–{wkz_op.periode_bis.strftime('%m/%Y')}"
     # Split-Konten auflösen
     split_konten = []
     for kontonummer, betrag in splits_override.items():
         konto = _finde_konto(objekt, str(kontonummer), jahr=bank_datum.year)
-        split_konten.append((konto, Decimal(str(betrag))))
-
-    verwendungszweck = (
-        f"{vorlage.bezeichnung} "
-        f"{wkz_op.periode_von.strftime('%m/%Y')}–{wkz_op.periode_bis.strftime('%m/%Y')}"
-    )
-    belegnr = _naechste_belegnr_wkz(objekt, bank_datum)
-
-    parent = _erzeuge_sammelbuchung(
-        objekt, bank_datum, belegnr, verwendungszweck, wj, user,
-        betrag=bank_betrag, haben_konto=bank_konto,
-    )
-
-    for konto, betrag in split_konten:
-        _erzeuge_teilbuchung(
-            parent=parent,
-            soll_konto=konto,
-            haben_konto=None,
-            betrag=betrag,
-            text=konto.kontoname if hasattr(konto, 'kontoname') else '',
-            erstellt_von=user,
+        split_konten.append(
+            (konto, Decimal(str(betrag)),
+             f"{vorlage.bezeichnung} {periode} — {konto.kontoname}")
         )
+    belegnr = _naechste_belegnr_wkz(objekt, bank_datum)
+    zahl_text = f"{vorlage.bezeichnung} {periode} — Bankabgang/Anpassung (Ausgleich Kreditor)"
+
+    verbindlichkeit, zahlung = _buche_lieferant_ueber_kreditorkonto(
+        objekt=objekt, wj=wj, jahr=wj_jahr, kreditor=vorlage.kreditor,
+        split_konten=split_konten, belegnr=belegnr, datum=bank_datum,
+        zahl_haben_konto=bank_konto, zahl_text=zahl_text, erstellt_von=user,
+    )
 
     abweichung = bank_betrag - vorlage.betrag_gesamt
     wkz_op.status = 'abweichend_geklaert'
-    wkz_op.bank_match_buchung = parent
+    wkz_op.bank_match_buchung = zahlung
     wkz_op.abweichung_betrag = abweichung
     wkz_op.klaerungs_grund = f"Anpassung beim Bank-Match durch {user}"
     wkz_op.save(update_fields=[
@@ -485,14 +473,15 @@ def verbuche_mit_anpassung(
     op = wkz_op.kreditor_op
     op.betrag_offen = Decimal('0')
     op.status = 'bezahlt'
-    op.zahlung_buchung = parent
-    op.save(update_fields=['betrag_offen', 'status', 'zahlung_buchung'])
+    op.buchung = op.buchung or verbindlichkeit
+    op.zahlung_buchung = zahlung
+    op.save(update_fields=['betrag_offen', 'status', 'buchung', 'zahlung_buchung'])
 
     logger.info(
-        "WKZ Bankabgang mit Anpassung verbucht: WKZ-OP %s, Abweichung %s, durch %s",
+        "WKZ Bankabgang mit Anpassung verbucht: WKZ-OP %s, Abweichung %s, durch %s über Kreditorkonto",
         wkz_op.id, abweichung, user
     )
-    return parent
+    return zahlung
 
 
 def _system_user():
