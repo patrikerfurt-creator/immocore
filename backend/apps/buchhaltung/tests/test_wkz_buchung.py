@@ -26,9 +26,11 @@ from apps.buchhaltung.services.wkz.op_generator_service import erzeuge_einzelnen
 from apps.buchhaltung.services.wkz.buchungs_service import (
     verbuche_bankabgang,
     verbuche_mit_anpassung,
+    verbuche_wkz_lastschrift_bankabgang,
     bestimme_aktives_wj,
     KontoNichtImWJException,
 )
+from apps.rechnungen.services.rechnung_op_service import get_or_create_kreditor_konto
 
 User = get_user_model()
 
@@ -140,12 +142,47 @@ class BuchungErzeugenTest(TestCase):
         self.assertEqual(kreditor_op.status, 'bezahlt')
         self.assertEqual(kreditor_op.betrag_offen, Decimal('0'))
 
-    def test_teilbuchungen_pro_split(self):
-        """Für 2 Splits müssen 2 Teilbuchungen entstehen."""
+    def test_doppik_ueber_kreditorkonto(self):
+        """Für 2 Splits: 2 Verbindlichkeiten (Haben 70xxx) + 1 Ausgleich (Soll 70xxx);
+        Kreditorkonto saldiert auf 0, keine Parent/Teil-Struktur mehr."""
+        from django.db.models import Sum
         ku = _kontoumsatz(self.bankkonto, self.objekt)
-        buchung = verbuche_bankabgang(self.wkz_op, ku, user=self.user)
-        teilbuchungen = buchung.teilbuchungen.all()
-        self.assertEqual(teilbuchungen.count(), 2)
+        zahlung = verbuche_bankabgang(self.wkz_op, ku, user=self.user)
+        k_kreditor = get_or_create_kreditor_konto(self.kreditor, self.objekt, jahr=2026)
+
+        # Rückgabe = Ausgleichsbuchung: Soll 70xxx / Haben Bank
+        self.assertEqual(zahlung.soll_konto, k_kreditor)
+        self.assertEqual(zahlung.haben_konto, self.k18000)
+
+        # Je Split eine Verbindlichkeit: Soll Aufwand / Haben 70xxx
+        verb = Buchung.objects.filter(haben_konto=k_kreditor, belegnr=zahlung.belegnr)
+        self.assertEqual(verb.count(), 2)
+        self.assertEqual({b.soll_konto for b in verb}, {self.k50100, self.k50200})
+
+        # Kreditorkonto saldiert auf 0 (Haben Verbindlichkeiten == Soll Ausgleich)
+        soll = Buchung.objects.filter(soll_konto=k_kreditor).aggregate(s=Sum('betrag'))['s']
+        haben = Buchung.objects.filter(haben_konto=k_kreditor).aggregate(s=Sum('betrag'))['s']
+        self.assertEqual(soll, haben)
+
+        # Keine Sammelbuchung/Teilbuchungen mehr
+        self.assertEqual(zahlung.teilbuchungen.count(), 0)
+        self.assertFalse(Buchung.objects.filter(belegnr=zahlung.belegnr,
+                                                parent_buchung__isnull=False).exists())
+
+    def test_lastschrift_bucht_ueber_kreditorkonto(self):
+        """Lastschrift-Pfad bebucht ebenfalls das Kreditorkonto (war zuvor leer)."""
+        ku = _kontoumsatz(self.bankkonto, self.objekt)
+        zahlung = verbuche_wkz_lastschrift_bankabgang(self.wkz_op, ku, user=self.user)
+        k_kreditor = get_or_create_kreditor_konto(self.kreditor, self.objekt, jahr=2026)
+        self.assertEqual(zahlung.soll_konto, k_kreditor)
+        self.assertEqual(zahlung.haben_konto, self.k18000)
+        # Verbindlichkeiten je Split auf dem Kreditorkonto sichtbar
+        self.assertEqual(
+            Buchung.objects.filter(haben_konto=k_kreditor, belegnr=zahlung.belegnr).count(), 2
+        )
+        # op.buchung ist jetzt gesetzt (vorher None)
+        self.wkz_op.kreditor_op.refresh_from_db()
+        self.assertIsNotNone(self.wkz_op.kreditor_op.buchung)
 
     def test_wirtschaftsjahr_korrekt(self):
         ku = _kontoumsatz(self.bankkonto, self.objekt, datum=date(2026, 4, 1))
