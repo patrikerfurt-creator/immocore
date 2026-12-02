@@ -23,7 +23,7 @@ const BA_FALLBACK = [
   { kontoart: '.900', bezeichnung: 'Hausgeld lfd.' },
   { kontoart: '.911', bezeichnung: '1. Rücklage' },
   { kontoart: '.912', bezeichnung: '2. Rücklage' },
-  { kontoart: '.940', bezeichnung: 'Sonderumlage' },
+  { kontoart: '.930', bezeichnung: 'Sonderumlage' },
 ]
 
 
