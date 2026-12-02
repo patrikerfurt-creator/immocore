@@ -876,6 +876,15 @@ class EVVersandprotokoll(models.Model):
         help_text='Docker-Pfad der abgelegten PDF (unter MEDIA_ROOT/epost/…), '
                   'nie ein Host- oder Windows-Pfad.',
     )
+    dokument = models.ForeignKey(
+        'dokumente.Dokument', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='ev_versandprotokolle',
+        help_text='Das personalisierte Einladungsschreiben, das für diesen '
+                  'Empfänger abgelegt wurde (Personenbezug → Eigentümerakte). '
+                  'Nur bei erfolgreichem Versand gesetzt; SET_NULL, damit das '
+                  'Protokoll als Nachweis auch dann bestehen bleibt, wenn das '
+                  'Dokument später entfernt wird.',
+    )
     fehlertext = models.TextField(blank=True, default='')
     versendet_am = models.DateTimeField(auto_now_add=True)
     versendet_von = models.ForeignKey(

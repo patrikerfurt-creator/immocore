@@ -422,14 +422,69 @@ def epost_verzeichnis(ev) -> Path:
     return Path(settings.MEDIA_ROOT) / EPOST_UNTERORDNER / f'EV_{ev.id}_{datum}'
 
 
-def _schreibe_epost(ev, teilnehmer, ordner: Path) -> Path:
-    """Schreibt die personalisierte PDF für einen Postempfänger."""
+def _schreibe_epost(teilnehmer, ordner: Path, pdf_bytes: bytes) -> Path:
+    """Schreibt die (bereits gerenderte) personalisierte PDF für einen Postempfänger.
+
+    Die lose Datei im ``epost``-Ordner bleibt der Weg fürs manuelle Druck-/
+    Kuvertier-Handling; die revisionssichere Ablage in der Eigentümerakte
+    besorgt ``_lege_persoenliche_einladung_ab`` aus denselben Bytes.
+    """
     person = teilnehmer.person.zustell_adressat()
-    pdf_bytes = rendere_einladung(ev, empfaenger=teilnehmer)
     name = slugify(f'{person.nachname}-{person.vorname}') or slugify(person.name) or 'empfaenger'
     pfad = ordner / f'{name}_Einladung.pdf'
     pfad.write_bytes(pdf_bytes)
     return pfad
+
+
+def _hat_anschrift(person) -> bool:
+    """Postanschrift in den Einzelfeldern vorhanden (wie vom Anschreiben verlangt)."""
+    return any((getattr(person, feld) or '').strip() for feld in ('strasse', 'plz', 'ort'))
+
+
+def _email_pdf(ev, teilnehmer, zusteller) -> bytes:
+    """PDF für den E-Mail-Versand: personalisiert, wenn eine Anschrift vorliegt.
+
+    Das Anschreiben trägt ein Anschriftfeld (Straße/PLZ/Ort). E-Mail-Empfänger
+    ohne Postanschrift können es nicht erhalten — für sie geht (und in die Akte
+    kommt) die neutrale Fassung ("An die Wohnungseigentümer"), statt den Versand
+    scheitern zu lassen. EPost braucht ohnehin eine Anschrift und bleibt immer
+    personalisiert.
+    """
+    if _hat_anschrift(zusteller):
+        return rendere_einladung(ev, empfaenger=teilnehmer)
+    return rendere_einladung(ev)
+
+
+def _persoenlicher_dateiname(ev, person) -> str:
+    """Dateiname der personenbezogenen Ablage — nach dem Eigentümer, nicht dem Zusteller."""
+    name = slugify(f'{person.nachname}-{person.vorname}') or slugify(person.name) or 'eigentuemer'
+    return f'Einladung_EV_{ev.termin:%Y-%m-%d}_{name}.pdf'
+
+
+def _lege_persoenliche_einladung_ab(ev, person, pdf_bytes: bytes, versendet_von) -> Dokument:
+    """Legt das tatsächlich versendete persönliche Schreiben als Dokument der Person ab.
+
+    Personenbezug (``person=…``, sonst KEIN Kontext-FK) ist der Grund, dass es in
+    der Eigentümerakte erscheint (Regel 1: personenbezogen, zeitunabhängig) — anders
+    als die neutrale Fassung, die als ein Dokument je EV am Objekt in der Hausakte
+    liegt. ``dokument_datum`` = Versanddatum für die zeitliche Abgrenzung der Akte.
+
+    Owner-Regel B-Hybrid: ausschließlich ``person``, nie zusätzlich objekt/einheit.
+    """
+    dateiname = _persoenlicher_dateiname(ev, person)
+    return Dokument.objects.create(
+        datei=ContentFile(pdf_bytes, name=dateiname),
+        dateiname=dateiname,
+        kategorie='EV-Einladung',
+        dokument_typ='korrespondenz',
+        beschreibung=(
+            f'Persönliche Einladung zur Eigentümerversammlung am '
+            f'{ev.termin:%d.%m.%Y} — {person.name}'
+        ),
+        dokument_datum=timezone.localdate(),
+        person=person,
+        hochgeladen_von=versendet_von,
+    )
 
 
 def _schreibe_epost_csv(ordner: Path, zeilen: list) -> Path:
@@ -505,8 +560,9 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
     # EPost/Portal bleiben unberührt — ein noch nicht "live" geschaltetes Objekt
     # kann weiterhin per Brief geladen werden.
     objekt_freigeschaltet = bool(ev.objekt_id and ev.objekt.mailversand_aktiv)
-    pdf_bytes = beleg_service.dokument_pfad(ev.einladungs_pdf).read_bytes()
-    dateiname = ev.einladungs_pdf.dateiname
+    # Versendet und abgelegt wird je Empfänger die PERSONALISIERTE Fassung
+    # (gleiche Bytes für Mailanhang/EPost-Datei und die Eigentümerakte-Ablage) —
+    # die neutrale Objekt-Fassung bleibt als ein Dokument je EV in der Hausakte.
 
     teilnehmer_nach_id = {
         str(t.id): t for t in ev.teilnehmer.select_related(
@@ -533,6 +589,7 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
         fehlertext = ''
         empfaenger = eintrag['empfaenger']
         epost_pfad = ''
+        dokument = None
 
         try:
             if kanal == 'portal':
@@ -562,7 +619,14 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
                         '— es wurde nichts versendet.'
                     )
                 else:
-                    _versende_mail(ev, teilnehmer, empfaenger, pdf_bytes, dateiname)
+                    persoenlich = _email_pdf(ev, teilnehmer, zusteller)
+                    _versende_mail(
+                        ev, teilnehmer, empfaenger, persoenlich,
+                        _persoenlicher_dateiname(ev, person),
+                    )
+                    dokument = _lege_persoenliche_einladung_ab(
+                        ev, person, persoenlich, versendet_von,
+                    )
             elif kanal == 'epost':
                 if not (zusteller.adresse or '').strip():
                     status = 'uebersprungen'
@@ -571,8 +635,12 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
                     if epost_ordner is None:
                         epost_ordner = epost_verzeichnis(ev)
                         epost_ordner.mkdir(parents=True, exist_ok=True)
-                    pfad = _schreibe_epost(ev, teilnehmer, epost_ordner)
+                    persoenlich = rendere_einladung(ev, empfaenger=teilnehmer)
+                    pfad = _schreibe_epost(teilnehmer, epost_ordner, persoenlich)
                     epost_pfad = str(pfad)
+                    dokument = _lege_persoenliche_einladung_ab(
+                        ev, person, persoenlich, versendet_von,
+                    )
                     empfaenger = (zusteller.adresse or '').replace('\n', ', ')
                     epost_zeilen.append([
                         zusteller.name, empfaenger,
@@ -591,6 +659,7 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
             ev=ev, person=person, kanal=kanal, status=status,
             empfaenger=empfaenger[:255], epost_pfad=epost_pfad[:500],
             fehlertext=fehlertext, versendet_von=versendet_von,
+            dokument=dokument,
         )
 
         if status == 'erfolgreich':
