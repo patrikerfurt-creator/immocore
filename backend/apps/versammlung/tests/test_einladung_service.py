@@ -25,6 +25,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from apps.dokumente.models import Dokument
+from apps.dokumente.services import akten_service
 from apps.versammlung.models import EVVersandprotokoll
 from apps.versammlung.services import (
     einladung_service, ev_service, stimmkraft_service, tagesordnung_service,
@@ -454,6 +455,49 @@ class VersandTest(TestCase):
         einladung_service.versende_einladungen(self.ev, self.user)
         self.assertEqual(
             EVVersandprotokoll.objects.filter(ev=self.ev, person=self.mailer).count(), 2,
+        )
+
+    def test_persoenliches_schreiben_landet_in_der_eigentuemerakte(self):
+        # Kern des Fixes: je erfolgreichem Empfänger ein personenbezogenes
+        # Dokument, das in seiner Eigentümerakte erscheint (E-Mail UND EPost).
+        self._pdf()
+        einladung_service.versende_einladungen(self.ev, self.user)
+
+        protokolle = {
+            p.person_id: p for p in EVVersandprotokoll.objects.filter(ev=self.ev)
+        }
+        for person in (self.mailer, self.poster):
+            protokoll = protokolle[person.id]
+            self.assertEqual(protokoll.status, 'erfolgreich')
+            self.assertIsNotNone(
+                protokoll.dokument, f'{person.name}: kein abgelegtes Schreiben',
+            )
+            dokument = protokoll.dokument
+            # Owner-Regel B-Hybrid: ausschließlich person, kein Objekt-/Einheit-FK.
+            self.assertEqual(dokument.person_id, person.id)
+            self.assertIsNone(dokument.objekt_id)
+            self.assertIsNone(dokument.einheit_id)
+            self.assertEqual(dokument.kategorie, 'EV-Einladung')
+            # Und es ist über die Eigentümerakte-Sicht auffindbar.
+            akte = akten_service.eigentuemerakte(person)
+            self.assertIn(dokument.id, set(akte.values_list('id', flat=True)))
+
+    def test_uebersprungener_versand_legt_kein_dokument_ab(self):
+        # Gesperrtes Objekt: der Mailempfänger wird übersprungen — dann darf
+        # auch kein Akteneintrag entstehen, der eine Zustellung vortäuscht.
+        self.objekt.mailversand_aktiv = False
+        self.objekt.save(update_fields=['mailversand_aktiv'])
+        self._pdf()
+        einladung_service.versende_einladungen(self.ev, self.user)
+
+        protokoll = EVVersandprotokoll.objects.get(
+            ev=self.ev, person=self.mailer, kanal='email',
+        )
+        self.assertEqual(protokoll.status, 'uebersprungen')
+        self.assertIsNone(protokoll.dokument)
+        self.assertFalse(
+            Dokument.objects.filter(person=self.mailer).exists(),
+            'Für einen übersprungenen Empfänger wurde ein Dokument abgelegt.',
         )
 
 
