@@ -54,13 +54,19 @@ ZWEI_STELLEN = Decimal('0.01')
 
 def berechne_hausgeld_soll(ev: EigentumsVerhaeltnis, wj) -> Decimal:
     """
-    Summe aller Hausgeld-Sollstellungen des EV im Wirtschaftsjahr —
+    Summe der Vorauszahlungs-Sollstellungen des EV im Wirtschaftsjahr —
     unabhängig vom Zahlungsstatus (Soll-Prinzip, nicht Ist; Spec Kap. 4.2).
     Enthält auch Nachhol-Sollstellungen aus Eigentümerwechsel.
+
+    Enthält neben dem Hausgeld (Abrechnungsart 900) auch die **Sonderumlage**
+    (Abrechnungsart 930): die Sonderumlage wird bei der Abrechnungsspitze wie
+    das Hausgeld-Soll behandelt (ihr Soll mindert die Nachzahlung bzw. erhöht
+    das Guthaben) und auf der Soll-Seite NICHT separat ausgewiesen. Separat
+    ausgewiesen wird nur die Zahlung (Kontoauszug, Abrechnungsart 930).
     """
     return HausgeldSollstellung.objects.filter(
         eigentumsverhaeltnis=ev,
-        sollstellungs_typ='hausgeld',
+        sollstellungs_typ__in=('hausgeld', 'sonderumlage'),
         periode__gte=wj.beginn_datum,
         periode__lte=wj.ende_datum,
         storniert_am__isnull=True,
