@@ -10,9 +10,33 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
-            model_name='objekt',
-            name='auto_verbuchen_aktiv',
-            field=models.BooleanField(default=True, help_text='Eindeutig erkannte Bankbuchungen (Konfidenz 1.0) automatisch ins Hauptbuch übernehmen.', verbose_name='Auto-Verbuchen aktiv (E-Banking)'),
+        # auto_verbuchen_aktiv wird bereits von 0016_objekt_pipeline_felder
+        # (idempotent) angelegt. Die beiden Migrationen liegen auf verzweigten
+        # Ästen der objekte-Historie; ihre Reihenfolge ist nicht gepinnt. Läuft
+        # 0016_pipeline zuerst, existiert die Spalte hier schon und ein nacktes
+        # AddField scheitert ("column already exists"). Darum auch hier idempotent
+        # (State unverändert, DB-Operation per RunSQL mit duplicate_column-Guard).
+        migrations.SeparateDatabaseAndState(
+            state_operations=[
+                migrations.AddField(
+                    model_name='objekt',
+                    name='auto_verbuchen_aktiv',
+                    field=models.BooleanField(default=True, help_text='Eindeutig erkannte Bankbuchungen (Konfidenz 1.0) automatisch ins Hauptbuch übernehmen.', verbose_name='Auto-Verbuchen aktiv (E-Banking)'),
+                ),
+            ],
+            database_operations=[
+                migrations.RunSQL(
+                    sql="""
+                        DO $$
+                        BEGIN
+                            ALTER TABLE objekte_objekt
+                                ADD COLUMN auto_verbuchen_aktiv BOOLEAN NOT NULL DEFAULT TRUE;
+                        EXCEPTION WHEN duplicate_column THEN
+                            NULL;
+                        END $$;
+                    """,
+                    reverse_sql=migrations.RunSQL.noop,
+                ),
+            ],
         ),
     ]
