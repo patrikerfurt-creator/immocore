@@ -31,6 +31,24 @@ def _versammlung(s):
     return ev
 
 
+def _sonderumlage(s):
+    """Sonderumlage mit zwei Raten und dem Anteil des Szenario-EV (Gruppe ``sonderumlage``)."""
+    from apps.abrechnung_wp.models import Sonderumlage, SonderumlageAnteil, SonderumlageRate
+    from apps.objekte.models import Verteilerschluessel, Wirtschaftsjahr
+    su = Sonderumlage.objects.create(
+        objekt=s.objekt, bezeichnung='Dach', betrag_gesamt=Decimal('1000.00'), erstellt_von=s.ersteller,
+        wirtschaftsjahr=Wirtschaftsjahr.objects.create(objekt=s.objekt, jahr=2027, beginn_monat=1),
+        verteilerschluessel=Verteilerschluessel.objects.create(
+            objekt=s.objekt, schluessel='010', bezeichnung='MEA', vs_typ='mea'),
+    )
+    for nr, monat in ((1, 3), (2, 6)):
+        SonderumlageRate.objects.create(
+            sonderumlage=su, nr=nr, faellig_am=date(2027, monat, 1), anteil_prozent=Decimal('50.00'))
+    SonderumlageAnteil.objects.create(
+        sonderumlage=su, eigentumsverhaeltnis=s.ev, betrag_anteil=Decimal('333.33'))
+    return su
+
+
 def _kontext(anlass, s, **extra):
     """Kontext mit allen Referenzen des Szenarios; ``extra`` übersteuert."""
     refs = dict(
@@ -41,6 +59,8 @@ def _kontext(anlass, s, **extra):
     )
     if anlass == 'etv_einladung':
         refs['versammlung'] = _versammlung(s)
+    if anlass == 'sonderumlage':
+        refs['sonderumlage'] = _sonderumlage(s)
     refs.update(extra)
     return kontext_service.baue_kontext(anlass, **refs)
 
@@ -75,6 +95,7 @@ class RegistryMetadatenTest(APITestCase):
         self.assertEqual(gruppen('etv_einladung'), alle | {'ev', 'versammlung'})
         self.assertEqual(gruppen('eigentuemer_allgemein'), alle | {'ev'})
         self.assertEqual(gruppen('vorgang_antwort'), alle | {'vorgang'})
+        self.assertEqual(gruppen('sonderumlage'), alle | {'ev', 'sonderumlage'})
 
     def test_eingabefelder_erweitern_die_gruppe_eingabe(self):
         namen = registry.dokumentierte_namen(

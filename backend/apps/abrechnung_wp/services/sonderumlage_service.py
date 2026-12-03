@@ -156,12 +156,31 @@ def _rate_betraege(betrag_anteil: Decimal, raten: list) -> list:
     return betraege
 
 
+ANSCHREIBEN_ERHEBBAR = ('freigegeben', 'versendet', 'teilweise_fehler')
+
+
+@transaction.atomic
+def erzeuge_anschreiben(su: Sonderumlage, version, user, empfaenger_filter=None):
+    """Erzeugt den Serienlauf (Anschreiben) mit Pro-EV-Betrag; Entwurf -> Anschreiben."""
+    if su.status not in ('entwurf', 'anschreiben', 'beschlossen'):
+        raise ValidationError(f"Für eine Sonderumlage mit Status '{su.status}' ist kein Anschreiben möglich.")
+    from apps.korrespondenz.services import serienlauf_service
+    lauf = serienlauf_service.starte(
+        version, su.objekt, empfaenger_filter=empfaenger_filter, eingabewerte={},
+        unterzeichner=user, user=user, sonderumlage=su,
+    )
+    if su.status == 'entwurf':
+        su.status = 'anschreiben'
+        su.save(update_fields=['status'])
+    return lauf
+
+
 @transaction.atomic
 def erhebe(su: Sonderumlage, user) -> Sonderumlage:
     if not _ist_beschlossen(su):
         raise ValidationError("Sonderumlage ist nicht beschlossen")
-    # TODO Phase 4 (R5): Anschreiben-Gate hier einhängen (Status 'anschreiben'
-    # bzw. Anschreiben versendet). Phase 3 blockiert bewusst nicht darauf.
+    if not su.serienlaeufe.filter(status__in=ANSCHREIBEN_ERHEBBAR).exists():
+        raise ValidationError("Vor der Erhebung muss ein Anschreiben erstellt und freigegeben sein (R5).")
 
     raten = list(su.raten.order_by('nr'))
     if not raten:

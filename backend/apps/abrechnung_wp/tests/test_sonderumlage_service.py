@@ -11,6 +11,7 @@ from apps.abrechnung_wp.models import Sonderumlage
 from apps.abrechnung_wp.services import sonderumlage_service as svc
 from apps.buchhaltung.models import Buchungsart, HausgeldSollstellung, HausgeldSollstellungslauf
 from apps.buchhaltung.services.sollstellung_service import lege_sonderumlage_sollstellung_an
+from apps.korrespondenz.models import Serienlauf, Vorlage, VorlagenVersion
 from apps.objekte.models import (
     Einheit, Objekt, Verteilerschluessel, VerteilerschluesselWert, Wirtschaftsjahr,
 )
@@ -68,6 +69,23 @@ class SonderumlageServiceTest(TestCase):
         su = self._entwurf(**kw)
         return svc.binde_beschluss(su, beschluss_datum=date(2026, 2, 1), beschluss_top='TOP 3')
 
+    def _anschreiben(self, su, status='freigegeben'):
+        """Freigegebener Serienlauf (R5-Gate); der echte Lauf wird im Kontext-Test geprüft."""
+        vorlage = Vorlage.objects.create(
+            code=f'su-{Vorlage.objects.count()}', bezeichnung='SU', anlass='sonderumlage',
+            einzeln_bearbeitbar=True,
+        )
+        version = VorlagenVersion.objects.create(
+            vorlage=vorlage, version=1, betreff='Sonderumlage', inhalt=[], status='freigegeben',
+        )
+        return Serienlauf.objects.create(
+            vorlage_version=version, objekt=su.objekt, status=status, sonderumlage=su,
+        )
+
+    def _erhebe(self, su):
+        self._anschreiben(su)
+        return svc.erhebe(su, self.user)
+
     # --- Verteilung -------------------------------------------------------
     def test_restcent_auf_groessten_anteil_summe_exakt(self):
         sim = svc.simuliere(self.objekt, D('100.00'), self.vs, self.wj, RATE_100)
@@ -111,8 +129,24 @@ class SonderumlageServiceTest(TestCase):
             svc.erhebe(su, self.user)
         self.assertEqual(HausgeldSollstellung.objects.count(), 0)
 
+    def test_erhebe_ohne_anschreiben_wirft_r5(self):
+        su = self._beschlossen()
+        with self.assertRaisesMessage(ValidationError, 'R5'):
+            svc.erhebe(su, self.user)
+        self._anschreiben(su, status='zur_pruefung')   # nicht freigegeben reicht nicht
+        with self.assertRaisesMessage(ValidationError, 'R5'):
+            svc.erhebe(su, self.user)
+        self.assertEqual(HausgeldSollstellung.objects.count(), 0)
+
+    def test_erhebe_mit_freigegebenem_anschreiben_laeuft(self):
+        su = self._beschlossen()
+        self._anschreiben(su)
+        svc.erhebe(su, self.user)
+        self.assertEqual(su.status, 'erhoben')
+
     def test_erhebe_nach_binde_beschluss_ok(self):
         su = self._beschlossen()
+        self._anschreiben(su)
         svc.erhebe(su, self.user)
         su.refresh_from_db()
         self.assertEqual(su.status, 'erhoben')
@@ -128,7 +162,7 @@ class SonderumlageServiceTest(TestCase):
 
     # --- Erhebung ---------------------------------------------------------
     def test_erhebung_sollstellungen_typ_und_ba(self):
-        su = svc.erhebe(self._beschlossen(), self.user)
+        su = self._erhebe(self._beschlossen())
         sss = HausgeldSollstellung.objects.filter(sollstellungslauf=su.sollstellungslauf)
         self.assertEqual(sss.count(), 6)
         for ss in sss:
@@ -142,7 +176,7 @@ class SonderumlageServiceTest(TestCase):
         self.assertEqual(lauf.summe, D('100.00'))
 
     def test_raten_summe_je_ev_gleich_anteil_und_eigene_faelligkeit(self):
-        su = svc.erhebe(self._beschlossen(betrag='100.01'), self.user)
+        su = self._erhebe(self._beschlossen(betrag='100.01'))
         for anteil in su.anteile.all():
             sss = HausgeldSollstellung.objects.filter(
                 sollstellungslauf=su.sollstellungslauf,
@@ -154,8 +188,8 @@ class SonderumlageServiceTest(TestCase):
 
     # --- Constraint (§4.3) ------------------------------------------------
     def test_zwei_sonderumlagen_gleicher_ev_gleicher_monat_kollidieren_nicht(self):
-        su1 = svc.erhebe(self._beschlossen(raten=RATE_100, bez='A'), self.user)
-        su2 = svc.erhebe(self._beschlossen(raten=RATE_100, bez='B'), self.user)
+        su1 = self._erhebe(self._beschlossen(raten=RATE_100, bez='A'))
+        su2 = self._erhebe(self._beschlossen(raten=RATE_100, bez='B'))
         self.assertNotEqual(su1.sollstellungslauf_id, su2.sollstellungslauf_id)
         ev = self.evs[0]
         self.assertEqual(
@@ -166,7 +200,7 @@ class SonderumlageServiceTest(TestCase):
         )
 
     def test_doppel_innerhalb_derselben_sonderumlage_wird_verhindert(self):
-        su = svc.erhebe(self._beschlossen(raten=RATE_100), self.user)
+        su = self._erhebe(self._beschlossen(raten=RATE_100))
         with self.assertRaises(IntegrityError), transaction.atomic():
             lege_sonderumlage_sollstellung_an(
                 ev=self.evs[0], ba=self.ba, betrag=D('1.00'),
@@ -176,7 +210,7 @@ class SonderumlageServiceTest(TestCase):
 
     # --- Storno -----------------------------------------------------------
     def test_storno_vor_tilgung(self):
-        su = svc.erhebe(self._beschlossen(), self.user)
+        su = self._erhebe(self._beschlossen())
         svc.storniere(su, 'Irrtum', self.user)
         su.refresh_from_db()
         self.assertEqual(su.status, 'storniert')
@@ -188,7 +222,7 @@ class SonderumlageServiceTest(TestCase):
         )
 
     def test_storno_nach_tilgung_bricht_ab(self):
-        su = svc.erhebe(self._beschlossen(), self.user)
+        su = self._erhebe(self._beschlossen())
         ss = HausgeldSollstellung.objects.filter(sollstellungslauf=su.sollstellungslauf).first()
         ss.ist_betrag = D('1.00')
         ss.save(update_fields=['ist_betrag'])

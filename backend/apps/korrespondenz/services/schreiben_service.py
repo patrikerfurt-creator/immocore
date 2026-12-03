@@ -163,6 +163,7 @@ def _baue_kontext(schreiben: Schreiben, briefbogen, heute: date) -> dict:
         einheit=schreiben.einheit, eigentumsverhaeltnis=schreiben.eigentumsverhaeltnis,
         mahnung=schreiben.mahnung, eigentuemerwechsel=schreiben.eigentuemerwechsel,
         vorgang=schreiben.vorgang, eingabewerte=schreiben.eingabewerte,
+        sonderumlage=schreiben.serienlauf.sonderumlage if schreiben.serienlauf_id else None,
         parameter=version.parameter, unterzeichner=schreiben.unterzeichner,
         briefbogen=briefbogen, schreiben_nummer=schreiben.nummer,
         ihr_zeichen=schreiben.ihr_zeichen, ihr_schreiben_vom=schreiben.ihr_schreiben_vom,
