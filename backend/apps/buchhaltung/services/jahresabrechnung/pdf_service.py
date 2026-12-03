@@ -70,6 +70,50 @@ def _zahlungs_bemerkung(z, ba) -> str:
     return ' - '.join(t for t in teile if t)
 
 
+def _kontoauszug_gruppen(ea: EinzelAbrechnung, wj) -> list:
+    """
+    Kontoauszug der Zahlungen, je Buchungsart (900 Hausgeld, 911/912 Rücklage,
+    930 Sonderumlage, …). Rein datenliefernd, ohne PDF-Rendering.
+
+    Hausgeld-Zahlungen tragen einen Split (BA aus dem Split); Sonderumlage-
+    Zahlungen haben keinen Split, ihre BA steht an der Sollstellung (930) und
+    bildet eine eigene Gruppe.
+    """
+    zahlungen = (
+        SollstellungZahlung.objects
+        .filter(
+            sollstellung__eigentumsverhaeltnis=ea.eigentumsverhaeltnis,
+            sollstellung__sollstellungs_typ__in=('hausgeld', 'sonderumlage'),
+            sollstellung__storniert_am__isnull=True,
+            buchung__buchungsdatum__gte=wj.beginn_datum,
+            buchung__buchungsdatum__lte=wj.ende_datum,
+        )
+        .exclude(buchung__status='storniert')
+        .select_related(
+            'split__ba', 'buchung', 'sollstellung__ba',
+            'sollstellung__eigentumsverhaeltnis__einheit',
+            'sollstellung__eigentumsverhaeltnis__personenkonto',
+        )
+        .order_by('split__ba__nr', 'sollstellung__ba__nr', 'buchung__buchungsdatum')
+    )
+    ka_gruppen = {}
+    for z in zahlungen:
+        ba = z.split.ba if z.split else z.sollstellung.ba
+        nr = ba.nr if ba else '—'
+        g = ka_gruppen.setdefault(nr, {
+            'ba_nr': nr,
+            'label': ba.bezeichnung if ba else 'Ohne Buchungsart',
+            'zeilen': [], 'summe': Decimal('0'),
+        })
+        g['zeilen'].append({
+            'datum': z.buchung.buchungsdatum.strftime('%d.%m.%Y'),
+            'bemerkung': _zahlungs_bemerkung(z, ba),
+            'betrag': _fmt(z.betrag),
+        })
+        g['summe'] += z.betrag
+    return [{**g, 'summe': _fmt(g['summe'])} for g in ka_gruppen.values()]
+
+
 def _pos_row(p: dict, vs_names: dict) -> dict:
     """Baut eine Kostenzeile für die Einzelabrechnung (Muster Seite 2)."""
     return {
@@ -270,42 +314,7 @@ def render_einzelabrechnung_pdf(ea: EinzelAbrechnung, entwurf: bool = True) -> b
             'umlagebasis': _fmt(p['gesamt']) if p.get('gesamt') else '',
         })
 
-    # Kontoauszug der Zahlungen, je Buchungsart (900 Hausgeld, 911/912 Rücklage, 920 …)
-    zahlungen = (
-        SollstellungZahlung.objects
-        .filter(
-            sollstellung__eigentumsverhaeltnis=ea.eigentumsverhaeltnis,
-            sollstellung__sollstellungs_typ='hausgeld',
-            sollstellung__storniert_am__isnull=True,
-            buchung__buchungsdatum__gte=wj.beginn_datum,
-            buchung__buchungsdatum__lte=wj.ende_datum,
-        )
-        .exclude(buchung__status='storniert')
-        .select_related(
-            'split__ba', 'buchung',
-            'sollstellung__eigentumsverhaeltnis__einheit',
-            'sollstellung__eigentumsverhaeltnis__personenkonto',
-        )
-        .order_by('split__ba__nr', 'buchung__buchungsdatum')
-    )
-    ka_gruppen = {}
-    for z in zahlungen:
-        ba = z.split.ba if z.split else None
-        nr = ba.nr if ba else '—'
-        g = ka_gruppen.setdefault(nr, {
-            'ba_nr': nr,
-            'label': ba.bezeichnung if ba else 'Ohne Buchungsart',
-            'zeilen': [], 'summe': Decimal('0'),
-        })
-        g['zeilen'].append({
-            'datum': z.buchung.buchungsdatum.strftime('%d.%m.%Y'),
-            'bemerkung': _zahlungs_bemerkung(z, ba),
-            'betrag': _fmt(z.betrag),
-        })
-        g['summe'] += z.betrag
-    kontoauszuege = [
-        {**g, 'summe': _fmt(g['summe'])} for g in ka_gruppen.values()
-    ]
+    kontoauszuege = _kontoauszug_gruppen(ea, wj)
 
     context = {
         'ist_entwurf': entwurf,
