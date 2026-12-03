@@ -9,8 +9,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.objekte.models import Wirtschaftsjahr
-from .models import Wirtschaftsplan, WirtschaftsplanPosition
+from .models import Sonderumlage, Wirtschaftsplan, WirtschaftsplanPosition
 from .serializers import (
+    SonderumlageDetailSerializer,
+    SonderumlageListSerializer,
     WirtschaftsplanDetailSerializer,
     WirtschaftsplanListSerializer,
     WirtschaftsplanPositionSerializer,
@@ -26,6 +28,11 @@ from .services.wirtschaftsplan_service import (
     vorschau_hausgeld,
     _aktiver_vs_code,
     _validiere_konto_whitelist,
+)
+
+from .services.sonderumlage_lastschrift_service import erzeuge_bankdatei, offene_faelligkeiten
+from .services.sonderumlage_service import (
+    binde_beschluss, erhebe, erstelle_entwurf, erzeuge_anschreiben, simuliere, storniere,
 )
 
 logger = logging.getLogger(__name__)
@@ -297,3 +304,211 @@ class WirtschaftsplanViewSet(viewsets.ModelViewSet):
         except Exception as e:
             logger.exception('Fehler bei render_einzel_pdf: %s', e)
             return Response({'detail': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class SonderumlageViewSet(viewsets.ModelViewSet):
+    """Sonderumlage erheben — dünne API-Schicht, Logik in den Sonderumlage-Services."""
+    permission_classes = [IsAuthenticated]
+    queryset = Sonderumlage.objects.all()
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return SonderumlageDetailSerializer
+        return SonderumlageListSerializer
+
+    def get_queryset(self):
+        qs = Sonderumlage.objects.select_related(
+            'objekt', 'wirtschaftsjahr', 'verteilerschluessel', 'beschluss',
+        ).prefetch_related('raten', 'anteile__eigentumsverhaeltnis__person', 'serienlaeufe')
+        objekt_id = self.request.query_params.get('objekt')
+        if objekt_id:
+            qs = qs.filter(objekt_id=objekt_id)
+        return qs.order_by('-erstellt_am')
+
+    # --- Helfer (reine Request-Aufbereitung, keine Geschäftslogik) ----------
+    @staticmethod
+    def _bad(e):
+        msg = '; '.join(e.messages) if hasattr(e, 'messages') else str(e)
+        return Response({'detail': msg}, status=status.HTTP_400_BAD_REQUEST)
+
+    @staticmethod
+    def _parse_raten(raw):
+        from datetime import date
+        if not isinstance(raw, list):
+            raise ValueError('raten muss eine Liste sein.')
+        try:
+            return [
+                {
+                    'nr': int(r['nr']),
+                    'faellig_am': date.fromisoformat(str(r['faellig_am'])),
+                    'anteil_prozent': Decimal(str(r['anteil_prozent'])),
+                }
+                for r in raw
+            ]
+        except (KeyError, TypeError, ArithmeticError, ValueError):
+            raise ValueError('Ungültige Raten (nr, faellig_am, anteil_prozent erforderlich).')
+
+    def _eingaben(self, data):
+        """Löst Objekt/VS/WJ auf und parst Betrag + Raten. Wirft ValueError/DoesNotExist."""
+        from apps.objekte.models import Objekt, Verteilerschluessel
+        try:
+            betrag = Decimal(str(data.get('betrag_gesamt')))
+        except ArithmeticError:
+            raise ValueError('betrag_gesamt ist ungültig.')
+        if not data.get('betrag_gesamt'):
+            raise ValueError('betrag_gesamt ist Pflicht.')
+        objekt = Objekt.objects.get(id=data.get('objekt_id'))
+        vs = Verteilerschluessel.objects.get(id=data.get('verteilerschluessel_id'))
+        wj = Wirtschaftsjahr.objects.get(id=data.get('wirtschaftsjahr_id'))
+        return objekt, betrag, vs, wj, self._parse_raten(data.get('raten'))
+
+    def _detail(self, su, http_status=status.HTTP_200_OK):
+        su = self.get_queryset().get(pk=su.pk)
+        return Response(SonderumlageDetailSerializer(su, context={'request': self.request}).data,
+                        status=http_status)
+
+    # --- CRUD ---------------------------------------------------------------
+    def create(self, request, *args, **kwargs):
+        from django.core.exceptions import ObjectDoesNotExist
+        data = request.data
+        if not all(data.get(k) for k in ('objekt_id', 'verteilerschluessel_id', 'wirtschaftsjahr_id')):
+            return Response(
+                {'detail': 'objekt_id, verteilerschluessel_id und wirtschaftsjahr_id sind Pflichtfelder.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            objekt, betrag, vs, wj, raten = self._eingaben(data)
+            su = erstelle_entwurf(objekt, data.get('bezeichnung'), betrag, vs, wj, raten, request.user)
+        except ObjectDoesNotExist:
+            return Response({'detail': 'Objekt, Verteilerschlüssel oder Wirtschaftsjahr nicht gefunden.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        except (ValidationError, ValueError) as e:
+            return self._bad(e)
+        return self._detail(su, status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        return Response({'detail': 'Sonderumlagen sind nicht änderbar; bitte stornieren und neu anlegen.'},
+                        status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def destroy(self, request, *args, **kwargs):
+        return Response({'detail': 'Sonderumlagen werden nicht gelöscht; bitte stornieren.'},
+                        status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    # --- Actions --------------------------------------------------------------
+    @action(detail=False, methods=['post'], url_path='simulieren')
+    def simulieren(self, request):
+        from django.core.exceptions import ObjectDoesNotExist
+        try:
+            objekt, betrag, vs, wj, raten = self._eingaben(request.data)
+            sim = simuliere(objekt, betrag, vs, wj, raten)
+        except ObjectDoesNotExist:
+            return Response({'detail': 'Objekt, Verteilerschlüssel oder Wirtschaftsjahr nicht gefunden.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        except (ValidationError, ValueError) as e:
+            return self._bad(e)
+        return Response({
+            'anteile': [
+                {
+                    'ev_id': str(a['ev_id']), 'einheit_nr': a['einheit_nr'],
+                    'vs_wert': str(a['vs_wert']), 'betrag_anteil': str(a['betrag_anteil']),
+                }
+                for a in sim['anteile']
+            ],
+            'summe': str(sim['summe']),
+            'summe_gesamt': str(sim['summe_gesamt']),
+            'ohne_ev': [
+                {
+                    'einheit_id': str(o['einheit_id']), 'einheit_nr': o['einheit_nr'],
+                    'betrag_anteil': str(o['betrag_anteil']),
+                }
+                for o in sim['ohne_ev']
+            ],
+            'raten': [
+                {'nr': r['nr'], 'faellig_am': r['faellig_am'].isoformat(),
+                 'anteil_prozent': str(r['anteil_prozent'])}
+                for r in sim['raten']
+            ],
+        })
+
+    @action(detail=True, methods=['post'], url_path='anschreiben')
+    def anschreiben(self, request, pk=None):
+        from apps.korrespondenz.models import VorlagenVersion
+        su = self.get_object()
+        version_id = request.data.get('version_id')
+        if not version_id:
+            return Response({'detail': 'version_id ist Pflicht.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            version = VorlagenVersion.objects.get(id=version_id)
+        except (VorlagenVersion.DoesNotExist, ValueError, ValidationError):
+            return Response({'detail': 'Vorlagenversion nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            lauf = erzeuge_anschreiben(su, version, request.user, request.data.get('empfaenger_filter'))
+        except ValidationError as e:
+            return self._bad(e)
+        return Response({'serienlauf_id': str(lauf.id), 'status': lauf.status},
+                        status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='beschluss')
+    def beschluss(self, request, pk=None):
+        from datetime import date
+        from apps.versammlung.models import Beschluss
+        su = self.get_object()
+        beschluss_id = request.data.get('beschluss_id')
+        datum_raw = request.data.get('beschluss_datum')
+        top = request.data.get('beschluss_top') or None
+        try:
+            beschluss_obj = Beschluss.objects.get(id=beschluss_id) if beschluss_id else None
+            datum = date.fromisoformat(str(datum_raw)) if datum_raw else None
+            su = binde_beschluss(su, beschluss=beschluss_obj, beschluss_datum=datum, beschluss_top=top)
+        except Beschluss.DoesNotExist:
+            return Response({'detail': 'Beschluss nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        except (ValidationError, ValueError) as e:
+            return self._bad(e)
+        return self._detail(su)
+
+    @action(detail=True, methods=['post'], url_path='erheben')
+    def erheben(self, request, pk=None):
+        su = self.get_object()
+        try:
+            su = erhebe(su, request.user)
+        except ValidationError as e:
+            return self._bad(e)
+        return self._detail(su)
+
+    @action(detail=True, methods=['get'], url_path='faelligkeiten')
+    def faelligkeiten(self, request, pk=None):
+        su = self.get_object()
+        return Response([
+            {'faellig_am': f['faellig_am'].isoformat(), 'bankdatei_erzeugt': f['bankdatei_erzeugt']}
+            for f in offene_faelligkeiten(su)
+        ])
+
+    @action(detail=True, methods=['post'], url_path='bankdatei')
+    def bankdatei(self, request, pk=None):
+        from datetime import date
+        su = self.get_object()
+        try:
+            faellig_am = date.fromisoformat(str(request.data.get('faellig_am')))
+            res = erzeuge_bankdatei(su, faellig_am, request.user)
+        except (ValidationError, ValueError) as e:
+            return self._bad(e)
+        xml = res['xml']
+        if isinstance(xml, bytes):
+            xml = xml.decode('utf-8')
+        nr = su.objekt.objektnummer or su.objekt.kurzbezeichnung or str(su.objekt_id)
+        return Response({
+            'lauf_id': str(res['lauf'].id),
+            'dateiname': f'SEPA_Sonderumlage_{nr}_{faellig_am.isoformat()}.xml',
+            'xml': xml,
+            'ohne_mandat': res['ohne_mandat'],
+            'anzahl_positionen': res['anzahl_positionen'],
+        })
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        su = self.get_object()
+        try:
+            su = storniere(su, request.data.get('grund'), request.user)
+        except ValidationError as e:
+            return self._bad(e)
+        return self._detail(su)
