@@ -1543,6 +1543,7 @@ class HausgeldSollstellung(models.Model):
         ('abrechnungsergebnis', 'Abrechnungsergebnis'),
         ('korrektur',           'Korrektur'),
         ('saldovortrag',        'Saldovortrag'),
+        ('manuell',             'Manuelle Sollstellung'),
     ]
     KORREKTUR_GRUND_CHOICES = [
         ('eigentuemerwechsel',        'Eigentümerwechsel'),
@@ -1579,6 +1580,11 @@ class HausgeldSollstellung(models.Model):
     # WP-Felder (Phase A)
     mahnkarenz_bis   = models.DateField(null=True, blank=True)
     nachhol_aus_wp_id = models.UUIDField(null=True, blank=True, db_index=True)
+    # Manuelle Sollstellung (sollstellungs_typ='manuell')
+    manuell_grund    = models.CharField(
+        max_length=255, blank=True,
+        help_text='Freitext-Begründung bei manueller Sollstellung (Audit-Trail).',
+    )
 
     @property
     def status(self) -> str:
@@ -1613,10 +1619,11 @@ class HausgeldSollstellung(models.Model):
                 name='negative_betrag_nur_korrektur',
                 check=(
                     # Negativ erlaubt bei Korrektur, Abrechnungsergebnis
-                    # (Guthaben aus Jahresabrechnung, HGA-Spec Kap. 6.2)
-                    # und Saldovortrag (Guthaben-Anfangssaldo)
+                    # (Guthaben aus Jahresabrechnung, HGA-Spec Kap. 6.2),
+                    # Saldovortrag (Guthaben-Anfangssaldo) und manueller
+                    # Sollstellung mit Richtung 'guthaben' (−Soll).
                     Q(soll_betrag__gte=0)
-                    | Q(sollstellungs_typ__in=['korrektur', 'abrechnungsergebnis', 'saldovortrag'])
+                    | Q(sollstellungs_typ__in=['korrektur', 'abrechnungsergebnis', 'saldovortrag', 'manuell'])
                 ),
             ),
             models.CheckConstraint(
@@ -1640,7 +1647,12 @@ class HausgeldSollstellung(models.Model):
 
 
 class SollstellungSplit(models.Model):
-    """Aufteilung einer hausgeld-Sollstellung auf BA-Ebene (nur bei sollstellungs_typ='hausgeld')."""
+    """Aufteilung einer Sollstellung auf BA-Ebene.
+
+    Genutzt bei sollstellungs_typ='hausgeld' (automatischer Lauf) und
+    sollstellungs_typ='manuell' (manuelle Sollstellung). Bei Richtung
+    'guthaben' sind die betrag-Werte negativ (−Soll).
+    """
     id               = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     sollstellung     = models.ForeignKey(HausgeldSollstellung, on_delete=models.CASCADE, related_name='splits')
     ba               = models.ForeignKey(Buchungsart, on_delete=models.PROTECT, related_name='+')

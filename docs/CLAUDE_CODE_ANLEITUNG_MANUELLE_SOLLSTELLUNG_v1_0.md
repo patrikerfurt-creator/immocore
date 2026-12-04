@@ -103,8 +103,8 @@ Wiederverwendung eines vorhandenen Bemerkungsfelds (prüfen: hat `HausgeldSollst
 bereits ein `bemerkung`/`buchungstext`? — falls nein, Feld ergänzen).
 
 ### 4.3 Migration
-`0050_sollstellung_typ_manuell.py` (Nummer bei Umsetzung prüfen, aktuell höchste ist 0049):
-- `AlterField` auf `sollstellungs_typ.choices` (`'manuell'` ergänzen)
+Umgesetzt als `0062_remove_hausgeldsollstellung_negative_betrag_nur_korrektur_and_more.py`:
+- `AlterField` auf `sollstellungs_typ.choices` (`'manuell'` ergänzt)
 - `RemoveConstraint` + `AddConstraint` `negative_betrag_nur_korrektur` — `'manuell'` in
   die erlaubten Typen für negativen `soll_betrag` aufnehmen (für E1-Guthaben):
   `Q(soll_betrag__gte=0) | Q(sollstellungs_typ__in=['korrektur','abrechnungsergebnis','saldovortrag','manuell'])`
