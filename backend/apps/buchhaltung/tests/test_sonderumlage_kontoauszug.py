@@ -82,4 +82,4 @@ class SonderumlageKontoauszugTest(EinzelAbrechnungServiceTestBase):
         self._su_zahlung()
         # Soll = Hausgeld 300 + Sonderumlage 500 (bereits in der Spitze enthalten)
         self.assertEqual(
-            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('800.00'))
+            berechne_hausgeld_soll(self.ev1.einheit, self.wj), Decimal('800.00'))

@@ -118,7 +118,7 @@ class HausgeldSollTest(EinzelAbrechnungServiceTestBase):
         self._create_soll(self.ev1, '100.00', date(2025, 1, 1))
         self._create_soll(self.ev1, '100.00', date(2025, 2, 1))
         self.assertEqual(
-            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('200.00'))
+            berechne_hausgeld_soll(self.e1, self.wj), Decimal('200.00'))
 
     def test_plan_aenderung_im_jahr_anteilige_monate(self):
         """Kap. 4.1: 6 Monate alter Plan + 6 Monate neuer Plan."""
@@ -127,7 +127,7 @@ class HausgeldSollTest(EinzelAbrechnungServiceTestBase):
         for monat in range(7, 13):
             self._create_soll(self.ev1, '120.00', date(2025, monat, 1))
         self.assertEqual(
-            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('1320.00'))
+            berechne_hausgeld_soll(self.e1, self.wj), Decimal('1320.00'))
 
     def test_storniert_und_vorjahr_zaehlen_nicht_sonderumlage_schon(self):
         # Sonderumlage (930) zählt wie Hausgeld (900) zum Vorauszahlungs-Soll
@@ -138,7 +138,34 @@ class HausgeldSollTest(EinzelAbrechnungServiceTestBase):
         self._create_soll(self.ev1, '500.00', date(2025, 3, 1), typ='sonderumlage')
         self._create_soll(self.ev1, '100.00', date(2024, 12, 1))  # Vorjahr
         self.assertEqual(
-            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('600.00'))
+            berechne_hausgeld_soll(self.e1, self.wj), Decimal('600.00'))
+
+    def test_eigentuemerwechsel_summiert_vor_und_nacheigentuemer(self):
+        """Kap. 4.4: Bei Eigentümerwechsel im WJ zählen die Sollstellungen beider
+        Eigentümer der Einheit zusammen — inkl. manueller Sollstellungen (BA 900/
+        911) des Voreigentümers; die zum Wechsel stornierten zählen NICHT."""
+        from datetime import date as _d
+        # Voreigentümer ev1 bis Mai, Nacheigentümer ev_neu ab Juni (gleiche Einheit)
+        self.ev1.ende = _d(2025, 5, 13)
+        self.ev1.save(update_fields=['ende'])
+        p_neu = Person.objects.create(
+            person_typ='100', anrede='Herr', vorname='Carl', nachname='Neu')
+        ev_neu = EigentumsVerhaeltnis.objects.create(
+            einheit=self.e1, person=p_neu, beginn=_d(2025, 6, 1))
+        # Voreigentümer: reguläres Hausgeld (Jan) + manuelle Sollstellung (Feb)
+        self._create_soll(self.ev1, '100.00', date(2025, 1, 1))
+        self._create_soll(self.ev1, '130.00', date(2025, 2, 1), typ='manuell')
+        # Voreigentümer: zum Wechsel stornierte Juni-Sollstellung zählt nicht
+        self._create_soll(self.ev1, '100.00', date(2025, 6, 1), storniert=True)
+        # Nacheigentümer: Nachhol-/laufende Sollstellungen
+        self._create_soll(ev_neu, '239.36', date(2025, 11, 1))
+        self._create_soll(ev_neu, '239.36', date(2025, 12, 1))
+        # 100 + 130 + 239.36 + 239.36 = 708.72 (Storno 100 außen vor)
+        self.assertEqual(
+            berechne_hausgeld_soll(self.e1, self.wj), Decimal('708.72'))
+        # Die andere Einheit bleibt unberührt
+        self.assertEqual(
+            berechne_hausgeld_soll(self.e2, self.wj), Decimal('0.00'))
 
 
 class FormelTest(EinzelAbrechnungServiceTestBase):
@@ -272,11 +299,14 @@ class EigentuemerwechselTest(EinzelAbrechnungServiceTestBase):
         self.assertEqual(ea.hausgeld_soll_gesamt, Decimal('600.00'))
         self.assertTrue(ea.hinweis_eigentuemerwechsel)
 
-    def test_soll_des_verkaeufers_zaehlt_nicht_beim_kaeufer(self):
+    def test_soll_des_verkaeufers_zaehlt_mit(self):
+        """Eigentümerwechsel im WJ: Das Soll des Voreigentümers (Monate vor dem
+        Wechsel) wird dem Jahres-Soll der Einheit hinzugerechnet — sonst deckt die
+        Soll-Seite nicht das volle Jahr ab wie die Kostenseite."""
         self._create_soll(self.ev1, '300.00', date(2025, 1, 1))     # Alt-EV
-        self._create_soll(self.ev_neu, '50.00', date(2025, 7, 1))
+        self._create_soll(self.ev_neu, '50.00', date(2025, 7, 1))   # Neu-EV
         ea = berechne_einzelabrechnung(self.ja, self.e1)
-        self.assertEqual(ea.hausgeld_soll_gesamt, Decimal('50.00'))
+        self.assertEqual(ea.hausgeld_soll_gesamt, Decimal('350.00'))
 
     def test_einheit_ohne_aktives_ev_wirft_fehler(self):
         self.ev_neu.delete()

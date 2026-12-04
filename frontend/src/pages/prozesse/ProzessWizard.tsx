@@ -26,10 +26,13 @@ import { Step08_Vertraege } from './steps/Step08_Vertraege'
 import { Step09_Freigabelimits } from './steps/Step09_Freigabelimits'
 import { Step10_Review } from './steps/Step10_Review'
 
+// Nur Typen, die der generische Prozess-Wizard selbst darstellen kann.
+// Die Jahresabrechnung hat ihren eigenen Wizard (Abrechnung & WP →
+// Jahresabrechnung) und wird NICHT über den generischen Starter angelegt;
+// bestehende Jahresabrechnungs-Prozesse werden in der Liste dorthin verlinkt.
 const PROZESS_TYPEN: { value: ProzessTyp; label: string }[] = [
   { value: 'objekt_anlegen',     label: 'Objekt anlegen' },
   { value: 'eigentuemerwechsel', label: 'Eigentümerwechsel' },
-  { value: 'jahresabrechnung',   label: 'Jahresabrechnung' },
 ]
 
 const STEP_LABELS: { nr: number; bezeichnung: string }[] = [
@@ -499,6 +502,16 @@ export function ProzessWizard() {
                     {p.status === 'aktiv' && (
                       <button
                         onClick={() => {
+                          // Jahresabrechnungs-Prozesse haben einen eigenen Wizard;
+                          // der generische Wizard kann sie nicht darstellen und
+                          // zeigte sonst faelschlich die Objektanlage-Schritte.
+                          if (p.prozess_typ === 'jahresabrechnung') {
+                            const q = p.jahresabrechnung_id
+                              ? `?objekt=${p.objekt ?? ''}&ja=${p.jahresabrechnung_id}`
+                              : `?objekt=${p.objekt ?? ''}`
+                            navigate(`/abrechnung-wp/jahresabrechnung/wizard${q}`)
+                            return
+                          }
                           setActiveProzessId(p.id)
                           setCurrentNr(p.current_step ?? 1)
                           setStepErrors([])
