@@ -8,7 +8,7 @@ import type {
   Mahnlauf, Mahnung, Mahnsperre,
   Forderungsfall, Basiszinssatz,
   RAPPosition, RAPAufloesung,
-  PersonenkontoSaldo, Kontoauszug, BuchungDetail,
+  PersonenkontoSaldo, Kontoauszug, BuchungDetail, SollstellungDetail,
   BebuchtesKonto, SachkontoAuszug,
   HausgeldSollstellungslauf, HausgeldSimulationVorschau,
   ForderungsartOption, ManuelleSollstellungInput,
@@ -60,6 +60,10 @@ export const buchhaltungApi = {
   buchungDetail: (personenkontoId: string, buchungId: string) =>
     client.get<BuchungDetail>(`/personenkonten/${personenkontoId}/buchung-detail/`, {
       params: { buchung_id: buchungId },
+    }).then(r => r.data),
+  sollstellungDetail: (personenkontoId: string, sollstellungId: string) =>
+    client.get<SollstellungDetail>(`/personenkonten/${personenkontoId}/sollstellung-detail/`, {
+      params: { sollstellung_id: sollstellungId },
     }).then(r => r.data),
   zahlungseingang: (personenkontoId: string, data: {
     bank_sachkonto_id: string

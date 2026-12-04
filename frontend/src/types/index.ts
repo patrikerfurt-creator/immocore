@@ -427,6 +427,25 @@ export interface BuchungDetail {
   positionen: BuchungDetailPosition[]
 }
 
+export interface SollstellungDetailPosition {
+  id: string
+  ba: string                 // Abrechnungsart-Kürzel, z.B. "900"/"911"/"912"
+  ba_bezeichnung: string
+  erloeskonto: string        // Erlöskonto-Nummer
+  erloeskonto_name: string
+  betrag: number             // Soll je Abrechnungsart
+  ist_betrag_split: number   // davon bereits getilgt
+}
+
+export interface SollstellungDetail {
+  opos_nr: string
+  periode: string
+  soll_betrag: number
+  ist_betrag: number
+  status: string | null
+  positionen: SollstellungDetailPosition[]
+}
+
 export interface Kontoauszug {
   personenkonto: {
     id: string

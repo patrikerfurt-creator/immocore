@@ -129,6 +129,7 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
         HausgeldSollstellung.objects
         .filter(eigentumsverhaeltnis=ev)
         .select_related('sollstellungslauf')
+        .prefetch_related('splits')
         .order_by('periode', 'erstellt_am')
     )
     if wj_id:
@@ -165,7 +166,9 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
             'buchungstext': f"{typ_label} {ss.periode.strftime('%m/%Y')}",
             'soll': float(ss.soll_betrag) if ss.soll_betrag > 0 else None,
             'haben': float(abs(ss.soll_betrag)) if ss.soll_betrag < 0 else None,
-            'hat_detail': False,
+            # Aufschlüsselung nach Abrechnungsart (SollstellungSplit, z.B. 900/911/912)
+            # ist über das Sollstellungs-Detail abrufbar, sobald Splits existieren.
+            'hat_detail': len(ss.splits.all()) > 0,
             'status': 'storniert' if ist_storniert else ss.status_cached,
             'ist_betrag': float(ss.ist_betrag),
             'storniert': ist_storniert,
