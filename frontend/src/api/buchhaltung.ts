@@ -11,6 +11,7 @@ import type {
   PersonenkontoSaldo, Kontoauszug, BuchungDetail,
   BebuchtesKonto, SachkontoAuszug,
   HausgeldSollstellungslauf, HausgeldSimulationVorschau,
+  ForderungsartOption, ManuelleSollstellungInput,
   AutoLaufProtokoll, AutoPipelineEinstellungen, SepaZahlungslauf,
 } from '../types'
 
@@ -96,6 +97,14 @@ export const buchhaltungApi = {
   // Hausgeld-Sollstellungen
   hausgeldSollstellungen: (params?: Record<string, string>) =>
     client.get('/hg-sollstellungen/', { params }).then(r => r.data),
+
+  // Manuelle Sollstellung
+  verfuegbareForderungsarten: (objektId: string, periode?: string) =>
+    client.get<ForderungsartOption[]>('/hg-sollstellungen/verfuegbare-forderungsarten/', {
+      params: { objekt: objektId, ...(periode ? { periode } : {}) },
+    }).then(r => r.data),
+  manuelleSollstellungAnlegen: (data: ManuelleSollstellungInput) =>
+    client.post('/hg-sollstellungen/manuell-anlegen/', data).then(r => r.data),
 
   // Hausgeld-Sollstellungsläufe (neue Nebenbuch-Welt)
   hausgeldLaeufe: (objektId?: string, params?: Record<string, string>) =>

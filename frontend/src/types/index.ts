@@ -351,8 +351,33 @@ export interface SEPAMandat {
   aktiv: boolean
 }
 
+export type SollstellungRichtung = 'forderung' | 'guthaben'
+
+export interface ForderungsartOption {
+  ba_nr: string
+  kuerzel: string
+  bezeichnung: string
+  erloeskonto: string
+  ruecklagen_relevant: boolean
+}
+
+export interface ManuelleSollstellungSplitInput {
+  ba_nr: string
+  betrag: string
+}
+
+export interface ManuelleSollstellungInput {
+  ev_id: string
+  periode: string
+  faellig_am: string
+  richtung: SollstellungRichtung
+  grund?: string
+  splits: ManuelleSollstellungSplitInput[]
+}
+
 export interface PersonenkontoSaldo {
   id: string
+  vertrag_id: string
   kontonummer: string
   eigentuemer_id: string
   eigentuemer_name: string

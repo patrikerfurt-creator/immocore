@@ -312,6 +312,7 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
                 pass
             result.append({
                 'id': str(pk.id),
+                'vertrag_id': str(pk.vertrag_id),
                 'kontonummer': pk.kontonummer,
                 'eigentuemer_id': str(pk.eigentuemer.id),
                 'eigentuemer_name': pk.eigentuemer.name,

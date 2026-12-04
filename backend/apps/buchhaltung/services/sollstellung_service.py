@@ -200,6 +200,93 @@ def lege_abrechnungsergebnis_sollstellung_an(
     )
 
 
+MANUELL_RICHTUNGEN = ('forderung', 'guthaben')
+
+
+@transaction.atomic
+def lege_manuelle_sollstellung_an(
+    ev, periode: date, faellig_am: date,
+    betraege_je_ba: dict,          # {Buchungsart(9xx): Decimal} — Positivwerte
+    richtung: str = 'forderung',   # 'forderung' (+Soll) | 'guthaben' (-Soll)
+    grund: str = '', user=None,
+) -> HausgeldSollstellung:
+    """
+    Manuelle Einzel-Sollstellung für ein Personenkonto (ein EigentumsVerhaeltnis).
+
+    Legt Header (typ='manuell', ba=None) + je BA einen SollstellungSplit an.
+    richtung='guthaben' speichert Header-`soll_betrag` und alle Split-`betrag`
+    negativ (−Soll). Keine Sachkontenbuchung — erst Zahlungseingang/Auszahlung
+    löst die doppische Buchung aus (identisch zum automatischen Hausgeld-Lauf).
+
+    ev:             EigentumsVerhaeltnis
+    periode:        date (Zuordnungs-Periode)
+    faellig_am:     date
+    betraege_je_ba: {Buchungsart: Decimal} — Beträge immer POSITIV eingeben,
+                    das Vorzeichen steuert `richtung`.
+    richtung:       'forderung' | 'guthaben'
+    """
+    if richtung not in MANUELL_RICHTUNGEN:
+        raise ValidationError(
+            f"Ungültige Richtung '{richtung}'. Erlaubt: {', '.join(MANUELL_RICHTUNGEN)}."
+        )
+    if not betraege_je_ba:
+        raise ValidationError("Mindestens eine Position (Buchungsart + Betrag) ist erforderlich.")
+
+    objekt = ev.einheit.objekt
+
+    # Validierung + Routing-Auflösung je BA (Erlöskonto = Nachweis, dass die
+    # Forderungsart im Objekt vorhanden ist).
+    aufgeloest = []  # [(ba, betrag_positiv, bankkonto_ziel, erloeskonto)]
+    for ba_obj, betrag in betraege_je_ba.items():
+        betrag = Decimal(betrag)
+        if betrag <= 0:
+            raise ValidationError(
+                f"Betrag für BA {ba_obj.nr} muss positiv sein — die Richtung steuert das Vorzeichen."
+            )
+        nr = ba_obj.nr or ''
+        if not (nr.startswith('9') and len(nr) == 3):
+            raise ValidationError(
+                f"BA {ba_obj.nr} ist keine Forderungsart (9xx) und für eine Sollstellung nicht zulässig."
+            )
+        erloeskonto = _erloeskonto_fuer_ba(ba_obj, objekt, jahr=periode.year)
+        if erloeskonto is None:
+            raise ValidationError(
+                f"Für BA {ba_obj.nr} ({ba_obj.bezeichnung}) ist im Objekt kein Erlöskonto "
+                f"hinterlegt — die Buchungsart ist in diesem Objekt nicht vorhanden."
+            )
+        bankkonto_ziel = _bankkonto_fuer_ba(objekt, ba_obj)
+        aufgeloest.append((ba_obj, betrag, bankkonto_ziel, erloeskonto))
+
+    vorzeichen = Decimal('-1') if richtung == 'guthaben' else Decimal('1')
+    soll_summe = vorzeichen * sum((p[1] for p in aufgeloest), Decimal('0'))
+
+    opos_nr = naechste_opos_nr(objekt)
+    ss = HausgeldSollstellung.objects.create(
+        objekt=objekt,
+        eigentumsverhaeltnis=ev,
+        sollstellungs_typ='manuell',
+        ba=None,
+        periode=periode,
+        faellig_am=faellig_am,
+        opos_nr=opos_nr,
+        soll_betrag=soll_summe,
+        ist_betrag=Decimal('0'),
+        status_cached='offen',
+        sollstellungslauf=None,
+        erstellt_von=user,
+        manuell_grund=grund,
+    )
+    for ba_obj, betrag, bankkonto_ziel, erloeskonto in aufgeloest:
+        SollstellungSplit.objects.create(
+            sollstellung=ss,
+            ba=ba_obj,
+            betrag=vorzeichen * betrag,
+            bankkonto_ziel=bankkonto_ziel,
+            erloeskonto=erloeskonto,
+        )
+    return ss
+
+
 @transaction.atomic
 def storniere_sollstellung(ss: HausgeldSollstellung, grund: str, user) -> None:
     """Storno nur wenn noch keine Zahlungen erfasst wurden (ist_betrag == 0)."""

@@ -5,9 +5,13 @@ import { rechnungenApi } from '../../api/rechnungen'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { useObjektStore } from '../../stores/objekt'
 import { Button } from '../../components/ui/Button'
+import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import type {
   Konto, Buchungsart, PersonenkontoSaldo, Kreditor, KreditorOP, Wirtschaftsjahr,
 } from '../../types'
+
+// Sentinel-Wert für die synthetische Dropdown-Option „Manuelle Sollstellung".
+const MANUELL_BA = '__MANUELL__'
 
 interface HausgeldSollstellung {
   id: string
@@ -248,6 +252,8 @@ export function Dialogbuchhaltung() {
   const zeRichtung: 'eingang' | 'abgang' | null = (selectedBa as (Buchungsart & { richtung?: string }))?.richtung as 'eingang' | 'abgang' | null ?? null
   // Saldovortrag: BA 99 → gegen 90080 statt Bank, Soll/Haben-Wahl
   const istSavo = selectedBa?.nr === '99'
+  // Manuelle Sollstellung: synthetische Dropdown-Option, öffnet den Dialog.
+  const istManuell = zeForm.buchungsart === MANUELL_BA
   const abrechnungsarten = (alleBuchungsarten ?? []).filter((ba: Buchungsart) => !['70', '71', '72', '99'].includes(ba.nr))
   const savoSumme = savoZeilen.reduce((s, z) => s + (Number(z.betrag) || 0), 0)
   // Sachkonto-Saldovortrag: BA 99 im Sachkonto-Tab → Gegenkonto 90000 fest
@@ -727,8 +733,17 @@ export function Dialogbuchhaltung() {
               {(buchungsarten ?? []).map((ba: Buchungsart) => (
                 <option key={ba.id} value={ba.id}>{ba.nr} {ba.kuerzel} — {ba.bezeichnung}</option>
               ))}
+              <option value={MANUELL_BA}>Manuelle Sollstellung (Forderung / Guthaben)</option>
             </select>
           </div>
+
+          {/* ── Manuelle Sollstellung — öffnet den Dialog (Split auf 9xx-Forderungsarten) ── */}
+          {istManuell && objektId && (
+            <ManuelleSollstellungDialog
+              objektId={objektId}
+              onClose={() => setZeForm(prev => ({ ...prev, buchungsart: '' }))}
+            />
+          )}
 
           {/* ── Saldovortrag (BA 99) — gegen 90080, Soll/Haben-Wahl, mehrere Abrechnungsarten ── */}
           {istSavo && (
@@ -851,7 +866,7 @@ export function Dialogbuchhaltung() {
             </div>
           )}
 
-          {!istSavo && (<>
+          {!istSavo && !istManuell && (<>
           {/* Personenkonto + Bankkonto */}
           <div className="grid grid-cols-2 gap-4 mb-5">
             <div>

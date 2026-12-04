@@ -40,6 +40,7 @@ from .serializers import (
     WirtschaftsjahrSerializer, KontoVerteilerSchluesselSerializer, EinheitVerbrauchSerializer,
     HausgeldSollstellungslaufSerializer,
     HausgeldSollstellungSerializer, HausgeldSollstellungListSerializer,
+    ManuelleSollstellungCreateSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
 )
@@ -1886,6 +1887,99 @@ class HausgeldSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
         except DjVE as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(HausgeldSollstellungSerializer(ss).data)
+
+    @action(detail=False, methods=['get'], url_path='verfuegbare-forderungsarten')
+    def verfuegbare_forderungsarten(self, request):
+        """Im Objekt auflösbare 9xx-Forderungsarten (Befüllung des Split-Editors).
+
+        ?objekt=<id> (Pflicht), ?periode=YYYY-MM-DD (optional, steuert das WJ).
+        """
+        from apps.objekte.models import Objekt
+        from .services.sollstellung_service import _erloeskonto_fuer_ba
+        objekt_id = request.query_params.get('objekt')
+        if not objekt_id:
+            return Response({'error': 'Query-Parameter objekt fehlt.'}, status=status.HTTP_400_BAD_REQUEST)
+        objekt = Objekt.objects.filter(pk=objekt_id).first()
+        if objekt is None:
+            return Response({'error': 'Objekt nicht gefunden.'}, status=status.HTTP_400_BAD_REQUEST)
+        periode = request.query_params.get('periode')
+        jahr = None
+        if periode:
+            try:
+                jahr = int(str(periode)[:4])
+            except ValueError:
+                jahr = None
+        # Forderungsarten der 9xx-Reihe: 3-stellige Nummer + im Objekt auflösbares
+        # Erlöskonto. Bewusst NICHT nach system_buchungsart gefiltert — dieses Flag
+        # ist im Realdatenbestand nicht zuverlässig gesetzt.
+        result = []
+        for ba in Buchungsart.objects.filter(
+            nr__startswith='9', aktiv=True,
+        ).order_by('nr'):
+            if len(ba.nr) != 3:
+                continue
+            erloeskonto = _erloeskonto_fuer_ba(ba, objekt, jahr=jahr)
+            if erloeskonto is None:
+                continue
+            result.append({
+                'ba_nr':               ba.nr,
+                'kuerzel':             ba.kuerzel,
+                'bezeichnung':         ba.bezeichnung,
+                'erloeskonto':         erloeskonto.kontonummer,
+                'ruecklagen_relevant': ba.ruecklagen_relevant,
+            })
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='manuell-anlegen')
+    def manuell_anlegen(self, request):
+        """Manuelle Sollstellung für ein Personenkonto anlegen (Phase 3)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from apps.personen.models import EigentumsVerhaeltnis
+        from .services.sollstellung_service import lege_manuelle_sollstellung_an
+
+        ser = ManuelleSollstellungCreateSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        v = ser.validated_data
+
+        ev = (
+            EigentumsVerhaeltnis.objects
+            .select_related('einheit__objekt')
+            .filter(pk=v['ev_id']).first()
+        )
+        if ev is None:
+            return Response(
+                {'error': 'Personenkonto (EigentumsVerhaeltnis) nicht gefunden.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        betraege_je_ba = {}
+        for s in v['splits']:
+            ba = Buchungsart.objects.filter(nr=s['ba_nr']).first()
+            if ba is None:
+                return Response(
+                    {'error': f"Buchungsart {s['ba_nr']} nicht gefunden."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            betraege_je_ba[ba] = s['betrag']
+
+        try:
+            ss = lege_manuelle_sollstellung_an(
+                ev,
+                periode=v['periode'],
+                faellig_am=v['faellig_am'],
+                betraege_je_ba=betraege_je_ba,
+                richtung=v['richtung'],
+                grund=v.get('grund', ''),
+                user=request.user,
+            )
+        except DjVE as e:
+            msg = '; '.join(e.messages) if hasattr(e, 'messages') else str(e)
+            return Response({'error': msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            HausgeldSollstellungSerializer(ss).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class AutoLaufProtokollViewSet(viewsets.ReadOnlyModelViewSet):

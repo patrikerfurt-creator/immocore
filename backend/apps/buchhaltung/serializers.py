@@ -531,7 +531,8 @@ class HausgeldSollstellungSerializer(HausgeldSollstellungListSerializer):
 
     class Meta(HausgeldSollstellungListSerializer.Meta):
         fields = HausgeldSollstellungListSerializer.Meta.fields + [
-            'splits', 'sollstellungslauf', 'storniert_grund', 'erstellt_von', 'erstellt_von_name',
+            'splits', 'sollstellungslauf', 'storniert_grund', 'manuell_grund',
+            'erstellt_von', 'erstellt_von_name',
         ]
 
     def get_erstellt_von_name(self, obj):
@@ -540,6 +541,34 @@ class HausgeldSollstellungSerializer(HausgeldSollstellungListSerializer):
             return u.get_full_name() or u.username
         except Exception:
             return None
+
+
+class _ManuelleSollstellungSplitInSerializer(serializers.Serializer):
+    """Eine Eingabe-Position der manuellen Sollstellung."""
+    ba_nr  = serializers.CharField(max_length=3)
+    betrag = serializers.DecimalField(max_digits=12, decimal_places=2)
+
+
+class ManuelleSollstellungCreateSerializer(serializers.Serializer):
+    """Eingabe-Validierung für POST .../hg-sollstellungen/manuell-anlegen/.
+
+    Beträge immer positiv angeben; das Vorzeichen setzt `richtung`
+    ('forderung' = +Soll, 'guthaben' = −Soll).
+    """
+    ev_id      = serializers.UUIDField()
+    periode    = serializers.DateField()
+    faellig_am = serializers.DateField()
+    richtung   = serializers.ChoiceField(choices=['forderung', 'guthaben'], default='forderung')
+    grund      = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
+    splits     = _ManuelleSollstellungSplitInSerializer(many=True)
+
+    def validate_splits(self, value):
+        if not value:
+            raise serializers.ValidationError("Mindestens eine Position ist erforderlich.")
+        nrs = [s['ba_nr'] for s in value]
+        if len(nrs) != len(set(nrs)):
+            raise serializers.ValidationError("Jede Buchungsart darf nur einmal vorkommen.")
+        return value
 
 
 class HausgeldSollstellungslaufSerializer(serializers.ModelSerializer):

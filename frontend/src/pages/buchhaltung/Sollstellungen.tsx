@@ -5,6 +5,7 @@ import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
+import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import type { HausgeldSollstellungslauf, HausgeldSimulationVorschau } from '../../types'
 
 function SollstellungsProtokolll({ laufId }: { laufId: string }) {
@@ -79,6 +80,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 export function Sollstellungen() {
   const objektId = useObjektStore(s => s.selectedId)
+  const [showManuell, setShowManuell] = useState(false)
   const [showWizard, setShowWizard] = useState(false)
   const [step, setStep] = useState<WizardStep>('auswahl')
   const [periode, setPeriode] = useState('')  // YYYY-MM
@@ -201,10 +203,22 @@ export function Sollstellungen() {
     <div>
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Sollstellungen (Hausgeld)</h1>
-        <Button onClick={() => { setShowWizard(true); setStep('auswahl'); setVorschau(null); setFehler(null); setWirtschaftsjahrId('') }}>
-          + Neuer Lauf
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => setShowManuell(true)} disabled={!objektId}>
+            Manuelle Sollstellung
+          </Button>
+          <Button onClick={() => { setShowWizard(true); setStep('auswahl'); setVorschau(null); setFehler(null); setWirtschaftsjahrId('') }}>
+            + Neuer Lauf
+          </Button>
+        </div>
       </div>
+
+      {showManuell && objektId && (
+        <ManuelleSollstellungDialog
+          objektId={objektId}
+          onClose={() => setShowManuell(false)}
+        />
+      )}
 
       {fehler && (
         <div className="mb-4 bg-red-50 border border-red-200 rounded p-3 text-sm text-red-700">
