@@ -130,7 +130,7 @@ def ermittle_empfaenger(objekt, empfaenger_filter, stichtag=None) -> list:
 
 @transaction.atomic
 def anlegen(version, objekt, *, empfaenger_filter=None, eingabewerte=None,
-            unterzeichner=None, user=None) -> Serienlauf:
+            unterzeichner=None, user=None, sonderumlage=None) -> Serienlauf:
     """Legt einen Serienlauf im Status ``vorschau`` an (noch ohne Schreiben)."""
     if version.status != 'freigegeben':
         raise ValidationError(f'{version} ist nicht freigegeben.')
@@ -140,7 +140,7 @@ def anlegen(version, objekt, *, empfaenger_filter=None, eingabewerte=None,
         vorlage_version=version, objekt=objekt,
         empfaenger_filter=normalisiere_filter(empfaenger_filter),
         eingabewerte=eingabewerte or {}, unterzeichner=unterzeichner or user,
-        status='vorschau', erstellt_von=user,
+        status='vorschau', erstellt_von=user, sonderumlage=sonderumlage,
     )
 
 
@@ -167,14 +167,14 @@ def erzeuge_schreiben(lauf: Serienlauf, user) -> Serienlauf:
 
 @transaction.atomic
 def starte(version, objekt, *, empfaenger_filter=None, eingabewerte=None,
-           unterzeichner=None, user=None) -> Serienlauf:
+           unterzeichner=None, user=None, sonderumlage=None) -> Serienlauf:
     """Legt den Serienlauf an und erzeugt sofort alle Schreiben (Vorschau liegt danach vor).
 
     Alles oder nichts: bei leerem Empfängerkreis bleibt kein leerer Lauf zurück.
     """
     lauf = anlegen(
         version, objekt, empfaenger_filter=empfaenger_filter, eingabewerte=eingabewerte,
-        unterzeichner=unterzeichner, user=user,
+        unterzeichner=unterzeichner, user=user, sonderumlage=sonderumlage,
     )
     return erzeuge_schreiben(lauf, user)
 

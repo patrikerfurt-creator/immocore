@@ -23,6 +23,7 @@ ANLAESSE = (
     'etv_einladung',
     'eigentuemer_allgemein',
     'vorgang_antwort',
+    'sonderumlage',
 )
 
 _ALLE = ('empfaenger', 'objekt', 'einheit', 'schreiben', 'verwaltung', 'bank')
@@ -37,6 +38,7 @@ GRUPPEN_JE_ANLASS = {
     'etv_einladung':              _ALLE + ('ev', 'versammlung', 'eingabe'),
     'eigentuemer_allgemein':      _ALLE + ('ev', 'eingabe'),
     'vorgang_antwort':            _ALLE + ('vorgang', 'eingabe'),
+    'sonderumlage':               _ALLE + ('ev', 'sonderumlage', 'eingabe'),
 }
 
 
@@ -101,6 +103,14 @@ PLATZHALTER = (
        ['Beschlussfassung über die Jahresabrechnung 2025', 'Beschlussfassung über den Wirtschaftsplan 2027']),
     _p('versammlung', 'art', 'Art der Versammlung als Adjektiv („eine … Eigentümerversammlung“)', 'text',
        'ordentliche'),
+    # --- sonderumlage (nur Anlass sonderumlage; liest den Anteil des Empfänger-EV) ---
+    _p('sonderumlage', 'bezeichnung', 'Bezeichnung der Sonderumlage', 'text', 'Dachsanierung 2027'),
+    _p('sonderumlage', 'betrag_gesamt', 'Gesamtbetrag der Sonderumlage', 'betrag', '120000.00'),
+    _p('sonderumlage', 'betrag_anteil', 'Betrag dieses Eigentümers', 'betrag', '3450.00'),
+    _p('sonderumlage', 'anzahl_raten', 'Anzahl der Raten', 'zahl', 2),
+    _p('sonderumlage', 'raten', 'Tabelle der Raten (Rate, Fällig am, Betrag dieses Eigentümers)', 'tabelle',
+       [{'nr': 1, 'faellig_am': '2027-03-01', 'betrag': '1725.00'},
+        {'nr': 2, 'faellig_am': '2027-06-01', 'betrag': '1725.00'}]),
     # --- hausgeld -----------------------------------------------------
     _p('hausgeld', 'monatsbetrag', 'Monatliches Hausgeld gesamt', 'betrag', '350.00'),
     _p('hausgeld', 'gueltig_ab', 'Hausgeld gültig ab', 'datum', '2026-09-01'),
@@ -134,6 +144,11 @@ TABELLEN = {
         {'feld': 'bezeichnung', 'titel': 'Bezeichnung', 'format': 'text'},
         {'feld': 'betrag_ursprung', 'titel': 'Ursprungsbetrag', 'format': 'euro'},
         {'feld': 'betrag_offen', 'titel': 'Offen', 'format': 'euro'},
+    ],
+    'sonderumlage.raten': [
+        {'feld': 'nr', 'titel': 'Rate', 'format': 'text'},
+        {'feld': 'faellig_am', 'titel': 'Fällig am', 'format': 'datum'},
+        {'feld': 'betrag', 'titel': 'Betrag', 'format': 'euro'},
     ],
     'hausgeld.positionen': [
         {'feld': 'bezeichnung', 'titel': 'Position', 'format': 'text'},

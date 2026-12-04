@@ -69,6 +69,7 @@ class Vorlage(models.Model):
         ('etv_einladung',              'Einladung Eigentümerversammlung'),
         ('eigentuemer_allgemein',      'Allgemeines Eigentümerschreiben'),
         ('vorgang_antwort',            'Vorgangsantwort'),
+        ('sonderumlage',              'Sonderumlage'),
     ]
     KANAL_CHOICES = [
         ('brief',  'Brief'),
@@ -288,6 +289,10 @@ class Serienlauf(models.Model):
     )
     empfaenger_filter = models.JSONField(default=dict, blank=True)
     eingabewerte = models.JSONField(default=dict, blank=True)
+    sonderumlage = models.ForeignKey(
+        'abrechnung_wp.Sonderumlage', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='serienlaeufe',
+    )
     unterzeichner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='unterzeichnete_serienlaeufe',

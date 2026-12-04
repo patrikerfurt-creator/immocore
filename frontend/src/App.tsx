@@ -66,6 +66,9 @@ import Forecast from './pages/buchhaltung/wkz/Forecast'
 import { WirtschaftsplanListe } from './pages/abrechnung-wp/wirtschaftsplan/WirtschaftsplanListe'
 import { WirtschaftsplanDetail } from './pages/abrechnung-wp/wirtschaftsplan/WirtschaftsplanDetail'
 import { WirtschaftsplanWizard } from './pages/abrechnung-wp/wirtschaftsplan/WirtschaftsplanWizard'
+import { SonderumlageListe } from './pages/abrechnung-wp/sonderumlage/SonderumlageListe'
+import { SonderumlageWizard } from './pages/abrechnung-wp/sonderumlage/SonderumlageWizard'
+import { SonderumlageDetail } from './pages/abrechnung-wp/sonderumlage/SonderumlageDetail'
 import { JahresabrechnungListe } from './pages/abrechnung-wp/jahresabrechnung/JahresabrechnungListe'
 import { JahresabrechnungWizard } from './pages/abrechnung-wp/jahresabrechnung/JahresabrechnungWizard'
 import { HandwerkerauftraegeListe } from './pages/handwerker/HandwerkerauftraegeListe'
@@ -188,6 +191,9 @@ export default function App() {
             <Route path="abrechnung-wp/wirtschaftsplan" element={<WirtschaftsplanListe />} />
             <Route path="abrechnung-wp/wirtschaftsplan/wizard" element={<WirtschaftsplanWizard />} />
             <Route path="abrechnung-wp/wirtschaftsplan/:id" element={<WirtschaftsplanDetail />} />
+            <Route path="abrechnung-wp/sonderumlage" element={<SonderumlageListe />} />
+            <Route path="abrechnung-wp/sonderumlage/wizard" element={<SonderumlageWizard />} />
+            <Route path="abrechnung-wp/sonderumlage/:id" element={<SonderumlageDetail />} />
             <Route path="abrechnung-wp/jahresabrechnung" element={<JahresabrechnungListe />} />
             <Route path="abrechnung-wp/jahresabrechnung/wizard" element={<JahresabrechnungWizard />} />
             <Route path="*" element={<Navigate to="/" replace />} />

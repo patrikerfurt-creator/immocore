@@ -129,13 +129,16 @@ class HausgeldSollTest(EinzelAbrechnungServiceTestBase):
         self.assertEqual(
             berechne_hausgeld_soll(self.ev1, self.wj), Decimal('1320.00'))
 
-    def test_stornierte_und_fremde_typen_zaehlen_nicht(self):
+    def test_storniert_und_vorjahr_zaehlen_nicht_sonderumlage_schon(self):
+        # Sonderumlage (930) zählt wie Hausgeld (900) zum Vorauszahlungs-Soll
+        # und erhöht so das abzuziehende Soll der Abrechnungsspitze; Storno und
+        # Vorjahr bleiben außen vor.
         self._create_soll(self.ev1, '100.00', date(2025, 1, 1))
         self._create_soll(self.ev1, '999.00', date(2025, 2, 1), storniert=True)
         self._create_soll(self.ev1, '500.00', date(2025, 3, 1), typ='sonderumlage')
         self._create_soll(self.ev1, '100.00', date(2024, 12, 1))  # Vorjahr
         self.assertEqual(
-            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('100.00'))
+            berechne_hausgeld_soll(self.ev1, self.wj), Decimal('600.00'))
 
 
 class FormelTest(EinzelAbrechnungServiceTestBase):
@@ -165,6 +168,16 @@ class FormelTest(EinzelAbrechnungServiceTestBase):
         self._create_soll(self.ev1, '500.00', date(2025, 1, 1))
         ea = berechne_einzelabrechnung(self.ja, self.e1)
         self.assertEqual(ea.abrechnungsergebnis, Decimal('-200.00'))  # Guthaben
+
+    def test_sonderumlage_erhoeht_soll_und_mindert_spitze(self):
+        """930 wird wie 900 behandelt: Soll steigt, Nachzahlung sinkt."""
+        self._create_kosten('1000.00')
+        self._create_soll(self.ev1, '200.00', date(2025, 1, 1))                      # Hausgeld 900
+        self._create_soll(self.ev1, '150.00', date(2025, 3, 1), typ='sonderumlage')  # Sonderumlage 930
+        ea = berechne_einzelabrechnung(self.ja, self.e1)
+        self.assertEqual(ea.hausgeld_soll_gesamt, Decimal('350.00'))  # 200 + 150 zusammengeführt
+        self.assertEqual(ea.kostenanteil_gesamt, Decimal('300.00'))   # 1000 × 0,3
+        self.assertEqual(ea.abrechnungsergebnis, Decimal('-50.00'))   # 300 − 350 = Guthaben
 
     def test_positionen_json_befuellt(self):
         self._create_kosten('1000.00')

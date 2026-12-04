@@ -1513,7 +1513,7 @@ class HausgeldSollstellungslauf(models.Model):
             # Verhindert Doppelläufe auch wenn erst manuell, dann per Autopilot gestartet.
             models.UniqueConstraint(
                 fields=['objekt', 'periode'],
-                condition=models.Q(status='commited'),
+                condition=models.Q(status='commited', typ__in=['hausgeld_monat', 'abrechnungsergebnis_jahr']),
                 name='unique_commited_lauf_pro_objekt_periode',
             ),
         ]
@@ -1601,7 +1601,13 @@ class HausgeldSollstellung(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['eigentumsverhaeltnis', 'periode', 'sollstellungs_typ', 'ba'],
+                condition=~Q(sollstellungs_typ='sonderumlage'),
                 name='uniq_sollstellung_ev_periode_typ_ba',
+            ),
+            models.UniqueConstraint(
+                fields=['eigentumsverhaeltnis', 'sollstellungslauf', 'faellig_am'],
+                condition=Q(sollstellungs_typ='sonderumlage'),
+                name='uniq_sonderumlage_ev_lauf_faellig',
             ),
             models.CheckConstraint(
                 name='negative_betrag_nur_korrektur',

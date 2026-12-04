@@ -35,6 +35,7 @@ class _Refs:
     einheit: object = None
     ev: object = None
     versammlung: object = None
+    sonderumlage: object = None
     mahnung: object = None
     wechsel: object = None
     vorgang: object = None
@@ -282,6 +283,27 @@ def _gruppe_versammlung(r: _Refs) -> dict:
     }
 
 
+def _gruppe_sonderumlage(r: _Refs) -> dict:
+    """Anteil des Empfänger-EV an der Sonderumlage (Betrag je Rate wie in der Erhebung)."""
+    if r.sonderumlage is None or r.ev is None:
+        return {}
+    anteil = r.sonderumlage.anteile.filter(eigentumsverhaeltnis=r.ev).first()
+    if anteil is None:
+        return {}
+    from apps.abrechnung_wp.services.sonderumlage_service import _rate_betraege
+    raten = list(r.sonderumlage.raten.order_by('nr'))
+    return {
+        'bezeichnung': r.sonderumlage.bezeichnung,
+        'betrag_gesamt': r.sonderumlage.betrag_gesamt,
+        'betrag_anteil': anteil.betrag_anteil,
+        'anzahl_raten': len(raten),
+        'raten': [
+            {'nr': str(rate.nr), 'faellig_am': rate.faellig_am, 'betrag': betrag}
+            for rate, betrag in zip(raten, _rate_betraege(anteil.betrag_anteil, raten))
+        ] if raten else [],
+    }
+
+
 def _hausgeld_zeilen(ev, stichtag: date) -> list:
     """Je Abrechnungsart der zum Stichtag letzte Eintrag (Muster: ``hausgeld_alle_aktuell``)."""
     from apps.personen.models import HausgeldHistorie
@@ -435,6 +457,7 @@ _GRUPPEN = {
     'bank': _gruppe_bank,
     'ev': _gruppe_ev,
     'versammlung': _gruppe_versammlung,
+    'sonderumlage': _gruppe_sonderumlage,
     'hausgeld': _gruppe_hausgeld,
     'wechsel': _gruppe_wechsel,
     'mahnung': _gruppe_mahnung,
@@ -453,7 +476,7 @@ def _nur_dokumentierte(gruppe: str, werte: dict) -> dict:
 
 def baue_kontext(
     anlass: str, *, person, objekt=None, einheit=None, eigentumsverhaeltnis=None,
-    mahnung=None, eigentuemerwechsel=None, vorgang=None, versammlung=None, eingabewerte=None,
+    mahnung=None, eigentuemerwechsel=None, vorgang=None, versammlung=None, sonderumlage=None, eingabewerte=None,
     parameter=None, unterzeichner=None, briefbogen=None, schreiben_nummer='',
     ihr_zeichen='', ihr_schreiben_vom=None, heute=None,
 ) -> dict:
@@ -462,6 +485,7 @@ def baue_kontext(
     ``heute`` ist nur für Tests/Nachberechnung gedacht (Default: heute).
     ``parameter`` = ``VorlagenVersion.parameter`` (z. B. ``{"frist_tage": 14}``).
     ``versammlung`` = ``Eigentuemerversammlung`` (Anlass ``etv_einladung``, Spec 9.4).
+    ``sonderumlage`` = ``Sonderumlage`` (Anlass ``sonderumlage``); der Betrag kommt vom Anteil des Empfänger-EV.
     ``person=None`` ist nur für die neutrale EV-Einladung (ohne Empfänger) vorgesehen;
     die personenbezogenen Gruppen fehlen dann.
     Werte, die sich nicht ermitteln lassen, fehlen (siehe Modul-Docstring).
@@ -472,6 +496,7 @@ def baue_kontext(
     refs = _Refs(
         anlass=anlass, person=person, objekt=objekt, einheit=einheit, ev=ev,
         mahnung=mahnung, wechsel=eigentuemerwechsel, vorgang=vorgang, versammlung=versammlung,
+        sonderumlage=sonderumlage,
         eingabewerte=eingabewerte, parameter=parameter, unterzeichner=unterzeichner,
         briefbogen=briefbogen, schreiben_nummer=schreiben_nummer,
         ihr_zeichen=ihr_zeichen, ihr_schreiben_vom=ihr_schreiben_vom,
