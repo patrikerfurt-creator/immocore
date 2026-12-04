@@ -207,12 +207,15 @@ bestehenden `HausgeldSollstellungSerializer` (Splits ergänzen, falls nicht vorh
 
 ## 7. Frontend
 
-**Entscheidung E4: Zwei Einstiegspunkte**, beide öffnen denselben Dialog:
+**Entscheidung E4: Einstiegspunkte**, alle öffnen denselben Dialog:
 1. Buchhaltung → **Sollstellung** (`frontend/src/pages/buchhaltung/Sollstellungen.tsx`,
    Menü `Sidebar.tsx:24`): Button **„Manuelle Sollstellung"**; Personenkonto im Dialog wählen.
 2. **Debitoren-/Personenkonto-Detailsicht** (`pages/buchhaltung/Debitoren.tsx`):
    Button **„Forderung erfassen"**; Personenkonto ist dort bereits gesetzt (vorbelegt,
    nicht mehr wählbar).
+3. **Dialogbuchhaltung → Personenkontobuchung** (`pages/buchhaltung/Dialogbuchhaltung.tsx`):
+   synthetische Buchungsart-Auswahl **„Manuelle Sollstellung"** im BA-Dropdown öffnet den
+   Dialog (vom Nutzer gewünschter Haupteinstieg — dort sucht der Sachbearbeiter die „BA").
 
 Der Dialog wird als gemeinsame Komponente gebaut und nimmt ein optionales
 `ev_id`-Prop (gesetzt = Personenkonto-Auswahl ausgeblendet).
