@@ -7,11 +7,16 @@ Formel je Einheit (Kap. 4.1):
     Abrechnungsergebnis = Σ( Ist-Kosten_Konto_k × Anteil_Einheit_k )
                           − Hausgeld-Soll (aus dem Nebenbuch, Kap. 4.2)
 
-- Hausgeld-Soll kommt aus HausgeldSollstellung (Typ 'hausgeld') — Soll-Prinzip,
-  unabhängig vom Zahlungsstatus. Plan-Änderungen im Jahr und Nachhol-
-  Sollstellungen aus Eigentümerwechseln sind darin bereits enthalten (Kap. 4.4).
-- Adressat ist der Eigentümer zum Erstellungsdatum der Jahresabrechnung
-  (Snapshot via eigentuemer-/eigentumsverhaeltnis-FK, Kap. 6.1).
+- Hausgeld-Soll kommt aus HausgeldSollstellung (Typ 'hausgeld'/'sonderumlage'/
+  'manuell') — Soll-Prinzip, unabhängig vom Zahlungsstatus. Es wird über ALLE
+  Eigentumsverhältnisse der Einheit im WJ summiert (Kap. 4.4): bei einem
+  Eigentümerwechsel im Jahr zählen die Sollstellungen von Vor- UND Nach-
+  eigentümer zusammen, sodass die Soll-Seite — wie die Kostenseite — das volle
+  Jahr abdeckt. Zum Wechsel stornierte Sollstellungen bleiben außen vor, es wird
+  also keine Periode doppelt gezählt. Plan-Änderungen im Jahr sind enthalten.
+- Adressat/Snapshot ist der Eigentümer zum Erstellungsdatum der Jahresabrechnung
+  (via eigentuemer-/eigentumsverhaeltnis-FK, Kap. 6.1); die Soll-Aggregation ist
+  davon unabhängig einheitenbezogen.
 - Verteilerschlüssel-Fehler brechen die Berechnung NICHT ab, sondern werden
   je Position mit 'fehler' in positionen geloggt — EinzelAbrechnung.
   positionen_hat_fehler() blockiert dann die Freigabe (Spec Kap. 7).
@@ -52,31 +57,45 @@ from .verteilerschluessel_service import (
 ZWEI_STELLEN = Decimal('0.01')
 
 
-def berechne_hausgeld_soll(ev: EigentumsVerhaeltnis, wj) -> Decimal:
+def berechne_hausgeld_soll(einheit: Einheit, wj) -> Decimal:
     """
-    Summe der Vorauszahlungs-Sollstellungen des EV im Wirtschaftsjahr —
+    Summe der Vorauszahlungs-Sollstellungen der EINHEIT im Wirtschaftsjahr —
     unabhängig vom Zahlungsstatus (Soll-Prinzip, nicht Ist; Spec Kap. 4.2).
-    Enthält auch Nachhol-Sollstellungen aus Eigentümerwechsel.
 
-    Enthält neben dem Hausgeld (Abrechnungsart 900) auch die **Sonderumlage**
-    (Abrechnungsart 930): die Sonderumlage wird bei der Abrechnungsspitze wie
-    das Hausgeld-Soll behandelt (ihr Soll mindert die Nachzahlung bzw. erhöht
-    das Guthaben) und auf der Soll-Seite NICHT separat ausgewiesen. Separat
-    ausgewiesen wird nur die Zahlung (Kontoauszug, Abrechnungsart 930).
+    Aggregiert über **alle Eigentumsverhältnisse der Einheit** im WJ, nicht nur
+    das aktuelle. Bei einem Eigentümerwechsel im Jahr behält der Vor­eigentümer
+    seine Sollstellungen für die Monate vor dem Wechsel (die des Käufers für die
+    Monate danach sind Nachhol-Sollstellungen) — damit die abzuziehende Soll-
+    Seite das volle Jahr abdeckt, so wie die Kostenseite. Die zum Wechsel
+    stornierten Sollstellungen des Verkäufers bleiben außen vor
+    (``storniert_am__isnull=True``), es wird also keine Periode doppelt gezählt.
+
+    Berücksichtigte Typen: Hausgeld (900), **Sonderumlage** (930) und **manuelle**
+    Sollstellungen (Personenkonto-Buchung mit Hausgeld-/Rücklagen-BA). Die
+    Sonderumlage wird bei der Abrechnungsspitze wie das Hausgeld-Soll behandelt
+    (ihr Soll mindert die Nachzahlung bzw. erhöht das Guthaben) und auf der
+    Soll-Seite NICHT separat ausgewiesen; separat ausgewiesen wird nur die
+    Zahlung (Kontoauszug, Abrechnungsart 930).
     """
     return HausgeldSollstellung.objects.filter(
-        eigentumsverhaeltnis=ev,
-        sollstellungs_typ__in=('hausgeld', 'sonderumlage'),
+        eigentumsverhaeltnis__einheit=einheit,
+        sollstellungs_typ__in=('hausgeld', 'sonderumlage', 'manuell'),
         periode__gte=wj.beginn_datum,
         periode__lte=wj.ende_datum,
         storniert_am__isnull=True,
     ).aggregate(summe=Sum('soll_betrag'))['summe'] or Decimal('0.00')
 
 
-def berechne_ruecklagen_zufuehrung(ev: EigentumsVerhaeltnis, wj) -> Decimal:
+def berechne_ruecklagen_zufuehrung(einheit: Einheit, wj) -> Decimal:
     """
-    Rücklagen-Zuführung des EV im WJ = Σ der Hausgeld-Sollstellungssplits mit
-    einer Rücklagen-Buchungsart (BA 91x, bankkonto_typ='ruecklage_nach_index').
+    Rücklagen-Zuführung der EINHEIT im WJ = Σ der Sollstellungssplits mit einer
+    Rücklagen-Buchungsart (BA 91x, bankkonto_typ='ruecklage_nach_index').
+
+    Aggregiert über **alle Eigentumsverhältnisse der Einheit** und über dieselben
+    Sollstellungs-Typen wie ``berechne_hausgeld_soll`` (hausgeld/sonderumlage/
+    manuell) — sonst hebt sich der 911-Split nicht vollständig gegen das
+    Hausgeld-Soll auf und es entstünde eine Scheinabweichung in Höhe des
+    nicht erfassten Rücklagenanteils (z.B. des Voreigentümers).
 
     Fließt zusätzlich zur Bewirtschaftung in die Abrechnungssumme ein (Kap. 4.1);
     der gleiche Betrag steckt als 911-Split bereits im Hausgeld-Soll und hebt
@@ -84,8 +103,8 @@ def berechne_ruecklagen_zufuehrung(ev: EigentumsVerhaeltnis, wj) -> Decimal:
     Soll-Prinzip; muss lt. Wirtschaftsplan aufgehen.
     """
     return SollstellungSplit.objects.filter(
-        sollstellung__eigentumsverhaeltnis=ev,
-        sollstellung__sollstellungs_typ='hausgeld',
+        sollstellung__eigentumsverhaeltnis__einheit=einheit,
+        sollstellung__sollstellungs_typ__in=('hausgeld', 'sonderumlage', 'manuell'),
         sollstellung__periode__gte=wj.beginn_datum,
         sollstellung__periode__lte=wj.ende_datum,
         sollstellung__storniert_am__isnull=True,
@@ -269,7 +288,10 @@ def _apportioniere(ist: Decimal, anteile: dict) -> dict:
 
 def _berechne_einheit(ja, einheit, wj, verteilung, ruecklagen) -> EinzelAbrechnung:
     ev = aktueller_eigentuemer(einheit, ja.erstellungsdatum)
-    hausgeld_soll = berechne_hausgeld_soll(ev, wj)
+    # Soll-Seite über ALLE Eigentumsverhältnisse der Einheit im WJ (Vor- und
+    # Nacheigentümer), damit sie das volle Jahr abdeckt wie die Kostenseite.
+    # Adressat/Snapshot bleibt der aktuelle Eigentümer (ev).
+    hausgeld_soll = berechne_hausgeld_soll(einheit, wj)
 
     positionen_json = []
     kostenanteil = Decimal('0.00')
@@ -344,7 +366,7 @@ def _berechne_einheit(ja, einheit, wj, verteilung, ruecklagen) -> EinzelAbrechnu
     # Rücklagenzuführung (BA 91x) fließt zusätzlich zur Bewirtschaftung in die
     # Abrechnungssumme ein (Kap. 4.1). Der 911-Split steckt zugleich im
     # Hausgeld-Soll und hebt sich dort auf.
-    ruecklagen_zufuehrung = berechne_ruecklagen_zufuehrung(ev, wj)
+    ruecklagen_zufuehrung = berechne_ruecklagen_zufuehrung(einheit, wj)
     abrechnungssumme = kostenanteil + ruecklagen_zufuehrung
     abrechnungsergebnis = abrechnungssumme - hausgeld_soll
 
