@@ -412,6 +412,52 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
             'positionen': positionen,
         })
 
+    @action(detail=True, methods=['get'], url_path='sollstellung-detail')
+    def sollstellung_detail(self, request, pk=None):
+        """
+        Gibt die Abrechnungsarten-Aufteilung (SollstellungSplit) einer
+        Hausgeld-Sollstellung zurück — die Soll-Seite des Kontoauszugs.
+        Je Split: Abrechnungsart (900/911/912…), Erlöskonto, Soll-Betrag und
+        der darauf bereits getilgte Ist-Betrag.
+        Query-Parameter: sollstellung_id=<UUID der HausgeldSollstellung>
+        """
+        from apps.buchhaltung.models import HausgeldSollstellung
+
+        ss_id = request.query_params.get('sollstellung_id')
+        if not ss_id:
+            return Response({'error': 'sollstellung_id erforderlich'}, status=status.HTTP_400_BAD_REQUEST)
+
+        pk_obj = self.get_object()
+        try:
+            ss = (
+                HausgeldSollstellung.objects
+                .select_related('eigentumsverhaeltnis')
+                .prefetch_related('splits__ba', 'splits__erloeskonto')
+                .get(pk=ss_id, eigentumsverhaeltnis=pk_obj.vertrag)
+            )
+        except HausgeldSollstellung.DoesNotExist:
+            return Response({'error': 'Sollstellung nicht gefunden'}, status=status.HTTP_404_NOT_FOUND)
+
+        splits = sorted(ss.splits.all(), key=lambda s: (s.ba.kuerzel if s.ba else ''))
+        positionen = [{
+            'id': str(s.id),
+            'ba': s.ba.kuerzel if s.ba else '',
+            'ba_bezeichnung': s.ba.bezeichnung if s.ba else '',
+            'erloeskonto': s.erloeskonto.kontonummer if s.erloeskonto else '',
+            'erloeskonto_name': s.erloeskonto.kontoname if s.erloeskonto else '',
+            'betrag': float(s.betrag),
+            'ist_betrag_split': float(s.ist_betrag_split),
+        } for s in splits]
+
+        return Response({
+            'opos_nr': ss.opos_nr,
+            'periode': str(ss.periode),
+            'soll_betrag': float(ss.soll_betrag),
+            'ist_betrag': float(ss.ist_betrag),
+            'status': 'storniert' if ss.storniert_am is not None else ss.status_cached,
+            'positionen': positionen,
+        })
+
 
     @action(detail=True, methods=['post'], url_path='zahlungseingang')
     def zahlungseingang(self, request, pk=None):

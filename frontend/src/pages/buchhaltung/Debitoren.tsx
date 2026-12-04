@@ -84,11 +84,19 @@ export function Debitoren() {
         />
       )}
       {view === 'buchung-detail' && selectedKonto && selectedBuchung && (
-        <BuchungDetailView
-          personenkontoId={selectedKonto.id}
-          buchung={selectedBuchung}
-          onBack={backToKonto}
-        />
+        selectedBuchung.typ === 'sollstellung' ? (
+          <SollstellungDetailView
+            personenkontoId={selectedKonto.id}
+            buchung={selectedBuchung}
+            onBack={backToKonto}
+          />
+        ) : (
+          <BuchungDetailView
+            personenkontoId={selectedKonto.id}
+            buchung={selectedBuchung}
+            onBack={backToKonto}
+          />
+        )
       )}
     </div>
   )
@@ -762,6 +770,118 @@ function BuchungDetailView({
                   <td colSpan={4} className="px-4 py-3 text-right font-semibold text-gray-700">Gesamt</td>
                   <td className="px-4 py-3 text-right tabular-nums font-bold">
                     {EUR(data?.gesamt_betrag ?? 0)}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Ebene 3 (Soll-Seite): Sollstellungs-Detail — Aufteilung nach Abrechnungsart
+// ---------------------------------------------------------------------------
+
+function SollstellungDetailView({
+  personenkontoId,
+  buchung,
+  onBack,
+}: {
+  personenkontoId: string
+  buchung: KontoauszugPosition
+  onBack: () => void
+}) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['sollstellung-detail', buchung.id],
+    queryFn: () => buchhaltungApi.sollstellungDetail(personenkontoId, buchung.id),
+  })
+
+  const offen = (data?.soll_betrag ?? 0) - (data?.ist_betrag ?? 0)
+
+  return (
+    <div>
+      <button onClick={onBack} className="flex items-center gap-2 text-sm text-blue-600 mb-4 hover:underline">
+        ← Zurück zum Kontoauszug
+      </button>
+
+      <div className="bg-white rounded-lg border p-5 mb-4">
+        <div className="flex justify-between items-start">
+          <div>
+            <div className="text-xs text-gray-400 uppercase tracking-wide mb-1">Sollstellungs-Detail</div>
+            <h2 className="text-xl font-bold text-gray-900 font-mono">{data?.opos_nr ?? buchung.opos_nr ?? buchung.bu_nr}</h2>
+            <div className="text-sm text-gray-700 mt-1">{buchung.buchungstext}</div>
+          </div>
+          <div className="text-right">
+            <div className="text-xs text-gray-400 mb-1">Soll-Betrag</div>
+            <div className="text-2xl font-bold tabular-nums text-gray-800">
+              {EUR(data?.soll_betrag ?? buchung.soll)}
+            </div>
+            <div className="text-xs text-gray-400 mt-1">
+              davon getilgt {EUR(data?.ist_betrag ?? 0)} · offen {EUR(offen)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {isLoading ? (
+        <div className="text-gray-500 text-sm">Lade Detail…</div>
+      ) : (
+        <div className="bg-white rounded-lg border overflow-hidden">
+          <div className="px-4 py-3 bg-gray-50 border-b text-xs font-semibold text-gray-500 uppercase tracking-wide">
+            Aufschlüsselung nach Abrechnungsart
+          </div>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-b">
+              <tr>
+                <th className="text-left px-4 py-3 text-gray-600 font-medium w-24">AA</th>
+                <th className="text-left px-4 py-3 text-gray-600 font-medium">Bezeichnung</th>
+                <th className="text-left px-4 py-3 text-gray-600 font-medium">Erlöskonto</th>
+                <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Soll</th>
+                <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">getilgt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data?.positionen ?? []).length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="text-center py-8 text-gray-400">
+                    Keine Abrechnungsarten-Aufteilung vorhanden
+                  </td>
+                </tr>
+              ) : (data?.positionen ?? []).map(p => (
+                <tr key={p.id} className="border-t hover:bg-gray-50">
+                  <td className="px-4 py-2.5">
+                    <span className="inline-block px-2 py-0.5 text-xs bg-blue-100 text-blue-700 rounded font-mono font-semibold">
+                      {p.ba || '—'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-gray-700">{p.ba_bezeichnung || '—'}</td>
+                  <td className="px-4 py-2.5 font-mono text-gray-500">
+                    {p.erloeskonto || '—'}
+                    {p.erloeskonto_name && (
+                      <span className="font-sans text-gray-400"> — {p.erloeskonto_name}</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-gray-800">
+                    {EUR(p.betrag)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right tabular-nums text-green-700">
+                    {p.ist_betrag_split ? EUR(p.ist_betrag_split) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            {(data?.positionen ?? []).length > 0 && (
+              <tfoot className="bg-gray-50 border-t-2 border-gray-300">
+                <tr>
+                  <td colSpan={3} className="px-4 py-3 text-right font-semibold text-gray-700">Gesamt</td>
+                  <td className="px-4 py-3 text-right tabular-nums font-bold">
+                    {EUR((data?.positionen ?? []).reduce((s, p) => s + p.betrag, 0))}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums font-bold text-green-700">
+                    {EUR((data?.positionen ?? []).reduce((s, p) => s + p.ist_betrag_split, 0))}
                   </td>
                 </tr>
               </tfoot>
