@@ -967,6 +967,8 @@ export interface Prozess {
   status: ProzessStatus
   gestartet_am: string
   abgeschlossen_am: string | null
+  /** Nur bei prozess_typ 'jahresabrechnung': ID der zugehörigen Jahresabrechnung. */
+  jahresabrechnung_id: string | null
 }
 
 export interface ProzessSchritt {
