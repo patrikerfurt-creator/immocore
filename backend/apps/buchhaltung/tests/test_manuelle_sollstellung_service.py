@@ -66,7 +66,7 @@ def _ba(nr, bezeichnung, erloes, bankkonto_typ, ruecklage=False):
         defaults=dict(
             kuerzel=f'B{nr}', bezeichnung=bezeichnung,
             erloeskonto_default_nr=erloes, bankkonto_typ=bankkonto_typ,
-            ruecklagen_relevant=ruecklage, system_buchungsart=True,
+            ruecklagen_relevant=ruecklage, system_buchungsart=False,
         ),
     )[0]
 

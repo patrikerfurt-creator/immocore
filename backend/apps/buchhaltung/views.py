@@ -1909,9 +1909,12 @@ class HausgeldSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
                 jahr = int(str(periode)[:4])
             except ValueError:
                 jahr = None
+        # Forderungsarten der 9xx-Reihe: 3-stellige Nummer + im Objekt auflösbares
+        # Erlöskonto. Bewusst NICHT nach system_buchungsart gefiltert — dieses Flag
+        # ist im Realdatenbestand nicht zuverlässig gesetzt.
         result = []
         for ba in Buchungsart.objects.filter(
-            nr__startswith='9', system_buchungsart=True,
+            nr__startswith='9', aktiv=True,
         ).order_by('nr'):
             if len(ba.nr) != 3:
                 continue

@@ -243,7 +243,8 @@ def lege_manuelle_sollstellung_an(
             raise ValidationError(
                 f"Betrag für BA {ba_obj.nr} muss positiv sein — die Richtung steuert das Vorzeichen."
             )
-        if not (ba_obj.nr or '').startswith('9'):
+        nr = ba_obj.nr or ''
+        if not (nr.startswith('9') and len(nr) == 3):
             raise ValidationError(
                 f"BA {ba_obj.nr} ist keine Forderungsart (9xx) und für eine Sollstellung nicht zulässig."
             )

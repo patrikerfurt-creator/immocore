@@ -58,7 +58,7 @@ class ManuelleSollstellungApiTest(TestCase):
             nr=nr,
             defaults=dict(
                 kuerzel=f'B{nr}', bezeichnung=bez, erloeskonto_default_nr=erloes,
-                bankkonto_typ=bk_typ, ruecklagen_relevant=ruecklage, system_buchungsart=True,
+                bankkonto_typ=bk_typ, ruecklagen_relevant=ruecklage, system_buchungsart=False,
             ),
         )[0]
 

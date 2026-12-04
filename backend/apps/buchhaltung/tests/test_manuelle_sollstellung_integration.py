@@ -47,11 +47,11 @@ class ManuelleSollstellungIntegrationTest(TestCase):
         self.ba900 = Buchungsart.objects.update_or_create(
             nr='900', defaults=dict(kuerzel='HG', bezeichnung='Hausgeld',
                                     erloeskonto_default_nr='41900', bankkonto_typ='bewirtschaftung',
-                                    system_buchungsart=True))[0]
+                                    system_buchungsart=False))[0]
         self.ba911 = Buchungsart.objects.update_or_create(
             nr='911', defaults=dict(kuerzel='RL1', bezeichnung='Rücklage I',
                                     erloeskonto_default_nr='41911', bankkonto_typ='ruecklage_nach_index',
-                                    ruecklagen_relevant=True, system_buchungsart=True))[0]
+                                    ruecklagen_relevant=True, system_buchungsart=False))[0]
 
         einheit = Einheit.objects.create(objekt=self.objekt, einheit_nr='WE01', einheit_typ='Wohnung', lage='EG')
         person = Person.objects.create(person_typ='100', anrede='Herr', vorname='Max', nachname='Muster')
