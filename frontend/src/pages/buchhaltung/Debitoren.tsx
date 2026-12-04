@@ -4,8 +4,10 @@ import { buchhaltungApi } from '../../api/buchhaltung'
 import { personenApi } from '../../api/personen'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { Badge } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
+import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import type { PersonenkontoSaldo, KontoauszugPosition, SEPAMandat } from '../../types'
 
 const EUR = (v: number | null | undefined) =>
@@ -301,6 +303,7 @@ function KontoauszugView({
   onBack: () => void
   onBuchungClick: (b: KontoauszugPosition) => void
 }) {
+  const [showManuell, setShowManuell] = useState(false)
   const { data, isLoading } = useQuery({
     queryKey: ['kontoauszug', konto.id, wjId],
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
@@ -312,8 +315,22 @@ function KontoauszugView({
         <button onClick={onBack} className="flex items-center gap-2 text-sm text-blue-600 hover:underline">
           ← Zurück zur Übersicht
         </button>
-        {wjSelector}
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setShowManuell(true)}>
+            Forderung erfassen
+          </Button>
+          {wjSelector}
+        </div>
       </div>
+
+      {showManuell && (
+        <ManuelleSollstellungDialog
+          objektId={objektId}
+          evId={konto.vertrag_id}
+          personenkontoLabel={`${konto.kontonummer} — ${konto.eigentuemer_name}${konto.einheit_nr ? ` (Einheit ${konto.einheit_nr})` : ''}`}
+          onClose={() => setShowManuell(false)}
+        />
+      )}
 
       <div className="bg-white rounded-lg border p-5 mb-4">
         <div className="flex justify-between items-start">
