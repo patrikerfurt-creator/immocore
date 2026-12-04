@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PostausgangPage } from './PostausgangPage'
-import { schreibenApi } from '../../../api/korrespondenz'
+import { schreibenApi, serienlaeufeApi } from '../../../api/korrespondenz'
 import { mitarbeiterApi } from '../../../api/mitarbeiter'
 import { objekteApi } from '../../../api/objekte'
 import { schreibenMuster } from './testDaten'
@@ -12,12 +12,25 @@ import { schreibenMuster } from './testDaten'
 
 vi.mock('../../../api/korrespondenz', async () => {
   const echt = await vi.importActual<typeof import('../../../api/korrespondenz')>('../../../api/korrespondenz')
-  return { ...echt, schreibenApi: { list: vi.fn() } }
+  return {
+    ...echt,
+    schreibenApi: { list: vi.fn() },
+    serienlaeufeApi: { get: vi.fn(), freigeben: vi.fn(), epostPaket: vi.fn() },
+  }
 })
 vi.mock('../../../api/objekte', () => ({ objekteApi: { list: vi.fn() } }))
 vi.mock('../../../api/mitarbeiter', () => ({ mitarbeiterApi: { list: vi.fn() } }))
 
 const liste = vi.mocked(schreibenApi.list)
+const laufLaden = vi.mocked(serienlaeufeApi.get)
+const laufFreigeben = vi.mocked(serienlaeufeApi.freigeben)
+
+function lauf(teil: Record<string, unknown> = {}) {
+  return {
+    id: 'lauf1', status: 'zur_pruefung', status_anzeige: 'In Prüfung',
+    freigebbar: true, blocker: [], ...teil,
+  } as never
+}
 
 function rendere(pfad = '/korrespondenz/postausgang') {
   render(
@@ -47,6 +60,8 @@ beforeEach(() => {
       fehler: 'Kein SMTP konfiguriert.', empfaenger: { id: 'p3', name: 'Paul Post' },
     }),
   ])
+  laufLaden.mockResolvedValue(lauf())
+  laufFreigeben.mockResolvedValue(lauf({ status: 'freigegeben', status_anzeige: 'Freigegeben' }))
 })
 
 describe('PostausgangPage', () => {
@@ -83,6 +98,20 @@ describe('PostausgangPage', () => {
     rendere('/korrespondenz/postausgang?serienlauf=lauf1&status=versand_fehlgeschlagen')
     await screen.findByText('Max Muster')
     expect(liste).toHaveBeenCalledWith({ status: 'versand_fehlgeschlagen', serienlauf: 'lauf1' })
+  })
+
+  it('bietet bei Serienlauf-Filter die Sammelfreigabe mit Zustellweg-Übersicht', async () => {
+    liste.mockResolvedValue([
+      schreibenMuster({ id: 'a1', kanal: 'email', empfaenger: { id: 'p1', name: 'Mit Mail' } }),
+      schreibenMuster({ id: 'a2', kanal: 'epost', empfaenger: { id: 'p2', name: 'Per Brief' } }),
+    ])
+    const bestaetigen = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    rendere('/korrespondenz/postausgang?serienlauf=lauf1')
+    expect(await screen.findByText('1 × E-Mail')).toBeInTheDocument()
+    expect(screen.getByText('1 × E-Post')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Serienlauf freigeben \(2\)/ }))
+    expect(laufFreigeben).toHaveBeenCalledWith('lauf1')
+    bestaetigen.mockRestore()
   })
 
   it('zeigt einen Leerzustand', async () => {

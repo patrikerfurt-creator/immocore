@@ -3,7 +3,7 @@ import client from './client'
 import type {
   Briefbogen, BriefbogenPayload, Druckstapel, DruckstapelCreatePayload, Platzhalter, Schreiben,
   SchreibenCreatePayload, SchreibenDetail, SchreibenListeParams, SchreibenVersandAntwort,
-  Serienlauf, SerienlaufCreatePayload, Textbaustein, TextbausteinPayload,
+  Serienlauf, SerienlaufCreatePayload, Textbaustein, TextbausteinPayload, Versandplan,
   Vorlage, VorlageCreatePayload, VorlageUpdatePayload, VorlagenAssistentAnfrage,
   VorlagenAssistentResponse, VorlagenBlock, VorlagenVersion, VorlagenVersionPayload,
   VorlagenVersionVorschauPayload,
@@ -145,9 +145,21 @@ export const serienlaeufeApi = {
   erzeugen: (data: SerienlaufCreatePayload) =>
     client.post<Serienlauf>(`${BASIS}/serienlaeufe/`, data).then(r => r.data),
   get: (id: string) => client.get<Serienlauf>(`${BASIS}/serienlaeufe/${id}/`).then(r => r.data),
-  /** 202: Mails/Druckstapel werden im Hintergrund verarbeitet (Status per `get` nachladen). */
-  freigeben: (id: string) =>
-    client.post<Serienlauf>(`${BASIS}/serienlaeufe/${id}/freigeben/`).then(r => r.data),
+  /** Vorschau der Zustellwege je Empfänger (Portal/E-Mail/E-Post) vor der Freigabe. */
+  versandplan: (id: string) =>
+    client.get<Versandplan>(`${BASIS}/serienlaeufe/${id}/versandplan/`).then(r => r.data),
+  /**
+   * 202: Portal/Mail/E-Post werden im Hintergrund verarbeitet (Status per `get` nachladen).
+   * `overrides` überschreibt den automatisch bestimmten Kanal je Schreiben.
+   */
+  freigeben: (id: string, overrides?: Record<string, string>) =>
+    client.post<Serienlauf>(
+      `${BASIS}/serienlaeufe/${id}/freigeben/`,
+      overrides && Object.keys(overrides).length > 0 ? { overrides } : undefined,
+    ).then(r => r.data),
+  /** E-Post-Paket (PDFs + versand.csv) des Laufs als ZIP. */
+  epostPaket: (id: string) =>
+    client.get<Blob>(`${BASIS}/serienlaeufe/${id}/epost-paket/`, { responseType: 'blob' }).then(r => r.data),
 }
 
 /** True, wenn ein Fehler des Assistenten „KI nicht konfiguriert / nicht verfügbar" bedeutet. */

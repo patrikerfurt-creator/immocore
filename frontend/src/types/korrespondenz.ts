@@ -11,6 +11,7 @@ export type VorlagenAnlass =
   | 'etv_einladung'
   | 'eigentuemer_allgemein'
   | 'vorgang_antwort'
+  | 'sonderumlage'
 
 export type VorlagenKanal = 'brief' | 'email' | 'beides'
 
@@ -323,6 +324,27 @@ export interface SerienlaufNichtErzeugbar {
   empfaenger: string
   einheit_nr: string
   ursache: string
+}
+
+/** Tatsächlicher Zustellweg je Empfänger (kapazitätsbasiert), nicht der Vorlagen-Wunsch. */
+export type ZustellKanal = 'portal' | 'email' | 'epost'
+
+export interface VersandplanEintrag {
+  schreiben_id: string
+  nummer: string
+  name: string
+  kanal: ZustellKanal
+  /** Verwendete Adresse/Anschrift als Nachweis. */
+  empfaenger: string
+  /** Warnhinweis, z. B. wenn weder Portal, E-Mail noch Anschrift vorliegt. */
+  hinweis: string
+}
+
+export interface Versandplan {
+  serienlauf_id: string
+  eintraege: VersandplanEintrag[]
+  zusammenfassung: Record<ZustellKanal, number>
+  anzahl: number
 }
 
 export interface Serienlauf {

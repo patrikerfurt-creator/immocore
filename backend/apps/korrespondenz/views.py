@@ -38,8 +38,9 @@ from .serializers import (
     VorlagenAssistentSerializer, VorlagenVersionSerializer, VorschauSerializer,
 )
 from .services import (
-    druckstapel_service, postausgang_service, registry, schreiben_service, serienlauf_service,
-    vorlage_service, vorlagen_assistent_service, vorschau_service,
+    druckstapel_service, epost_service, postausgang_service, registry, schreiben_service,
+    serienlauf_service, vorlage_service, vorlagen_assistent_service, vorschau_service,
+    zustell_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -258,17 +259,41 @@ class SerienlaufViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
             raise DjangoValidationError('Vorlagenversion nicht gefunden.')
         return version
 
+    @action(detail=True, methods=['get'])
+    def versandplan(self, request, pk=None):
+        """Vorschau vor der Freigabe: je Empfänger der vorgeschlagene Kanal + Zusammenfassung."""
+        return Response(zustell_service.versandplan(self.get_object()))
+
     @action(detail=True, methods=['post'])
     def freigeben(self, request, pk=None):
-        """Gibt frei und stößt die Verarbeitung (Mails, Druckstapel) im Hintergrund an."""
+        """Gibt frei und stößt die Verarbeitung (Portal/Mail/E-Post) im Hintergrund an.
+
+        Optionaler Request-Body ``{"overrides": {"<schreiben_id>": "portal"|"email"|"epost"}}``
+        überschreibt den automatisch bestimmten Kanal je Empfänger.
+        """
         from .tasks import serienlauf_verarbeiten
+        overrides = request.data.get('overrides') if isinstance(request.data, dict) else None
         try:
-            lauf = serienlauf_service.freigeben(self.get_object(), request.user)
+            lauf = serienlauf_service.freigeben(self.get_object(), request.user, overrides=overrides)
         except FACHFEHLER as exc:
             return _fehler(exc)
         lauf_id, user_id = str(lauf.pk), request.user.pk
         transaction.on_commit(lambda: self._anstossen(serienlauf_verarbeiten, lauf_id, user_id))
         return Response(SerienlaufDetailSerializer(lauf).data, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['get'], url_path='epost-paket')
+    def epost_paket(self, request, pk=None):
+        """Streamt das E-Post-Paket (PDFs + ``versand.csv``) des Laufs als ZIP."""
+        lauf = self.get_object()
+        daten = zustell_service.epost_paket(lauf)
+        if daten is None:
+            return Response(
+                {'detail': 'Keine E-Post-Schreiben in diesem Lauf.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        antwort = HttpResponse(daten, content_type='application/zip')
+        antwort['Content-Disposition'] = f'attachment; filename="epost_{lauf.pk}.zip"'
+        return antwort
 
     @action(detail=True, methods=['post'])
     def abbrechen(self, request, pk=None):

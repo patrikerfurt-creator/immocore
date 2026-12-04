@@ -6,9 +6,9 @@ from unittest import mock
 from django.core import mail
 from django.core.exceptions import ValidationError
 
-from apps.korrespondenz.models import Druckstapel, Schreiben, Serienlauf
+from apps.korrespondenz.models import Druckstapel, Schreiben, SchreibenVersandprotokoll, Serienlauf
 from apps.korrespondenz.services import (
-    druckstapel_service, postausgang_service, schreiben_service, serienlauf_service,
+    druckstapel_service, postausgang_service, schreiben_service, serienlauf_service, zustell_service,
 )
 
 from . import fixtures
@@ -177,6 +177,7 @@ class NichtErzeugbarBlockiertNurSichSelbstTest(SerienBasis):
         self.assertNotIn(vorschau.nicht_erzeugbar[0], vorschau.zufaellig)
 
     def test_lauf_ist_trotzdem_freigebbar_und_verarbeitet_die_uebrigen(self):
+        self.mail_aktiv()
         self.assertEqual(serienlauf_service.freigabe_blocker(self.lauf), [])
         lauf = serienlauf_service.freigeben(self.lauf, self.user)
         self.assertEqual(lauf.status, 'freigegeben')
@@ -187,11 +188,12 @@ class NichtErzeugbarBlockiertNurSichSelbstTest(SerienBasis):
         for s in lauf.schreiben.all():
             je_status.setdefault(s.status, []).append(s)
         self.assertEqual(len(je_status['entwurf']), 1)
-        self.assertEqual(len(je_status['freigegeben']), 3)        # Briefe im Druckstapel
-        self.assertTrue(all(s.dokument_id and s.druckstapel_id for s in je_status['freigegeben']))
+        self.assertEqual(len(je_status['versendet']), 3)          # die übrigen sind zugestellt (Mail/E-Post)
+        self.assertTrue(all(s.dokument_id for s in je_status['versendet']))
         self.assertIsNone(je_status['entwurf'][0].dokument_id)    # kein PDF fuer den fehlerhaften
 
     def test_nicht_erzeugbare_bleiben_im_postausgang_sichtbar(self):
+        self.mail_aktiv()
         lauf = serienlauf_service.verarbeite(serienlauf_service.freigeben(self.lauf, self.user), self.user)
         post = postausgang_service.postausgang()
         self.assertEqual([s.eigentumsverhaeltnis_id for s in post], [self.ev_anna_3.pk])
@@ -274,7 +276,16 @@ class FreigabeTest(SerienBasis):
 
 class VerarbeitungTest(SerienBasis):
 
-    def test_mails_raus_und_briefe_in_den_druckstapel(self):
+    def test_erzeugte_schreiben_tragen_zustellweg(self):
+        # Schon vor der Freigabe steht der kapazitätsbasierte Weg am Schreiben (nicht 'brief'),
+        # damit der Postausgang ihn anzeigt.
+        lauf = self.starte()
+        kanaele = {s.empfaenger_id: s.kanal for s in lauf.schreiben.all()}
+        self.assertEqual(kanaele[self.berta.id], 'email')   # Berta hat eine Mailadresse
+        self.assertEqual(kanaele[self.anna.id], 'epost')    # Anna ohne Mail -> Brief (E-Post)
+        self.assertEqual(kanaele[self.s.person.id], 'epost')
+
+    def test_mails_raus_und_briefe_per_epost(self):
         self.mail_aktiv()
         version = self.version(kanal_standard='email')
         lauf = serienlauf_service.freigeben(self.starte(version), self.user)
@@ -286,32 +297,33 @@ class VerarbeitungTest(SerienBasis):
         self.assertEqual(mail.outbox[0].to, ['berta@example.org'])
         berta = lauf.schreiben.get(empfaenger=self.berta)
         self.assertEqual((berta.kanal, berta.status), ('email', 'versendet'))
-        # alle anderen erhalten einen Brief -> ein Druckstapel mit Sammel-PDF
+        # alle anderen haben weder Portal noch Mail -> E-Post, sofort versendet (kein Druckstapel)
         briefe = lauf.schreiben.exclude(empfaenger=self.berta)
         self.assertEqual(briefe.count(), 3)
-        self.assertTrue(all(s.kanal == 'brief' and s.status == 'freigegeben' for s in briefe))
-        stapel_ids = set(briefe.values_list('druckstapel', flat=True))
-        self.assertEqual(len(stapel_ids), 1)
-        stapel = Druckstapel.objects.get(pk=stapel_ids.pop())
-        self.assertEqual(lauf.druck_dokument_id, stapel.dokument_id)
-        self.assertIsNone(berta.druckstapel_id)
+        self.assertTrue(all(s.kanal == 'epost' and s.status == 'versendet' for s in briefe))
+        self.assertEqual(
+            SchreibenVersandprotokoll.objects.filter(
+                schreiben__serienlauf=lauf, kanal='epost', status='erfolgreich').count(), 3)
+        self.assertIsNone(lauf.druck_dokument_id)
+        self.assertFalse(Druckstapel.objects.exists())
+        # das E-Post-Paket (PDFs + versand.csv) steht als ZIP bereit
+        self.assertIsNotNone(zustell_service.epost_paket(lauf))
 
-        # Bestätigung "gedruckt und kuvertiert" -> alle Briefe versendet
-        schreiben_service.bestaetige_druckstapel(stapel, self.user)
-        self.assertEqual(lauf.schreiben.filter(status='versendet').count(), 4)
-
-    def test_lauf_ohne_mailversand_meldet_teilweise_fehler_und_briefe_gehen_trotzdem(self):
+    def test_lauf_ohne_mailversand_meldet_teilweise_fehler_und_epost_geht_trotzdem(self):
         version = self.version(kanal_standard='email')            # Objekt ist NICHT freigeschaltet
         lauf = serienlauf_service.verarbeite(
             serienlauf_service.freigeben(self.starte(version), self.user), self.user)
         self.assertEqual(lauf.status, 'teilweise_fehler')
         self.assertEqual(len(mail.outbox), 0)
         self.assertEqual(lauf.schreiben.get(empfaenger=self.berta).status, 'versand_fehlgeschlagen')
-        self.assertIsNotNone(lauf.druck_dokument_id)              # Briefe der anderen sind im Stapel
+        # die E-Post-Empfänger wurden trotzdem zugestellt
+        self.assertEqual(
+            lauf.schreiben.exclude(empfaenger=self.berta).filter(kanal='epost', status='versendet').count(), 3)
         # Postausgang zeigt den fehlgeschlagenen Versand
         self.assertEqual([s.empfaenger for s in postausgang_service.postausgang()], [self.berta])
 
     def test_ein_fehler_bricht_den_lauf_nicht_ab(self):
+        self.mail_aktiv()
         lauf = serienlauf_service.freigeben(self.starte(), self.user)
         echt = schreiben_service.freigeben
         def kaputt(schreiben, user):
@@ -322,7 +334,8 @@ class VerarbeitungTest(SerienBasis):
             with self.assertLogs(serienlauf_service.logger, 'ERROR'):
                 lauf = serienlauf_service.verarbeite(lauf, self.user)
         self.assertEqual(lauf.status, 'teilweise_fehler')
-        self.assertEqual(lauf.schreiben.filter(status='freigegeben').count(), 3)
+        # die drei anderen wurden zugestellt (Berta per Mail, Rest per E-Post)
+        self.assertEqual(lauf.schreiben.filter(status='versendet').count(), 3)
         self.assertEqual(lauf.schreiben.get(eigentumsverhaeltnis=self.ev_anna_2).status, 'zur_pruefung')
 
     def test_wiederholung_versendet_nichts_doppelt(self):
@@ -340,16 +353,18 @@ class VerarbeitungTest(SerienBasis):
         self.assertEqual(lauf.status, 'versendet')
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(Schreiben.objects.filter(dokument__isnull=False).count(), anzahl_dokumente)
-        self.assertEqual(Druckstapel.objects.count(), 1)             # der Druckstapel entstand nur einmal
+        self.assertFalse(Druckstapel.objects.exists())              # Serienlauf nutzt keinen Druckstapel mehr
 
     def test_versendeter_lauf_wird_nicht_erneut_verarbeitet(self):
+        self.mail_aktiv()
         lauf = serienlauf_service.verarbeite(
             serienlauf_service.freigeben(self.starte(), self.user), self.user)
         self.assertEqual(lauf.status, 'versendet')
         with self.assertRaises(ValidationError):
             serienlauf_service.verarbeite(lauf, self.user)
 
-    def test_unbekannte_druckbereite_gehoeren_nicht_zum_lauf(self):
+    def test_einzelbrief_gehoert_nicht_zum_serienlauf(self):
+        self.mail_aktiv()
         self.vorlage('einzel', 'eigentuemer_allgemein', kanal_standard='brief')
         fremdes = schreiben_service.freigeben(
             schreiben_service.erstellen('einzel', self.anna, objekt=self.s.objekt, user=self.user), self.user)

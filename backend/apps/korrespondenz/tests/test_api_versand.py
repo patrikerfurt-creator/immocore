@@ -364,11 +364,33 @@ class SerienlaufApiTest(ApiBasis):
         self.assertEqual(ergebnis, {'ok': True, 'status': 'versendet'})
         daten = self.client.get(BASIS + f'serienlaeufe/{lauf_id}/').json()
         self.assertEqual(daten['status'], 'versendet')
-        self.assertIsNotNone(daten['druck_dokument'])
-        self.assertEqual(len(daten['druckstapel_ids']), 1)
-        bestaetigt = self.client.post(BASIS + f"druckstapel/{daten['druckstapel_ids'][0]}/bestaetigen/")
-        self.assertEqual(bestaetigt.status_code, 200)
+        # beide Empfänger ohne Mail/Portal -> E-Post, sofort versendet (kein Druckstapel)
         self.assertEqual(Schreiben.objects.filter(serienlauf_id=lauf_id, status='versendet').count(), 2)
+        self.assertEqual(Schreiben.objects.filter(serienlauf_id=lauf_id, kanal='epost').count(), 2)
+        # das E-Post-Paket steht als ZIP zum Download bereit
+        paket = self.client.get(BASIS + f'serienlaeufe/{lauf_id}/epost-paket/')
+        self.assertEqual(paket.status_code, 200)
+        self.assertEqual(paket['Content-Type'], 'application/zip')
+
+    def test_versandplan_zeigt_aufteilung(self):
+        lauf_id = self.anlegen().json()['id']
+        plan = self.client.get(BASIS + f'serienlaeufe/{lauf_id}/versandplan/')
+        self.assertEqual(plan.status_code, 200)
+        daten = plan.json()
+        self.assertEqual(daten['anzahl'], 2)
+        self.assertEqual(daten['zusammenfassung'], {'portal': 0, 'email': 0, 'epost': 2})
+
+    def test_freigeben_mit_override_erzwingt_kanal(self):
+        lauf_id = self.anlegen().json()['id']
+        plan = self.client.get(BASIS + f'serienlaeufe/{lauf_id}/versandplan/').json()
+        ziel = plan['eintraege'][0]['schreiben_id']
+        with mock.patch.object(tasks.serienlauf_verarbeiten, 'delay'):
+            with self.captureOnCommitCallbacks(execute=True):
+                antwort = self.client.post(
+                    BASIS + f'serienlaeufe/{lauf_id}/freigeben/',
+                    {'overrides': {ziel: 'email'}}, format='json')
+        self.assertEqual(antwort.status_code, 202, antwort.content)
+        self.assertEqual(Serienlauf.objects.get(pk=lauf_id).kanal_overrides, {ziel: 'email'})
 
 
 class TaskTest(ApiBasis):

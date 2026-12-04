@@ -289,6 +289,10 @@ class Serienlauf(models.Model):
     )
     empfaenger_filter = models.JSONField(default=dict, blank=True)
     eingabewerte = models.JSONField(default=dict, blank=True)
+    kanal_overrides = models.JSONField(
+        default=dict, blank=True,
+        help_text='Verwaltungs-Override je Schreiben: {schreiben_id: "portal"|"email"|"epost"}.',
+    )
     sonderumlage = models.ForeignKey(
         'abrechnung_wp.Sonderumlage', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='serienlaeufe',
@@ -369,6 +373,8 @@ class Schreiben(models.Model):
     KANAL_CHOICES = [
         ('brief', 'Brief'),
         ('email', 'E-Mail'),
+        ('portal', 'Portal'),
+        ('epost', 'E-Post'),
     ]
     STATUS_CHOICES = [
         ('entwurf',               'Entwurf'),
@@ -467,3 +473,57 @@ class Schreiben(models.Model):
 
     def __str__(self):
         return f"{self.nummer} [{self.status}]"
+
+
+class SchreibenVersandprotokoll(models.Model):
+    """Ein Versandversuch eines Schreibens über einen Kanal (Portal/E-Mail/E-Post).
+
+    Generisches Gegenstück zu ``versammlung.EVVersandprotokoll``: an ``Schreiben``
+    gebunden, nicht an ein Fachmodell. Kein ``unique_together`` - ein Wiederholversand
+    erzeugt eine weitere Zeile und bleibt so nachvollziehbar.
+    """
+
+    KANAL_CHOICES = [
+        ('portal', 'Portal'),
+        ('email', 'E-Mail'),
+        ('epost', 'E-Post'),
+    ]
+    STATUS_CHOICES = [
+        ('erfolgreich',    'Erfolgreich'),
+        ('abgelegt',       'Abgelegt'),
+        ('uebersprungen',  'Übersprungen'),
+        ('fehlgeschlagen', 'Fehlgeschlagen'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    schreiben = models.ForeignKey(
+        Schreiben, on_delete=models.CASCADE, related_name='versandprotokolle',
+    )
+    kanal = models.CharField(max_length=10, choices=KANAL_CHOICES)
+    status = models.CharField(max_length=15, choices=STATUS_CHOICES)
+    empfaenger = models.CharField(
+        max_length=255, blank=True,
+        help_text='Verwendete Adresse/Anschrift als Nachweis.',
+    )
+    epost_pfad = models.CharField(
+        max_length=500, blank=True,
+        help_text='Container-Pfad der abgelegten PDF im E-Post-Ordner.',
+    )
+    dokument = models.ForeignKey(
+        'dokumente.Dokument', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='korrespondenz_versandprotokolle',
+    )
+    fehlertext = models.TextField(blank=True)
+    versendet_am = models.DateTimeField(auto_now_add=True)
+    versendet_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='korrespondenz_versandprotokolle',
+    )
+
+    class Meta:
+        verbose_name = 'Versandprotokoll'
+        verbose_name_plural = 'Versandprotokolle'
+        ordering = ['-versendet_am']
+
+    def __str__(self):
+        return f"{self.schreiben.nummer} {self.kanal} [{self.status}]"
