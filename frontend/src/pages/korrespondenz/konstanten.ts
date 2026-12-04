@@ -1,4 +1,4 @@
-import type { VorlagenAnlass, VorlagenKanal, VorlagenVersionStatus } from '../../types'
+import type { VorlagenAnlass, VorlagenKanal, VorlagenVersionStatus, ZustellKanal } from '../../types'
 
 // Spiegel von Vorlage.ANLASS_CHOICES / KANAL_CHOICES / VorlagenVersion.STATUS_CHOICES (Backend).
 export const ANLASS_LABEL: Record<VorlagenAnlass, string> = {
@@ -10,6 +10,7 @@ export const ANLASS_LABEL: Record<VorlagenAnlass, string> = {
   etv_einladung: 'Einladung Eigentümerversammlung',
   eigentuemer_allgemein: 'Allgemeines Eigentümerschreiben',
   vorgang_antwort: 'Vorgangsantwort',
+  sonderumlage: 'Sonderumlage',
 }
 
 export const ANLASS_OPTIONEN = (Object.keys(ANLASS_LABEL) as VorlagenAnlass[]).map(value => ({
@@ -20,6 +21,22 @@ export const KANAL_LABEL: Record<VorlagenKanal, string> = {
   brief: 'Brief',
   email: 'E-Mail',
   beides: 'Brief und E-Mail',
+}
+
+/** Tatsächlicher Zustellweg je Empfänger im Serienlauf (Portal / E-Mail / E-Post). */
+export const ZUSTELL_KANAL_LABEL: Record<ZustellKanal, string> = {
+  portal: 'Portal',
+  email: 'E-Mail',
+  epost: 'E-Post',
+}
+
+/** Label für den `kanal` eines Schreibens – deckt Vorlagen- UND Zustellkanäle ab. */
+export const SCHREIBEN_KANAL_LABEL: Record<string, string> = {
+  brief: 'Brief',
+  email: 'E-Mail',
+  beides: 'Brief und E-Mail',
+  portal: 'Portal',
+  epost: 'E-Post',
 }
 
 export const VERSION_STATUS_LABEL: Record<VorlagenVersionStatus, string> = {

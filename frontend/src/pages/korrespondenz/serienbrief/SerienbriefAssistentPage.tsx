@@ -7,9 +7,9 @@ import { objekteApi } from '../../../api/objekte'
 import { Button } from '../../../components/ui/Button'
 import { Stepper, type StepperStep } from '../../../components/ui/Stepper'
 import { useObjektStore } from '../../../stores/objekt'
-import type { Eingabefeld, Serienlauf, Vorlage } from '../../../types'
+import type { Eingabefeld, Serienlauf, Vorlage, ZustellKanal } from '../../../types'
 import { eingabewerteAufbereiten } from '../editor/PdfVorschauPanel'
-import { ANLASS_LABEL, KANAL_LABEL } from '../konstanten'
+import { ANLASS_LABEL, KANAL_LABEL, ZUSTELL_KANAL_LABEL } from '../konstanten'
 import { EingabefelderFormular } from '../schreiben/EingabefelderFormular'
 import { PdfAnzeige } from '../schreiben/PdfAnzeige'
 import { fehlendePflichtfelder, istMahnAnlass, type EingabeWerte } from '../schreiben/schreibenKonstanten'
@@ -20,9 +20,15 @@ import { SerienbriefVorschau } from './SerienbriefVorschau'
 const SCHRITTE = ['Vorlage', 'Empfänger', 'Angaben', 'Vorschau', 'Freigabe']
 const POLL_MS = 3000
 
-/** Vorlagen, die als Serienbrief taugen: aktiv, freigegebene Version, kein Mahn-/Vorgangsbezug. */
+/**
+ * Vorlagen, die als generischer Serienbrief taugen: aktiv, freigegebene Version, kein Mahn-/Vorgangs-
+ * bezug und kein Sonderumlage-Anschreiben. Sonderumlage braucht den konkreten Sonderumlage-Bezug
+ * (Pro-Eigentümer-Betrag, Raten) und wird ausschließlich über die Sonderumlage-Detailseite erzeugt.
+ */
 export function serienbriefVorlagen(vorlagen: Vorlage[]): Vorlage[] {
-  return vorlagen.filter(v => v.aktiv && !!v.aktive_version && !istMahnAnlass(v.anlass) && v.anlass !== 'vorgang_antwort')
+  return vorlagen.filter(v =>
+    v.aktiv && !!v.aktive_version && !istMahnAnlass(v.anlass)
+    && v.anlass !== 'vorgang_antwort' && v.anlass !== 'sonderumlage')
 }
 
 /** Serienbrief-Assistent (Spec 7.4): Vorlage → Empfängerkreis → Angaben → Vorschau → Freigabe. */
@@ -84,7 +90,7 @@ export function SerienbriefAssistentPage() {
   })
 
   const freigeben = useMutation({
-    mutationFn: () => serienlaeufeApi.freigeben(laufId!),
+    mutationFn: (overrides?: Record<string, string>) => serienlaeufeApi.freigeben(laufId!, overrides),
     onMutate: () => setFehler(null),
     onSuccess: neu => {
       qc.setQueryData(['korrespondenz-serienlauf', neu.id], neu)
@@ -194,7 +200,7 @@ export function SerienbriefAssistentPage() {
         )}
 
         {schritt === 5 && lauf && (
-          <FreigabeSchritt lauf={lauf} laeuft={freigeben.isPending} onFreigeben={() => freigeben.mutate()} />
+          <FreigabeSchritt lauf={lauf} laeuft={freigeben.isPending} onFreigeben={ov => freigeben.mutate(ov)} />
         )}
 
         {fehler && <p role="alert" className="text-sm text-red-600">{fehler}</p>}
@@ -234,11 +240,51 @@ export function SerienbriefAssistentPage() {
   )
 }
 
-/** Schritt 5: Zusammenfassung, Freigabe und Ergebnis der Hintergrundverarbeitung. */
-function FreigabeSchritt({ lauf, laeuft, onFreigeben }: { lauf: Serienlauf; laeuft: boolean; onFreigeben: () => void }) {
+const KANAL_REIHENFOLGE: ZustellKanal[] = ['portal', 'email', 'epost']
+
+/** Schritt 5: Versand-Übersicht (Portal/E-Mail/E-Post), Freigabe und Ergebnis. */
+function FreigabeSchritt({ lauf, laeuft, onFreigeben }: {
+  lauf: Serienlauf; laeuft: boolean; onFreigeben: (overrides?: Record<string, string>) => void
+}) {
   const inArbeit = lauf.status === 'freigegeben'
   const fertig = lauf.status === 'versendet' || lauf.status === 'teilweise_fehler'
   const je = lauf.zaehler.je_status
+  const [overrides, setOverrides] = useState<Record<string, string>>({})
+  const [epostFehler, setEpostFehler] = useState<string | null>(null)
+
+  const { data: plan } = useQuery({
+    queryKey: ['korrespondenz-versandplan', lauf.id],
+    queryFn: () => serienlaeufeApi.versandplan(lauf.id),
+    enabled: lauf.status === 'zur_pruefung',
+  })
+
+  // Effektiver Kanal je Schreiben = Override, sonst automatischer Vorschlag.
+  const zusammenfassung = useMemo(() => {
+    const zaehler: Record<ZustellKanal, number> = { portal: 0, email: 0, epost: 0 }
+    for (const e of plan?.eintraege ?? []) {
+      const kanal = (overrides[e.schreiben_id] as ZustellKanal) ?? e.kanal
+      zaehler[kanal] += 1
+    }
+    return zaehler
+  }, [plan, overrides])
+
+  const epostImPlan = (plan?.eintraege ?? []).some(
+    e => ((overrides[e.schreiben_id] as ZustellKanal) ?? e.kanal) === 'epost')
+
+  async function epostHerunterladen() {
+    setEpostFehler(null)
+    try {
+      const blob = await serienlaeufeApi.epostPaket(lauf.id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `epost-${lauf.id.slice(0, 8)}.zip`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setEpostFehler(await korrespondenzFehlerText(e, 'E-Post-Paket konnte nicht geladen werden.'))
+    }
+  }
 
   return (
     <section aria-label="Freigabe" className="space-y-3">
@@ -246,8 +292,59 @@ function FreigabeSchritt({ lauf, laeuft, onFreigeben }: { lauf: Serienlauf; laeu
       <p className="text-sm text-gray-700">
         {lauf.vorschau.erzeugbar_anzahl} von {lauf.zaehler.gesamt} Schreiben sind erzeugbar
         {lauf.zaehler.nicht_erzeugbar > 0 ? `, ${lauf.zaehler.nicht_erzeugbar} werden übersprungen` : ''}.
-        Mit der Freigabe gehen die E-Mails raus und die Briefe landen im Druckstapel.
+        Jeder Empfänger erhält sein Schreiben über den passenden Weg: Portal-Nutzer in der Akte,
+        wer eine E-Mail-Adresse hinterlegt hat per E-Mail, alle anderen als Brief per E-Post.
       </p>
+
+      {/* Versand-Übersicht vor der Freigabe */}
+      {lauf.status === 'zur_pruefung' && plan && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2 text-xs">
+            {KANAL_REIHENFOLGE.map(k => (
+              <span key={k} className="rounded-full bg-gray-100 px-3 py-1 font-medium text-gray-700">
+                {zusammenfassung[k]} × {ZUSTELL_KANAL_LABEL[k]}
+              </span>
+            ))}
+          </div>
+          <div className="max-h-64 overflow-auto rounded border border-gray-200">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 bg-gray-50 text-xs uppercase text-gray-500">
+                <tr>
+                  <th className="px-3 py-2">Empfänger</th>
+                  <th className="px-3 py-2">Nachweis</th>
+                  <th className="px-3 py-2">Zustellweg</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.eintraege.map(e => {
+                  const kanal = (overrides[e.schreiben_id] as ZustellKanal) ?? e.kanal
+                  return (
+                    <tr key={e.schreiben_id} className="border-t border-gray-100">
+                      <td className="px-3 py-2">{e.name}</td>
+                      <td className="px-3 py-2 text-gray-500">
+                        {e.empfaenger || '—'}
+                        {e.hinweis && <span className="block text-xs text-amber-600">{e.hinweis}</span>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <select
+                          className="rounded border border-gray-300 px-2 py-1 text-sm"
+                          value={kanal}
+                          aria-label={`Zustellweg für ${e.name}`}
+                          onChange={ev => setOverrides(o => ({ ...o, [e.schreiben_id]: ev.target.value }))}
+                        >
+                          {KANAL_REIHENFOLGE.map(k => (
+                            <option key={k} value={k}>{ZUSTELL_KANAL_LABEL[k]}</option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {lauf.status === 'zur_pruefung' && lauf.blocker.length > 0 && (
         <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -257,7 +354,7 @@ function FreigabeSchritt({ lauf, laeuft, onFreigeben }: { lauf: Serienlauf; laeu
       )}
 
       {lauf.status === 'zur_pruefung' && (
-        <Button type="button" disabled={!lauf.freigebbar || laeuft} onClick={onFreigeben}>
+        <Button type="button" disabled={!lauf.freigebbar || laeuft} onClick={() => onFreigeben(overrides)}>
           {laeuft ? 'Gebe frei…' : `Serienbrief freigeben (${lauf.vorschau.erzeugbar_anzahl})`}
         </Button>
       )}
@@ -282,11 +379,19 @@ function FreigabeSchritt({ lauf, laeuft, onFreigeben }: { lauf: Serienlauf; laeu
               <Link className="underline" to={`/korrespondenz/postausgang?serienlauf=${lauf.id}`}>Postausgang</Link>.
             </p>
           )}
-          {lauf.druckstapel_ids.length > 0 && (
-            <p>
-              Briefe liegen im <Link className="underline" to="/korrespondenz/druckstapel">Druckstapel</Link> zum Druck bereit.
-            </p>
-          )}
+        </div>
+      )}
+
+      {/* E-Post-Paket zum Download (ersetzt den Druckstapel für Serienbriefe) */}
+      {fertig && (epostImPlan || !plan) && (
+        <div className="space-y-1">
+          <Button type="button" variant="secondary" onClick={epostHerunterladen}>
+            E-Post-Paket herunterladen (ZIP)
+          </Button>
+          <p className="text-xs text-gray-500">
+            PDFs der E-Post-Empfänger plus <code>versand.csv</code> zur Übergabe an den E-Post-Dienstleister.
+          </p>
+          {epostFehler && <p role="alert" className="text-sm text-red-600">{epostFehler}</p>}
         </div>
       )}
 

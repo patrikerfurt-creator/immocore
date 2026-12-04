@@ -10,7 +10,7 @@ import {
 import { mitarbeiterApi } from '../../../api/mitarbeiter'
 import { objekteApi } from '../../../api/objekte'
 import { personenApi } from '../../../api/personen'
-import type { Serienlauf, Vorlage, VorlagenVersion } from '../../../types'
+import type { Serienlauf, Versandplan, Vorlage, VorlagenVersion } from '../../../types'
 import { fuelle } from '../schreiben/testDaten'
 
 vi.mock('../../../api/korrespondenz', async () => {
@@ -18,7 +18,9 @@ vi.mock('../../../api/korrespondenz', async () => {
   return {
     ...echt,
     vorlagenApi: { list: vi.fn(), versionen: vi.fn() },
-    serienlaeufeApi: { erzeugen: vi.fn(), get: vi.fn(), freigeben: vi.fn() },
+    serienlaeufeApi: {
+      erzeugen: vi.fn(), get: vi.fn(), freigeben: vi.fn(), versandplan: vi.fn(), epostPaket: vi.fn(),
+    },
     schreibenApi: { pdf: vi.fn() },
     druckstapelApi: { pdf: vi.fn() },
   }
@@ -30,6 +32,8 @@ vi.mock('../../../api/personen', () => ({ personenApi: { eigentumsverhaeltnisse:
 const erzeugen = vi.mocked(serienlaeufeApi.erzeugen)
 const laufLaden = vi.mocked(serienlaeufeApi.get)
 const laufFreigeben = vi.mocked(serienlaeufeApi.freigeben)
+const planLaden = vi.mocked(serienlaeufeApi.versandplan)
+const epostLaden = vi.mocked(serienlaeufeApi.epostPaket)
 
 function vorlage(teil: Partial<Vorlage> = {}): Vorlage {
   return {
@@ -61,6 +65,16 @@ const LAUF: Serienlauf = {
     { schreiben_id: 's9', nummer: 'KS-2026-000009', empfaenger: 'Otto Ohnefläche', einheit_nr: '7', ursache: 'Pflichtwert "einheit.flaeche" fehlt.' },
   ],
   freigebbar: true, blocker: [], druck_dokument: null, druckstapel_ids: [], erstellt_am: '2026-09-29T08:00:00Z', freigegeben_am: null,
+}
+
+const VERSANDPLAN: Versandplan = {
+  serienlauf_id: 'lauf-0001', anzahl: 4, zusammenfassung: { portal: 1, email: 1, epost: 2 },
+  eintraege: [
+    { schreiben_id: 's1', nummer: 'KS-2026-000001', name: 'Max Muster', kanal: 'portal', empfaenger: 'Portal', hinweis: '' },
+    { schreiben_id: 's2', nummer: 'KS-2026-000002', name: 'Erika Beispiel', kanal: 'email', empfaenger: 'erika@example.org', hinweis: '' },
+    { schreiben_id: 's3', nummer: 'KS-2026-000003', name: 'Paul Post', kanal: 'epost', empfaenger: 'Musterweg 5, 60311 Frankfurt', hinweis: '' },
+    { schreiben_id: 's4', nummer: 'KS-2026-000004', name: 'Olga Ohne', kanal: 'epost', empfaenger: '', hinweis: 'Weder Portal, E-Mail noch Anschrift - nicht zustellbar.' },
+  ],
 }
 
 function rendere() {
@@ -100,18 +114,21 @@ beforeEach(() => {
   ])
   vi.mocked(schreibenApi.pdf).mockResolvedValue(new Blob(['%PDF'], { type: 'application/pdf' }))
   vi.mocked(druckstapelApi.pdf).mockResolvedValue(new Blob(['%PDF'], { type: 'application/pdf' }))
+  planLaden.mockResolvedValue(VERSANDPLAN)
+  epostLaden.mockResolvedValue(new Blob(['PK'], { type: 'application/zip' }))
   URL.createObjectURL = vi.fn(() => 'blob:serienbrief-1')
   URL.revokeObjectURL = vi.fn()
 })
 
 describe('serienbriefVorlagen', () => {
-  it('lässt nur aktive Vorlagen mit freigegebener Version zu, ohne Mahnungen und Vorgangsantworten', () => {
+  it('lässt nur aktive Vorlagen mit freigegebener Version zu, ohne Mahnungen, Vorgangsantworten und Sonderumlage', () => {
     const ergebnis = serienbriefVorlagen([
       vorlage(),
       vorlage({ id: 'a', aktiv: false }),
       vorlage({ id: 'b', aktive_version: null }),
       vorlage({ id: 'c', anlass: 'mahnung_stufe_2' }),
       vorlage({ id: 'd', anlass: 'vorgang_antwort' }),
+      vorlage({ id: 'e', anlass: 'sonderumlage' }),
     ])
     expect(ergebnis.map(v => v.id)).toEqual(['v1'])
   })
@@ -174,14 +191,14 @@ describe('SerienbriefAssistentPage', () => {
     expect(screen.getByRole('button', { name: 'Neu beginnen' })).toBeInTheDocument()
   })
 
-  it('Freigabe: startet die Verarbeitung und zeigt nach dem Hintergrundlauf das Ergebnis (Polling)', async () => {
+  it('Freigabe: zeigt die Versand-Übersicht, verarbeitet und bietet das E-Post-Paket an (Polling)', async () => {
     erzeugen.mockResolvedValue(LAUF)
     // Der Hintergrund-Task läuft erst nach der Freigabe: vorher meldet das Backend „zur_pruefung“.
     let freigegeben = false
     laufLaden.mockImplementation(async () => (freigegeben
       ? {
-        ...LAUF, status: 'versendet', druckstapel_ids: ['st1'], druck_dokument: 'sammel1',
-        zaehler: { gesamt: 5, nicht_erzeugbar: 1, je_status: { versendet: 3, freigegeben: 1, entwurf: 1 } },
+        ...LAUF, status: 'versendet',
+        zaehler: { gesamt: 5, nicht_erzeugbar: 1, je_status: { versendet: 4, entwurf: 1 } },
       }
       : LAUF))
     laufFreigeben.mockImplementation(async () => {
@@ -193,14 +210,32 @@ describe('SerienbriefAssistentPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Weiter zur Freigabe' }))
 
     expect(screen.getByText(/4 von 5 Schreiben sind erzeugbar, 1 werden übersprungen/)).toBeInTheDocument()
+    // Versand-Übersicht: Aufteilung der Zustellwege und je Empfänger ein Zustellweg-Select
+    expect(await screen.findByText('2 × E-Post')).toBeInTheDocument()
+    expect(screen.getByText('1 × Portal')).toBeInTheDocument()
+    expect(screen.getByLabelText('Zustellweg für Paul Post')).toHaveValue('epost')
+
     await userEvent.click(screen.getByRole('button', { name: 'Serienbrief freigeben (4)' }))
-    expect(laufFreigeben).toHaveBeenCalledWith('lauf-0001')
+    expect(laufFreigeben).toHaveBeenCalledWith('lauf-0001', {})
 
     expect(await screen.findByText('Serienbrief verarbeitet.', {}, { timeout: 6000 })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Druckstapel' })).toHaveAttribute('href', '/korrespondenz/druckstapel')
-    await waitFor(() => expect(screen.getByTitle('Sammel-PDF')).toHaveAttribute('src', 'blob:serienbrief-1'))
-    expect(druckstapelApi.pdf).toHaveBeenCalledWith('sammel1')
+    // Kein Druckstapel mehr – stattdessen das E-Post-Paket zum Download
+    expect(screen.queryByRole('link', { name: 'Druckstapel' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /E-Post-Paket herunterladen/ }))
+    expect(epostLaden).toHaveBeenCalledWith('lauf-0001')
   }, 15000)
+
+  it('Freigabe: ein Zustellweg-Override wird an das Backend übergeben', async () => {
+    erzeugen.mockResolvedValue(LAUF)
+    laufLaden.mockResolvedValue(LAUF)
+    laufFreigeben.mockResolvedValue({ ...LAUF, status: 'freigegeben' })
+    rendere()
+    await bisVorschau()
+    await userEvent.click(await screen.findByRole('button', { name: 'Weiter zur Freigabe' }))
+    await userEvent.selectOptions(await screen.findByLabelText('Zustellweg für Paul Post'), 'email')
+    await userEvent.click(screen.getByRole('button', { name: 'Serienbrief freigeben (4)' }))
+    expect(laufFreigeben).toHaveBeenCalledWith('lauf-0001', { s3: 'email' })
+  })
 
   it('sperrt die Freigabe und nennt die Blocker, wenn das Backend nicht freigebbar meldet', async () => {
     const blockiert = { ...LAUF, freigebbar: false, blocker: ['Pflichtfeld "Ort" fehlt.'] }

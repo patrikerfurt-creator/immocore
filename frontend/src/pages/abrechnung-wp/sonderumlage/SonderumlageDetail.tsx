@@ -155,11 +155,19 @@ export function SonderumlageDetail() {
         )}
         {su.serienlaeufe.length > 0 && (
           <ul className="text-sm space-y-1">
-            {su.serienlaeufe.map(s => <li key={s.id}>Serienlauf {s.id.slice(0, 8)} – Status: {s.status}</li>)}
+            {su.serienlaeufe.map(s => (
+              <li key={s.id}>
+                <Link
+                  to={`/korrespondenz/postausgang?serienlauf=${s.id}`}
+                  className="text-primary-600 hover:underline"
+                >
+                  Serienlauf {s.id.slice(0, 8)} – Status: {s.status}
+                </Link>
+                <span className="text-gray-500"> (im Postausgang bearbeiten/freigeben)</span>
+              </li>
+            ))}
             <li>
-              <Link to="/korrespondenz/postausgang" className="text-primary-600 hover:underline">Zum Postausgang (bearbeiten/freigeben)</Link>
-              {' · '}
-              <Link to="/korrespondenz/serienbrief" className="text-primary-600 hover:underline">Serienbrief</Link>
+              <Link to="/korrespondenz/serienbrief" className="text-primary-600 hover:underline">Zum Serienbrief-Assistenten</Link>
             </li>
           </ul>
         )}

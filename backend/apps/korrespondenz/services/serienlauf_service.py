@@ -36,7 +36,7 @@ from django.utils import timezone
 from apps.korrespondenz.models import Schreiben, Serienlauf
 from apps.personen.models import EigentumsVerhaeltnis
 
-from . import druckstapel_service, eingabefelder_service, schreiben_service
+from . import druckstapel_service, eingabefelder_service, schreiben_service, zustell_service
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,14 @@ def anlegen(version, objekt, *, empfaenger_filter=None, eingabewerte=None,
         raise ValidationError(f'{version} ist nicht freigegeben.')
     if version.vorlage.objekt_id not in (None, objekt.pk):
         raise ValidationError('Die Vorlage gehört zu einem anderen Objekt.')
+    # Ein Sonderumlage-Anschreiben braucht den konkreten Sonderumlage-Bezug (Pro-Eigentümer-Betrag,
+    # Raten). Ohne ihn fehlt dem Render der ``sonderumlage``-Kontext. Der generische Serienbrief kann
+    # den Bezug nicht liefern - solche Anschreiben entstehen nur über die Sonderumlage-Detailseite.
+    if version.vorlage.anlass == 'sonderumlage' and sonderumlage is None:
+        raise ValidationError(
+            'Ein Sonderumlage-Anschreiben kann nicht über den allgemeinen Serienbrief erzeugt werden. '
+            'Bitte über die Sonderumlage-Detailseite (Abrechnung & WP → Sonderumlage) „Anschreiben '
+            'erzeugen".')
     return Serienlauf.objects.create(
         vorlage_version=version, objekt=objekt,
         empfaenger_filter=normalisiere_filter(empfaenger_filter),
@@ -154,11 +162,19 @@ def erzeuge_schreiben(lauf: Serienlauf, user) -> Serienlauf:
     if not empfaenger:
         raise ValidationError('Der Empfängerkreis ist leer.')
     for ev in empfaenger:
-        schreiben_service.erstelle_aus_version(
+        schreiben = schreiben_service.erstelle_aus_version(
             lauf.vorlage_version, ev.person, objekt=lauf.objekt, einheit=ev.einheit,
             eigentumsverhaeltnis=ev, serienlauf=lauf, eingabewerte=lauf.eingabewerte,
             unterzeichner=lauf.unterzeichner, user=user,
         )
+        # Serienläufe stellen kapazitätsbasiert zu (Portal/E-Mail/E-Post), nicht nach
+        # vorlage.kanal_standard. Den voraussichtlichen Weg schon jetzt ans Schreiben
+        # schreiben, damit der Postausgang ihn vor der Freigabe anzeigt (final entscheidet
+        # zustelle, inkl. etwaiger Overrides).
+        kanal = zustell_service.automatischer_kanal(ev.person)
+        if schreiben.kanal != kanal:
+            schreiben.kanal = kanal
+            schreiben.save(update_fields=['kanal'])
     lauf.anzahl = len(empfaenger)
     lauf.status = 'zur_pruefung'
     lauf.save(update_fields=['anzahl', 'status'])
@@ -214,8 +230,12 @@ def freigabe_blocker(lauf: Serienlauf) -> list:
 
 
 @transaction.atomic
-def freigeben(lauf: Serienlauf, user) -> Serienlauf:
-    """``zur_pruefung`` -> ``freigegeben``. Die Verarbeitung folgt über ``verarbeite`` (Celery)."""
+def freigeben(lauf: Serienlauf, user, overrides: dict = None) -> Serienlauf:
+    """``zur_pruefung`` -> ``freigegeben``. Die Verarbeitung folgt über ``verarbeite`` (Celery).
+
+    ``overrides``: ``{schreiben_id: kanal}`` - manuelle Kanalwahl der Verwaltung, wird am
+    Lauf gespeichert, damit der asynchrone Verarbeitungs-Task sie liest.
+    """
     lauf = Serienlauf.objects.select_for_update().get(pk=lauf.pk)
     if lauf.status == 'freigegeben':
         return lauf          # idempotent: erneutes Anstoßen der Verarbeitung ist erlaubt
@@ -225,7 +245,9 @@ def freigeben(lauf: Serienlauf, user) -> Serienlauf:
     lauf.status = 'freigegeben'
     lauf.freigegeben_am = timezone.now()
     lauf.freigegeben_von = user
-    lauf.save(update_fields=['status', 'freigegeben_am', 'freigegeben_von'])
+    if overrides:
+        lauf.kanal_overrides = {str(k): v for k, v in overrides.items()}
+    lauf.save(update_fields=['status', 'freigegeben_am', 'freigegeben_von', 'kanal_overrides'])
     return lauf
 
 
@@ -260,13 +282,17 @@ def abbrechen(lauf: Serienlauf, user=None) -> Serienlauf:
     return lauf
 
 
-def _verarbeite_schreiben(schreiben: Schreiben, user) -> bool:
-    """Gibt ein Schreiben frei und versendet es. ``True`` = kein Fehler."""
+def _verarbeite_schreiben(schreiben: Schreiben, user, overrides: dict = None) -> bool:
+    """Gibt ein Schreiben frei und stellt es zu (Portal/E-Mail/E-Post). ``True`` = kein Fehler.
+
+    ``overrides``: ``{schreiben_id: kanal}`` erzwingt je Schreiben einen Kanal.
+    """
     try:
         if schreiben.status == 'zur_pruefung':
             schreiben_service.freigeben(schreiben, user)
         if schreiben.status in ('freigegeben', 'versand_fehlgeschlagen'):
-            return schreiben_service.versenden(schreiben, user).ergebnis != 'fehlgeschlagen'
+            kanal = (overrides or {}).get(str(schreiben.id))
+            return zustell_service.zustelle(schreiben, user, kanal=kanal).status != 'fehlgeschlagen'
         return True
     except Exception:  # noqa: BLE001 - ein Schreiben darf den Lauf nicht abbrechen
         logger.exception('Serienlauf: Schreiben %s konnte nicht verarbeitet werden.', schreiben.nummer)
@@ -299,8 +325,9 @@ def verarbeite(lauf: Serienlauf, user) -> Serienlauf:
     if lauf.status not in ('freigegeben', 'teilweise_fehler'):
         raise ValidationError(f'Serienlauf kann in Status "{lauf.status}" nicht verarbeitet werden.')
     ohne_fehler = True
+    overrides = lauf.kanal_overrides or {}
     for schreiben in lauf.schreiben.exclude(status__in=('entwurf', 'verworfen', 'versendet')).order_by('nummer'):
-        ohne_fehler &= _verarbeite_schreiben(schreiben, user)
+        ohne_fehler &= _verarbeite_schreiben(schreiben, user, overrides)
     ohne_fehler &= _erzeuge_druckstapel(lauf, user)
 
     offen = lauf.schreiben.filter(
