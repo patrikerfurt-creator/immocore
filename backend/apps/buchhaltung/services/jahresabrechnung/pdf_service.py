@@ -81,8 +81,13 @@ def _kontoauszug_gruppen(ea: EinzelAbrechnung, wj) -> list:
     """
     zahlungen = (
         SollstellungZahlung.objects
+        # Einheitenbezogen (nicht nur das aktuelle EV): bei einem Eigentümer-
+        # wechsel im WJ gehören auch die Zahlungen des Voreigentümers in den
+        # Kontoauszug — die Zeilen tragen je Zahlung die Personenkontonummer des
+        # jeweiligen EV (siehe _zahlungs_bemerkung), stehen also unterscheidbar
+        # in derselben Tabelle. Konsistent zur einheitenweiten Soll-Seite.
         .filter(
-            sollstellung__eigentumsverhaeltnis=ea.eigentumsverhaeltnis,
+            sollstellung__eigentumsverhaeltnis__einheit=ea.einheit,
             sollstellung__sollstellungs_typ__in=('hausgeld', 'sonderumlage'),
             sollstellung__storniert_am__isnull=True,
             buchung__buchungsdatum__gte=wj.beginn_datum,

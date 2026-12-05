@@ -119,21 +119,28 @@ def _mea_bruch(wert, gesamt) -> str:
     return '%s/%s' % (_z(wert), _z(gesamt))
 
 
-def berechne_rueckstand_ruecklage(ev: EigentumsVerhaeltnis, ba_nr: str, wj) -> Decimal:
+def berechne_rueckstand_ruecklage(einheit: Einheit, ba_nr: str, wj) -> Decimal:
     """
-    Rückstand des Eigentümers auf die Zuführung zu EINER Rücklage (BA 91x) zum
+    Rückstand der EINHEIT auf die Zuführung zu EINER Rücklage (BA 91x) zum
     WJ-Ende: Soll (Sollstellungs-Split-Betrag) abzüglich tatsächlich gezahltem
     Betrag (SollstellungSplit.ist_betrag_split), kumuliert über alle Perioden
     bis WJ-Ende — analog zum objektweiten Hausgeldrückstand (pdf_service),
     hier aber je Rücklagen-BA aufgeschlüsselt.
+
+    Aggregiert — wie ``berechne_hausgeld_soll`` und ``berechne_ruecklagen_
+    zufuehrung`` — über **alle Eigentumsverhältnisse der Einheit** und über die
+    Typen hausgeld/sonderumlage/manuell. Bei einem Eigentümerwechsel im Jahr
+    zählt der noch offene Zuführungs-Rückstand von Vor- UND Nacheigentümer
+    zusammen (der des Verkäufers steckt oft in einer 'manuell'-Sollstellung);
+    stornierte Sollstellungen bleiben außen vor.
 
     Rückstände auf die Erhaltungsrücklage sind gesondert auszuweisen
     (Kap. 4.5-Ergänzung) — Zuführungen stecken zwar auch im allgemeinen
     Hausgeld-Rückstand, aber dort nicht nach Rücklage getrennt.
     """
     return SollstellungSplit.objects.filter(
-        sollstellung__eigentumsverhaeltnis=ev,
-        sollstellung__sollstellungs_typ='hausgeld',
+        sollstellung__eigentumsverhaeltnis__einheit=einheit,
+        sollstellung__sollstellungs_typ__in=('hausgeld', 'sonderumlage', 'manuell'),
         sollstellung__periode__lte=wj.ende_datum,
         sollstellung__storniert_am__isnull=True,
         ba__nr=ba_nr,
@@ -339,7 +346,7 @@ def _berechne_einheit(ja, einheit, wj, verteilung, ruecklagen) -> EinzelAbrechnu
             # Rückstand des Eigentümers auf die Zuführung zu DIESER Rücklage
             # (Kap. 4.5-Ergänzung: Rückstände auf die Erhaltungsrücklage sind
             # auszuweisen) — siehe pdf_service._ruecklagenspiegel_kontext.
-            'rueckstand_zufuehrung': str(berechne_rueckstand_ruecklage(ev, r['ba_nr'], wj)),
+            'rueckstand_zufuehrung': str(berechne_rueckstand_ruecklage(einheit, r['ba_nr'], wj)),
             # Ausweis-Metadaten fürs PDF (Spec Kap. 4)
             'suffix': r.get('suffix', r['ba_nr']),
             'nummer_roemisch': r.get('nummer_roemisch', ''),
