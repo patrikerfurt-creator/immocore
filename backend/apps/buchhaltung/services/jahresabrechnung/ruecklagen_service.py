@@ -102,8 +102,13 @@ def ruecklagen_sollstellungen_je_einheit(objekt: Objekt, wj: Wirtschaftsjahr,
         SAVO   Σ betrag der Saldovortrags-Splits (Sollstellung mit BA 99) auf
                dieser Abrechnungsart — der Anfangssaldo des Eigentümers.
                Vorzeichenbehaftet: positiv = Eigentümer schuldet.
-        Soll   Σ betrag der laufenden Hausgeld-Splits der BA 91x
-        Haben  Σ ist_betrag_split über beide Arten — tatsächlich gezahlt,
+        Soll   Σ betrag der Soll-Splits der BA 91x — Hausgeld, Sonderumlage
+               und manuelle Sollstellungen (dieselben Typen wie die
+               Einzelabrechnung, berechne_hausgeld_soll). Bei einem
+               Eigentümerwechsel im WJ summiert die Wohnungszeile über BEIDE
+               Eigentümer: die Sollstellungen des Voreigentümers liegen oft als
+               'manuell' im Nebenbuch und würden sonst fehlen.
+        Haben  Σ ist_betrag_split über alle Arten — tatsächlich gezahlt,
                also auch die Tilgung eines Saldovortrags
         Saldo  SAVO + Soll − Haben — offener Rückstand der Wohnung
 
@@ -116,13 +121,18 @@ def ruecklagen_sollstellungen_je_einheit(objekt: Objekt, wj: Wirtschaftsjahr,
     sortiert nach Einheitennummer.
     """
     EINHEIT = 'sollstellung__eigentumsverhaeltnis__einheit__einheit_nr'
+    # Soll-Typen wie in der Einzelabrechnung (berechne_hausgeld_soll). Bei einem
+    # Eigentuemerwechsel im WJ stecken die Sollstellungen des Voreigentuemers
+    # oft als 'manuell'/'sonderumlage' im Nebenbuch — ohne sie fehlt sein
+    # Ruecklagen-Anteil in der Wohnungszeile (Gruppierung ist einheitenbezogen).
+    SOLL_TYPEN = ('hausgeld', 'sonderumlage', 'manuell')
     IST_SAVO = Q(sollstellung__sollstellungs_typ='saldovortrag')
-    IST_HAUSGELD = Q(sollstellung__sollstellungs_typ='hausgeld')
+    IST_SOLL = Q(sollstellung__sollstellungs_typ__in=SOLL_TYPEN)
     rows = (
         SollstellungSplit.objects
         .filter(
             sollstellung__objekt=objekt,
-            sollstellung__sollstellungs_typ__in=('hausgeld', 'saldovortrag'),
+            sollstellung__sollstellungs_typ__in=('saldovortrag',) + SOLL_TYPEN,
             sollstellung__periode__gte=wj.beginn_datum,
             sollstellung__periode__lte=wj.ende_datum,
             sollstellung__storniert_am__isnull=True,
@@ -131,7 +141,7 @@ def ruecklagen_sollstellungen_je_einheit(objekt: Objekt, wj: Wirtschaftsjahr,
         .values(EINHEIT)
         .annotate(
             savo=Sum('betrag', filter=IST_SAVO),
-            soll=Sum('betrag', filter=IST_HAUSGELD),
+            soll=Sum('betrag', filter=IST_SOLL),
             haben=Sum('ist_betrag_split'),
         )
         .order_by(EINHEIT)

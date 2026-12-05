@@ -25,7 +25,8 @@ class SonderumlageKontoauszugTest(EinzelAbrechnungServiceTestBase):
             nr='900', defaults=dict(bezeichnung='Hausgeld'))
         self.ba_930, _ = Buchungsart.objects.get_or_create(
             nr='930', defaults=dict(bezeichnung='Sonderumlage'))
-        self.ea = SimpleNamespace(eigentumsverhaeltnis=self.ev1)
+        self.ea = SimpleNamespace(
+            eigentumsverhaeltnis=self.ev1, einheit=self.ev1.einheit)
 
     def _buchung(self, betrag, datum):
         return Buchung.objects.create(
@@ -83,3 +84,31 @@ class SonderumlageKontoauszugTest(EinzelAbrechnungServiceTestBase):
         # Soll = Hausgeld 300 + Sonderumlage 500 (bereits in der Spitze enthalten)
         self.assertEqual(
             berechne_hausgeld_soll(self.ev1.einheit, self.wj), Decimal('800.00'))
+
+    def test_eigentuemerwechsel_zahlung_des_voreigentuemers_erscheint(self):
+        """Bei Eigentümerwechsel im WJ gehört auch die Zahlung des Vor-
+        eigentümers in den Kontoauszug der Wohnung (einheitenbezogen)."""
+        from apps.personen.models import EigentumsVerhaeltnis, Person
+        # ev1 bleibt Voreigentümer (bis 30.06); Nacheigentümer ab 01.07.
+        # (Je Einheit nur ein offener Vertrag — uniq_aktiver_vertrag_je_einheit.)
+        self.ev1.ende = date(2025, 6, 30)
+        self.ev1.save(update_fields=['ende'])
+        nachfolger = Person.objects.create(
+            person_typ='100', anrede='Frau', vorname='Neu', nachname='Kaeuferin')
+        ev_neu = EigentumsVerhaeltnis.objects.create(
+            einheit=self.e1, person=nachfolger, beginn=date(2025, 7, 1))
+        # Zahlung des Voreigentuemers (Hausgeld 900, Jan)
+        self._hausgeld_zahlung()
+        # Zahlung des Nacheigentuemers (Hausgeld 900, Aug)
+        ss = self._create_soll(ev_neu, '300.00', date(2025, 8, 1))
+        split = SollstellungSplit.objects.create(
+            sollstellung=ss, ba=self.ba_900, betrag=Decimal('300.00'))
+        SollstellungZahlung.objects.create(
+            sollstellung=ss, split=split,
+            buchung=self._buchung('300.00', date(2025, 8, 5)),
+            betrag=Decimal('300.00'), erstellt_von=self.user)
+
+        gruppen = {g['ba_nr']: g for g in _kontoauszug_gruppen(self.ea, self.wj)}
+        hg = gruppen['900']
+        self.assertEqual(len(hg['zeilen']), 2)
+        self.assertEqual(hg['summe'], '600,00')

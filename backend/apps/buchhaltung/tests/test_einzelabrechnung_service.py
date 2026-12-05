@@ -407,9 +407,9 @@ class RueckstandRuecklageTest(EinzelAbrechnungServiceTestBase):
         )
         return ba
 
-    def _split(self, ev, betrag, ist_betrag, periode):
+    def _split(self, ev, betrag, ist_betrag, periode, typ='hausgeld'):
         from apps.buchhaltung.models import SollstellungSplit
-        ss = self._create_soll(ev, betrag, periode)
+        ss = self._create_soll(ev, betrag, periode, typ=typ)
         return SollstellungSplit.objects.create(
             sollstellung=ss, ba=self._ba_911(), betrag=Decimal(betrag),
             ist_betrag_split=Decimal(ist_betrag),
@@ -418,24 +418,39 @@ class RueckstandRuecklageTest(EinzelAbrechnungServiceTestBase):
     def test_kein_rueckstand_bei_voller_zahlung(self):
         self._split(self.ev1, '50.00', '50.00', date(2025, 1, 1))
         self.assertEqual(
-            berechne_rueckstand_ruecklage(self.ev1, '911', self.wj), Decimal('0.00'))
+            berechne_rueckstand_ruecklage(self.e1, '911', self.wj), Decimal('0.00'))
 
     def test_rueckstand_bei_teilzahlung_kumuliert_ueber_perioden(self):
         self._split(self.ev1, '50.00', '20.00', date(2025, 1, 1))
         self._split(self.ev1, '50.00', '0.00', date(2025, 2, 1))
         self.assertEqual(
-            berechne_rueckstand_ruecklage(self.ev1, '911', self.wj), Decimal('80.00'))
+            berechne_rueckstand_ruecklage(self.e1, '911', self.wj), Decimal('80.00'))
 
     def test_andere_einheit_nicht_vermischt(self):
         self._split(self.ev1, '50.00', '0.00', date(2025, 1, 1))
         self.assertEqual(
-            berechne_rueckstand_ruecklage(self.ev2, '911', self.wj), Decimal('0.00'))
+            berechne_rueckstand_ruecklage(self.e2, '911', self.wj), Decimal('0.00'))
 
     def test_andere_ba_nr_nicht_vermischt(self):
         self._split(self.ev1, '50.00', '0.00', date(2025, 1, 1))
         self.assertEqual(
-            berechne_rueckstand_ruecklage(self.ev1, '912', self.wj), Decimal('0.00'))
+            berechne_rueckstand_ruecklage(self.e1, '912', self.wj), Decimal('0.00'))
 
     def test_ohne_splits_kein_rueckstand(self):
         self.assertEqual(
-            berechne_rueckstand_ruecklage(self.ev1, '911', self.wj), Decimal('0'))
+            berechne_rueckstand_ruecklage(self.e1, '911', self.wj), Decimal('0'))
+
+    def test_eigentuemerwechsel_summiert_rueckstand_beider_eigentuemer(self):
+        """Bei Eigentümerwechsel im WJ zählt der offene Zuführungs-Rückstand
+        von Vor- (manuell, 30,00) UND Nacheigentümer (hausgeld, 72,80)
+        zusammen — wie die Soll-Seite in der Einzelabrechnung."""
+        self.ev1.ende = date(2025, 6, 30)
+        self.ev1.save(update_fields=['ende'])
+        kaeuferin = Person.objects.create(
+            person_typ='100', anrede='Frau', vorname='Neu', nachname='Kaeuferin')
+        ev_neu = EigentumsVerhaeltnis.objects.create(
+            einheit=self.e1, person=kaeuferin, beginn=date(2025, 7, 1))
+        self._split(self.ev1, '30.00', '0.00', date(2025, 1, 1), typ='manuell')
+        self._split(ev_neu, '72.80', '0.00', date(2025, 8, 1))
+        self.assertEqual(
+            berechne_rueckstand_ruecklage(self.e1, '911', self.wj), Decimal('102.80'))

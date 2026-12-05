@@ -351,6 +351,49 @@ class RuecklagenSollstellungenJeEinheitTest(RuecklagenServiceTestBase):
         self.assertEqual(
             ruecklagen_sollstellungen_je_einheit(self.objekt, self.wj, '911'), [])
 
+    def test_manuelle_sollstellung_zaehlt_im_soll_mit(self):
+        """Manuelle Rücklagen-Sollstellung (z.B. Nachbuchung beim Wechsel)
+        gehört wie Hausgeld in die Soll-Spalte — nicht nur Typ 'hausgeld'."""
+        self._soll_split('WE01', '72.80', '0.00', date(2025, 3, 1))
+        self._soll_split('WE01', '30.00', '0.00', date(2025, 1, 1), typ='manuell')
+        zeilen = ruecklagen_sollstellungen_je_einheit(self.objekt, self.wj, '911')
+        self.assertEqual(len(zeilen), 1)
+        self.assertEqual(zeilen[0]['soll'], Decimal('102.80'))
+
+    def test_eigentuemerwechsel_summiert_beide_eigentuemer(self):
+        """Bei Eigentümerwechsel im WJ summiert die Wohnungszeile über beide
+        Eigentümer der Einheit — die manuelle Sollstellung des Voreigentümers
+        (30,00) plus das laufende Hausgeld des Nacheigentümers (72,80)."""
+        from django.utils import timezone  # noqa: F401 (konsistent zur Helper-Nutzung)
+        einheit = Einheit.objects.create(
+            objekt=self.objekt, einheit_nr='WE09', einheit_typ='Wohnung', lage='EG')
+        verkaeufer = Person.objects.create(
+            person_typ='100', anrede='Herr', vorname='Alt', nachname='Verkaeufer')
+        kaeufer = Person.objects.create(
+            person_typ='100', anrede='Frau', vorname='Neu', nachname='Kaeufer')
+        ev_alt = EigentumsVerhaeltnis.objects.create(
+            einheit=einheit, person=verkaeufer,
+            beginn=date(2024, 1, 1), ende=date(2025, 6, 30))
+        ev_neu = EigentumsVerhaeltnis.objects.create(
+            einheit=einheit, person=kaeufer, beginn=date(2025, 7, 1))
+
+        def _split(ev, soll, periode, typ):
+            ss = HausgeldSollstellung.objects.create(
+                objekt=self.objekt, eigentumsverhaeltnis=ev,
+                sollstellungs_typ=typ, periode=periode, faellig_am=periode,
+                opos_nr=f'OP-{uuid4().hex[:8]}', soll_betrag=Decimal(soll),
+                erstellt_von=self.user)
+            SollstellungSplit.objects.create(
+                sollstellung=ss, ba=self.ba_911,
+                betrag=Decimal(soll), ist_betrag_split=Decimal('0.00'))
+
+        _split(ev_alt, '30.00', date(2025, 1, 1), 'manuell')
+        _split(ev_neu, '72.80', date(2025, 8, 1), 'hausgeld')
+
+        zeilen = ruecklagen_sollstellungen_je_einheit(self.objekt, self.wj, '911')
+        row = next(z for z in zeilen if z['einheit_nr'] == 'WE09')
+        self.assertEqual(row['soll'], Decimal('102.80'))
+
 
 class AnteilEigentuemerTest(RuecklagenServiceTestBase):
     def test_anteil_endbestand_mal_mea(self):
