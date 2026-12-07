@@ -2,7 +2,7 @@
 
 **Projekt:** IMMOCORE
 **Stand:** 2026-12-07
-**Status:** Spezifikationsentwurf v0.2 (an Ist-Code verifiziert)
+**Status:** Spezifikationsentwurf v0.3 (HALT-A freigegeben: Stufe-1-Datenmodell festgelegt)
 **Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
@@ -46,6 +46,9 @@ Umsatzsteuer-Behandlung und (nachgelagert) Betriebskostenabrechnung.
    (z. B. eine steuerfreie Wohnung im steuerpflichtigen Gewerbehaus) → die
    Vertrags-Ebene und die Vorsteuer-Aufteilung (§ 8) bleiben erforderlich.
 6. **Die Versteuerungsart (Soll/Ist) ist ein Objekt-Merkmal**, keine globale Einstellung — in der Mietverwaltung gehört jedes Objekt einem anderen Eigentümer/Vermieter, dessen Finanzamt-Status gilt. Neues Feld `Objekt.versteuerung` (`soll` / `ist`), Eingabe bei der Objektanlage, **nur für ZH/SEV mit Steuer**; **Vorbelegung Ist-Versteuerung** (§ 20 UStG), pro Objekt auf Soll umstellbar. Der Buchungszeitpunkt von Erlös und USt ist damit **methodenabhängig** (§ 7).
+7. **SEV hat immer genau einen Eigentümer/Unternehmer** — das Steuer-Flag am Objekt sitzt daher auch bei SEV auf der richtigen Ebene.
+8. **Ein aktiver Mietvertrag je Einheit** (harte DB-Regel, analog `uniq_aktiver_vertrag_je_einheit` beim `EigentumsVerhaeltnis`); Überlappungen werden nicht zugelassen. Ein Mieterwechsel ist ein neuer Vertrag.
+9. **Massenimport:** ZH/SEV-Zeilen ohne Steuerangabe werden abgewiesen (keine stille Default-Annahme).
 
 ---
 
@@ -94,6 +97,10 @@ Regeln:
 - Objekt „mit Steuer" → Verträge **gemischt** möglich (steuerfrei/steuerpflichtig),
   Vorsteuer-Aufteilung § 15(4) relevant (§ 8).
 - **Versteuerungsart:** bei Objekt „mit Steuer" im Anlage-Dialog wählbar (Vorbelegung Ist); bei Objekt „ohne Steuer" und bei WEG ohne Bedeutung.
+- **DB-Regel:** `WEG ⇒ umsatzsteuer_pflichtig=False` (CheckConstraint `ck_objekt_weg_ohne_ust`); `versteuerung in ('ist','soll')` (`ck_objekt_versteuerung_gueltig`). `versteuerung` ist `CharField(4)`, nicht nullable, Default `ist`; bei WEG und bei Objekten ohne Steuer gespeichert, aber ohne Wirkung.
+- **Pflichtfeld bei Anlage** wird im Wizard-Backend/-Frontend erzwungen (Schlüssel `umsatzsteuer_pflichtig` muss bei ZH/SEV explizit als bool vorhanden sein; Radio ohne Vorbelegung), nicht in der DB, da das Feld einen Default hat. Bestands-ZH/SEV-Objekte behalten ihr Flag; die Werte werden vor Prod-Deploy bestätigt.
+- **Sperren:** `umsatzsteuer_pflichtig` True→False ist gesperrt, solange ein Mietvertrag des Objekts `umsatzsteuer_option=True` hat; ein Typwechsel ZH/SEV→WEG ist gesperrt, solange Mietverträge oder Mieterkonten existieren. Durchsetzung in `Objekt.clean()` und `ObjektSerializer.validate()` (DRF ruft `clean()` nicht automatisch).
+- **Hinweis § 20 UStG:** Die Ist-Versteuerung setzt einen Antrag beim Finanzamt bzw. eine Umsatzgrenze voraus und gilt rechtlich je Unternehmer. Die Vorbelegung `ist` ersetzt die Prüfung je Vermieter nicht; dieser Hinweis ist auch in der UI bei der Auswahl auszugeben.
 - **Umsetzungsort:** Der Objektanlage-Wizard (`backend/apps/prozesse/views.py`, `frontend/src/pages/prozesse/steps/`) setzt die Felder heute nicht — er wird um beide Eingaben erweitert; die Objekt-Bearbeitung (`ObjektDetail.tsx`) ebenso.
 
 ### 4.1 `Mietvertrag` zum Vollbürger ausbauen (`backend/apps/personen/models.py`)
@@ -103,15 +110,24 @@ Neue/erweiterte Felder:
 | Feld | Typ | Zweck |
 |---|---|---|
 | `umsatzsteuer_option` | `BooleanField(default=False)` | `False` = steuerfrei (§ 4 Nr. 12 UStG), `True` = steuerpflichtig (§ 9) |
-| `ust_satz` | `DecimalField(max_digits=5, decimal_places=2, default=19.00)` | greift nur bei `option=True` |
-| `vertragsnummer` | `CharField` | Mieter-Vertragsnummer (Belegtext, OPOS) |
-| `kaution` | `DecimalField` | Kautionsbetrag (eigener Durchlauf-/Treuhandposten, s. 5) |
-| `status` | choices (aktiv/beendet/gekündigt) | analog `EigentumsVerhaeltnis.ende` |
+| `ust_satz` | `DecimalField(max_digits=5, decimal_places=2, default=19.00)`, Wertebereich 0–100 | greift nur bei `option=True` |
+| `vertragsnummer` | `CharField(30)`, global unique, automatisch vergeben im Format `MV-<objektnummer>-<lfd4>` | Mieter-Vertragsnummer (Belegtext, OPOS) |
+| `kaution` | `DecimalField(max_digits=10, decimal_places=2, default=0)` | Kautionsbetrag (eigener Durchlauf-/Treuhandposten, s. 5) |
+| `status` | `CharField(12)`: `aktiv` / `gekuendigt` / `beendet`, Default `aktiv` | analog `EigentumsVerhaeltnis.ende` |
 
 Bestehende Felder: `einheit`, `mieter` (FK Person), `beginn`, `ende`, `kaltmiete`,
 `nebenkosten_vorauszahlung`.
 
-Hinweis: DRF ruft `Model.clean()` nicht automatisch auf — das Objekt-Gate muss auch im API-Pfad (Serializer) greifen.
+Constraints:
+
+- `ck_mietvertrag_ust_satz_bereich` — `ust_satz` im Bereich 0–100.
+- `ck_mietvertrag_ende_nach_beginn` — `ende` null oder ≥ `beginn`.
+- `ck_mietvertrag_status_ende` — `status` ≠ `aktiv` ⇒ `ende` gesetzt.
+- `uniq_aktiver_mietvertrag_je_einheit` — `UniqueConstraint` auf `einheit`, Bedingung `ende IS NULL`.
+
+Bestands-Backfill `status`: `ende` leer → aktiv; `ende` in der Vergangenheit → beendet; `ende` in der Zukunft → aktiv (ein befristeter Vertrag ist nicht gekündigt).
+
+Hinweis: DRF ruft `Model.clean()` nicht automatisch auf. `clean()` setzt das Objekt-Gate (F2) um und wird im API-Pfad über `MietvertragSerializer.validate()` aufgerufen; kein `full_clean()` in `save()`.
 
 > **Objekt-Gate:** `umsatzsteuer_option=True` ist nur zulässig, wenn das Objekt
 > `umsatzsteuer_pflichtig=True` ist (§ 4.0). `clean()` lehnt einen steuerpflichtigen
@@ -121,6 +137,8 @@ Hinweis: DRF ruft `Model.clean()` nicht automatisch auf — das Objekt-Gate muss
 > und `umsatzsteuer_option` am Vertrag dürfen sich nicht widersprechen. Empfehlung:
 > `clean()` warnt, wenn `option=True` auf einer als „brutto"/Wohnung geführten
 > Einheit gesetzt wird. Führend bleibt der Vertrag.
+>
+> Die Konsistenzwarnung zur Einheit (s. o.) liefert `konsistenz_warnungen()` (nicht blockierend; Serializer-Feld `warnungen`, Admin `messages.warning`). `mieter` und `einheit` sind nicht mehr änderbar, sobald ein Personenkonto existiert. Eine zeitraumbezogene Historie von `umsatzsteuer_option` (§ 10.4) wird jetzt nicht modelliert; Stufe 3 schreibt Option und Satz als Snapshot auf die Sollstellung und sperrt Änderungen nach der ersten Sollstellung.
 
 ### 4.2 `Personenkonto` für Mieter öffnen (`backend/apps/konten/models.py`)
 
@@ -136,7 +154,18 @@ Heute: `objekt = FK(Objekt)`, `vertrag = OneToOneField(EigentumsVerhaeltnis)` (P
 | CheckConstraint | genau **eines** von (`vertrag`, `mietvertrag`) gesetzt |
 | `kontoart`/`debitor_typ` (neu) | `eigentuemer` \| `mieter` (für Debitoren-Sicht/Filter) |
 
-> **Status:** Die endgültige Umbauform (Feldnamen, Constraints, `debitor_typ`, Migrationsweg, Umgang mit den Lesestellen auf `vertrag`/`eigentuemer`) wird an **HALT-A** festgelegt und hier nachgetragen.
+**Festgelegte Umbauform (HALT-A)**
+
+- `vertrag`: `null=True, blank=True`, CASCADE unverändert (WEG unverändert).
+- `mietvertrag`: `OneToOneField(Mietvertrag, null=True, blank=True, on_delete=PROTECT, related_name='personenkonto')` — PROTECT, weil ein Mieterkonto Buchungsbezug bekommt.
+- `debitor_typ`: `CharField(12)`, `eigentuemer` / `mieter`, Default `eigentuemer`, Index.
+- Ein CheckConstraint `ck_personenkonto_debitor_anker`: Typ `eigentuemer` ⇔ nur `vertrag` gesetzt; Typ `mieter` ⇔ nur `mietvertrag` gesetzt.
+- `eigentuemer` wird **nicht umbenannt** (bleibt Pflicht; beim Mieterkonto = `mietvertrag.mieter`); Property `kontoinhaber`; weitere Properties `vertragsanker`, `einheit`, `ist_mieterkonto`. Anzeige im UI „Kontoinhaber". Eine Umbenennung ist höchstens ein späterer reiner Refactoring-PR.
+- Kontonummern: gemeinsamer Nummernraum je Objekt, getrennte Bereiche — Eigentümerkonten 0001–4999, Mieterkonten 5000–9999; die bestehenden EV-Vergaben werden auf `kontonummer < '5000'` eingeschränkt; Mieter-Vergabe mit Zeilensperre auf dem Objekt.
+- Anlage per Service `personenkonto_fuer_mietvertrag_anlegen(mv)` (idempotent, nur ZH/SEV), nicht per Signal; **keine Unterkonten** für Mieter in Stufe 1; Abrechnungsart-Signal wird auf Konten mit `vertrag` begrenzt.
+- **Stufe-1-Grundsatz:** Mieterkonten sind Stammdaten; jede Buchungsaktion darauf (Zahlungszuordnung, Abgang, Saldovortrag) wird bis Stufe 3 hart abgewiesen. Hintergrund: Ohne Sperre würde `verrechne_eingang_manuell` bei fehlendem EV ersatzweise auf BA 900 Hausgeld buchen.
+- Soll-Seite: zentrale Hilfsfunktion `sollstellungen_fuer(personenkonto)`; Abfragen mit `eigentumsverhaeltnis=None` würden zu `IS NULL`.
+- Löschverhalten: Einheit –CASCADE→ Mietvertrag –PROTECT→ Personenkonto.
 
 Damit erben Mieterkonten automatisch Mahnwesen, Forderungsfall, E-Banking-Zuordnung,
 Kontoauszug und OP-Liste, die alle am `Personenkonto` hängen.
@@ -312,6 +341,9 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
 6. **Gemischte Objekte**: Vorsteuerschlüssel-Quelle und WJ-Bezug (Abschnitt 8).
 7. **Steuerfreie Verträge und Buchungszeitpunkt**: Wird der Erlös steuerfreier Verträge wie in der bestehenden Engine erst bei Zahlung gebucht — auch in einem Objekt mit Soll-Versteuerung?
 8. **Wechsel der Versteuerungsart** (`Objekt.versteuerung`) nach ersten Buchungen: sperren oder mit Stichtag zulassen?
+9. **Ist-Versteuerung (§ 20 UStG)** braucht Finanzamt-Antrag — Vorbelegung ersetzt die Prüfung je Vermieter nicht (UI-Hinweis).
+10. **GoBD-Altlast WEG (außerhalb des Moduls, nur vermerkt):** `Buchung.personenkonto` ist SET_NULL und `Personenkonto.vertrag` CASCADE — das Löschen eines `EigentumsVerhaeltnis` entkoppelt gebuchte Sätze still vom Debitor.
+11. **Seed der Buchungsarten 010–024 (u. a. 015/016)** fehlt in den lokalen Test-/Entwicklungs-DBs — für Stufe 3 per Migration sicherstellen.
 
 > **Randbefund (nicht Teil dieses Moduls, nur vermerkt):** `backend/apps/buchhaltung/services/buchungserkennung.py:123` filtert `person_typ='Eigentuemer'`, der aktuelle Code für Eigentümer ist `'100'`.
 
@@ -322,7 +354,7 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
 1. **Stufe 1 — Datenmodell & Stammdaten:** Objektanlage um Pflichtfeld „mit/ohne
    Steuer" für ZH/SEV erweitern (`umsatzsteuer_pflichtig`, § 4.0) und `versteuerung` (Soll/Ist, Vorbelegung Ist) — Wizard + Objekt-Bearbeitung; `Mietvertrag`
    ausbauen (Steuerfelder inkl. Objekt-Gate, Status); `Personenkonto` für Mieter
-   öffnen (Migration + Constraints); Debitoren-Sicht/Filter.
+   öffnen (Migration + Constraints); Debitoren-Sicht/Filter; Sperren und Null-Sicherungen für Mieterkonten (Zahlungszuordnung, Debitorenliste), Massenimport mit Pflichtangabe für ZH/SEV.
 2. **Stufe 2 — Kontenrahmen:** ZH/SEV-Musterkontenrahmen inkl. Miet-Erlös-, USt-,
    Vorsteuer-, Kautionskonten; Seed + Migration für Bestandsobjekte.
 3. **Stufe 3 — Miet-Sollstellung:** BA 015/016 aktivieren, Sollstellungslauf mit
