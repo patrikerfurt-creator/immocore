@@ -1,8 +1,9 @@
 # Modul Mietbuchhaltung (Mietverwaltung) — Spezifikationsentwurf
 
 **Projekt:** IMMOCORE
-**Stand:** 2026-12-06
-**Status:** Spezifikationsentwurf v0.1
+**Stand:** 2026-12-07
+**Status:** Spezifikationsentwurf v0.2 (an Ist-Code verifiziert)
+**Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
 
@@ -26,7 +27,7 @@ Umsatzsteuer-Behandlung und (nachgelagert) Betriebskostenabrechnung.
 
 ---
 
-## 2. Getroffene Entscheidungen (Session 2026-12-06)
+## 2. Getroffene Entscheidungen (Sessions 2026-12-06 / 2026-12-07)
 
 1. **Steuer-Merkmal sitzt am `Mietvertrag`**, nicht an der Person.
    Begründung: Die Option zur Umsatzsteuer nach § 9 UStG wird je Mietverhältnis/
@@ -44,30 +45,35 @@ Umsatzsteuer-Behandlung und (nachgelagert) Betriebskostenabrechnung.
    dürfen einzelne Verträge steuerpflichtig sein. **Gemischte Objekte sind erlaubt**
    (z. B. eine steuerfreie Wohnung im steuerpflichtigen Gewerbehaus) → die
    Vertrags-Ebene und die Vorsteuer-Aufteilung (§ 8) bleiben erforderlich.
+6. **Die Versteuerungsart (Soll/Ist) ist ein Objekt-Merkmal**, keine globale Einstellung — in der Mietverwaltung gehört jedes Objekt einem anderen Eigentümer/Vermieter, dessen Finanzamt-Status gilt. Neues Feld `Objekt.versteuerung` (`soll` / `ist`), Eingabe bei der Objektanlage, **nur für ZH/SEV mit Steuer**; **Vorbelegung Ist-Versteuerung** (§ 20 UStG), pro Objekt auf Soll umstellbar. Der Buchungszeitpunkt von Erlös und USt ist damit **methodenabhängig** (§ 7).
 
 ---
 
-## 3. Ist-Zustand im Code (Stand 2026-12-06)
+## 3. Ist-Zustand im Code (Stand 2026-12-07, verifiziert)
 
 | Baustein | Fundstelle | Status |
 |---|---|---|
-| `Mietvertrag` | `apps/personen/models.py:514` | existiert, **isoliert** (nur Read-only-Liste), nicht mit Konten/Buchhaltung verbunden |
-| `Personenkonto` | `apps/konten/models.py:83` | `OneToOne` nur auf `EigentumsVerhaeltnis` + FK `eigentuemer` |
-| `HausgeldSollstellung` | `apps/buchhaltung/models.py:1538` | FK nur auf `EigentumsVerhaeltnis` |
-| BA `015 MIETE`, `016 NKVZ` | `seed_buchungsarten.py:20` | angelegt „(ZH/SEV)", **ohne** Sollstellungs-/Buchungslogik |
-| `Objekt.umsatzsteuer_pflichtig` | `apps/objekte/models.py:31` | nur Admin-Filter, **nicht verbucht** |
-| `Einheit.umsatzsteuer_abrechnungsart` (brutto/netto) | `apps/objekte/models.py:157` | nur bei Objektanlage gesetzt, **nicht verbucht** |
-| `Rechnung.betrag_netto/betrag_brutto/mwst_satz` | `apps/rechnungen/models.py:289` | Daten vorhanden, Vorsteuer **nicht gebucht** |
-| Musterkontenrahmen WEG | `fixtures/musterkontenrahmen_weg.csv` | **keine** Miet-Erlös-, USt- oder Vorsteuerkonten |
+| `Mietvertrag` | `backend/apps/personen/models.py:514` | existiert mit `einheit`, `mieter`, `beginn`, `ende`, `kaltmiete`, `nebenkosten_vorauszahlung`; schreibbares `MietvertragViewSet` + Admin, aber **kein Frontend-Konsument**; kein `clean()`/Status; nicht mit Konten/Buchhaltung verbunden |
+| `Personenkonto` | `backend/apps/konten/models.py:83` | Felder `objekt` (FK), `eigentuemer` (FK Person, Pflicht), `vertrag` (`OneToOne` auf `EigentumsVerhaeltnis`, Pflicht), `kontonummer`, `status`, `archiviert_am`; `unique_together (objekt, kontonummer)`; Anlage per Signal bei EV-Anlage |
+| `HausgeldSollstellung` | `backend/apps/buchhaltung/models.py:1538` | FK nur auf `EigentumsVerhaeltnis`; Sollstellung + `SollstellungSplit` bilden den OP im **Nebenbuch** — bei der Sollstellung entsteht **keine** Sachkontenbuchung und kein `OffenerPosten`; die Erlösbuchung entsteht erst bei Zahlungseingang |
+| BA `015 MIETE`, `016 NKVZ` | `backend/apps/buchhaltung/management/commands/seed_buchungsarten.py:20` | angelegt „(ZH/SEV)", **ohne** Sollstellungs-/Buchungslogik; `erloeskonto_default_nr`, `bankkonto_typ`, `buchungstyp` leer |
+| `Objekt.umsatzsteuer_pflichtig` | `backend/apps/objekte/models.py:31` | `BooleanField(default=False)`; nur Admin-Filter und Objekt-Bearbeitung (`frontend/src/pages/objekte/ObjektDetail.tsx`); wird im **Objektanlage-Wizard** (`backend/apps/prozesse/views.py:559`) und im Massenimport **nicht gesetzt**; nicht verbucht |
+| `Einheit.umsatzsteuer_abrechnungsart` (brutto/netto) | `backend/apps/objekte/models.py:157` | nur bei Objektanlage gesetzt, **nicht verbucht** |
+| `Rechnung.betrag_netto/betrag_brutto/mwst_satz` | `backend/apps/rechnungen/models.py:289` | Daten vorhanden, kein USt-Betragsfeld, Vorsteuer **nicht gebucht** |
+| Musterkontenrahmen WEG | `backend/fixtures/musterkontenrahmen_weg.csv` | **keine** Miet-Erlös-, USt- oder Vorsteuerkonten |
+| `Buchungsart` | `backend/apps/buchhaltung/models.py:13` | keine Steuer-/Split-Konfiguration; Splits liegen in `SollstellungSplit` |
+| `Konto` | `backend/apps/konten/models.py:7` | keine Steuer-/Vorsteuer-Kennzeichen |
+| `SEPAMandat` | `backend/apps/personen/models.py:11` | an `Person` + optional `EigentumsVerhaeltnis` gebunden, nicht an `Mietvertrag` |
 
 **Fazit:** Datenmodell, Soll-Engine, Kontenrahmen und USt-Verbuchung für Mieter
 sind Greenfield. Vorhanden sind nur Platzhalter (Mietvertrag, BA 015/016, USt-Felder).
+Die bestehende Soll-Engine arbeitet nach dem Ist-Prinzip (Erlös bei Zahlung) — relevant für § 7.
 
 ---
 
 ## 4. Datenmodell
 
-### 4.0 Objekt-Ebene — Entscheidung bei der Objektanlage (`apps/objekte`)
+### 4.0 Objekt-Ebene — Entscheidung bei der Objektanlage (`backend/apps/objekte`)
 
 Die USt-Grundentscheidung ist **Rahmen und Pflichteingabe bei der Objektanlage**,
 **ausschließlich für Mietobjekte** (`objekt_typ in ('ZH', 'SEV')`).
@@ -75,6 +81,7 @@ Die USt-Grundentscheidung ist **Rahmen und Pflichteingabe bei der Objektanlage**
 | Feld | Verwendung |
 |---|---|
 | `Objekt.umsatzsteuer_pflichtig` (bestehend) | `True` = Objekt „mit Steuer", `False` = „ohne Steuer". Heute nur Admin-Filter → jetzt **führendes Steuer-Flag**. |
+| `Objekt.versteuerung` (neu) | `ist` = Ist-Versteuerung (§ 20 UStG, **Vorbelegung**), `soll` = Soll-Versteuerung. Nur relevant bei `objekt_typ in ('ZH','SEV')` **und** `umsatzsteuer_pflichtig=True`. Steuert den Buchungszeitpunkt von Erlös/USt (§ 7). |
 
 Regeln:
 
@@ -86,8 +93,10 @@ Regeln:
   USt-/Vorsteuer-Mechanik entfällt für dieses Objekt.
 - Objekt „mit Steuer" → Verträge **gemischt** möglich (steuerfrei/steuerpflichtig),
   Vorsteuer-Aufteilung § 15(4) relevant (§ 8).
+- **Versteuerungsart:** bei Objekt „mit Steuer" im Anlage-Dialog wählbar (Vorbelegung Ist); bei Objekt „ohne Steuer" und bei WEG ohne Bedeutung.
+- **Umsetzungsort:** Der Objektanlage-Wizard (`backend/apps/prozesse/views.py`, `frontend/src/pages/prozesse/steps/`) setzt die Felder heute nicht — er wird um beide Eingaben erweitert; die Objekt-Bearbeitung (`ObjektDetail.tsx`) ebenso.
 
-### 4.1 `Mietvertrag` zum Vollbürger ausbauen (`apps/personen/models.py`)
+### 4.1 `Mietvertrag` zum Vollbürger ausbauen (`backend/apps/personen/models.py`)
 
 Neue/erweiterte Felder:
 
@@ -102,6 +111,8 @@ Neue/erweiterte Felder:
 Bestehende Felder: `einheit`, `mieter` (FK Person), `beginn`, `ende`, `kaltmiete`,
 `nebenkosten_vorauszahlung`.
 
+Hinweis: DRF ruft `Model.clean()` nicht automatisch auf — das Objekt-Gate muss auch im API-Pfad (Serializer) greifen.
+
 > **Objekt-Gate:** `umsatzsteuer_option=True` ist nur zulässig, wenn das Objekt
 > `umsatzsteuer_pflichtig=True` ist (§ 4.0). `clean()` lehnt einen steuerpflichtigen
 > Vertrag in einem Objekt „ohne Steuer" ab.
@@ -111,9 +122,9 @@ Bestehende Felder: `einheit`, `mieter` (FK Person), `beginn`, `ende`, `kaltmiete
 > `clean()` warnt, wenn `option=True` auf einer als „brutto"/Wohnung geführten
 > Einheit gesetzt wird. Führend bleibt der Vertrag.
 
-### 4.2 `Personenkonto` für Mieter öffnen (`apps/konten/models.py`)
+### 4.2 `Personenkonto` für Mieter öffnen (`backend/apps/konten/models.py`)
 
-Heute: `vertrag = OneToOneField(EigentumsVerhaeltnis)`, `eigentuemer = FK(Person)`.
+Heute: `objekt = FK(Objekt)`, `vertrag = OneToOneField(EigentumsVerhaeltnis)` (Pflicht), `eigentuemer = FK(Person)` (Pflicht), `kontonummer`, `status`, `archiviert_am`; `unique_together (objekt, kontonummer)`. Die Soll-Seite des Kontos wird heute über `HausgeldSollstellung.eigentumsverhaeltnis` gelesen (`backend/apps/konten/services/personenkonto_service.py`), die Haben-Seite über `Buchung.personenkonto`.
 
 **Empfohlene Variante — ein Personenkonto-Modell für beide Debitorenarten:**
 
@@ -124,6 +135,8 @@ Heute: `vertrag = OneToOneField(EigentumsVerhaeltnis)`, `eigentuemer = FK(Person
 | `kontoinhaber` | fachlich neutraler Name für `eigentuemer` (FK Person) — Feld bleibt, Verwendung generalisiert |
 | CheckConstraint | genau **eines** von (`vertrag`, `mietvertrag`) gesetzt |
 | `kontoart`/`debitor_typ` (neu) | `eigentuemer` \| `mieter` (für Debitoren-Sicht/Filter) |
+
+> **Status:** Die endgültige Umbauform (Feldnamen, Constraints, `debitor_typ`, Migrationsweg, Umgang mit den Lesestellen auf `vertrag`/`eigentuemer`) wird an **HALT-A** festgelegt und hier nachgetragen.
 
 Damit erben Mieterkonten automatisch Mahnwesen, Forderungsfall, E-Banking-Zuordnung,
 Kontoauszug und OP-Liste, die alle am `Personenkonto` hängen.
@@ -157,13 +170,15 @@ vorhanden). Nummern **Vorschlag** — final gegen den Kontenrahmen abstimmen:
 
 > Steuerfreie Miete bucht **ohne** USt-Konto (Brutto = Netto).
 > Erlös-/USt-Konten werden über `Buchungsart.erloeskonto_default_nr` bzw. den
-> Sollstellungs-Split aufgelöst (vgl. WEG, `apps/buchhaltung/models.py:57`).
+> Sollstellungs-Split aufgelöst (vgl. WEG, `backend/apps/buchhaltung/models.py:57`).
+
+> Ist-Stand: `Buchungsart.erloeskonto_default_nr` ist für BA 015/016 leer; `Konto` trägt keine Steuerkennzeichen (relevant für § 8).
 
 ---
 
 ## 6. Buchungsarten
 
-BA **015 MIETE** und **016 NKVZ** existieren bereits (`seed_buchungsarten.py:20`),
+BA **015 MIETE** und **016 NKVZ** existieren bereits (`backend/apps/buchhaltung/management/commands/seed_buchungsarten.py:20`),
 sind aber reine Platzhalter. Zu ergänzen:
 
 - `erloeskonto_default_nr` setzen (41500 bzw. 41600).
@@ -179,7 +194,17 @@ Prüfen, ob eine eigene BA für **Kaution** (Durchlauf, kein Erlös) nötig ist.
 
 Annahme: Gewerbemiete, steuerpflichtig, 19 %, Kaltmiete 1.000 € netto + 200 € NK netto.
 
-### 7.1 Monatliche Miet-Sollstellung — **steuerpflichtig**
+### 7.0 Buchungszeitpunkt — abhängig von `Objekt.versteuerung`
+
+| | **Ist-Versteuerung** (Vorbelegung) | **Soll-Versteuerung** |
+|---|---|---|
+| Sollstellung | nur Nebenbuch (Sollstellung + Splits als Brutto-OP), **keine** Sachkontenbuchung — wie die bestehende WEG-Engine | Sachkontenbuchung sofort: Erlös netto + USt (7.1) |
+| Zahlungseingang | Erlös netto + USt werden **bei Zahlung** gebucht, bei Teilzahlung anteilig (7.3a) | nur OP-Ausgleich Bank an Personenkonto (7.3) |
+| USt entsteht | mit Vereinnahmung | mit Sollstellung/Leistung |
+
+Die Sollstellungs- und Zahlungslogik für BA 015/016 muss **beide Methoden** tragen.
+
+### 7.1 Monatliche Miet-Sollstellung — **steuerpflichtig** (Soll-Versteuerung)
 
 Erzeugt OP gegen Mieter über **Brutto** und splittet erfolgswirksam netto + USt:
 
@@ -198,12 +223,25 @@ Soll  Personenkonto (Mieter)        1.200,00
   Haben  41600 Erlöse NK-VZ                  200,00
 ```
 
-### 7.3 Zahlungseingang (BA 020 EING-P, § 367 BGB wie WEG)
+Ohne USt ist `versteuerung` ohne Bedeutung; der Buchungszeitpunkt des Erlöses bei steuerfreien Verträgen ist in § 10 als offener Punkt geführt.
+
+### 7.3 Zahlungseingang (BA 020 EING-P, § 367 BGB wie WEG) — Soll-Versteuerung
 
 ```
 Soll  Bank                          1.428,00
   Haben  Personenkonto (Mieter)            1.428,00   (OP-Ausgleich)
 ```
+
+### 7.3a Zahlungseingang — Ist-Versteuerung
+
+```
+Soll  Bank                          1.428,00
+  Haben  41500 Erlöse Miete                1.000,00
+  Haben  41600 Erlöse NK-VZ                  200,00
+  Haben  1776  Umsatzsteuer 19 %             228,00
+```
+
+Der Brutto-OP im Nebenbuch wird ausgeglichen; bei Teilzahlung werden Erlös und USt anteilig gebucht.
 
 ### 7.4 Kostenrechnung mit Vorsteuer (Kreditor, steuerpfl. genutzte Fläche)
 
@@ -244,6 +282,7 @@ Umsetzungsbedarf:
   `umsatzsteuer_option` der Einheiten/Verträge).
 - Nicht abziehbarer Vorsteueranteil fließt in den Aufwand (und in die
   Betriebskostenabrechnung).
+- Ist-Stand: `Rechnung` hat `betrag_netto`/`betrag_brutto`/`mwst_satz`, aber kein USt-Betragsfeld; `kreditor_buchung_service` bucht keine Vorsteuer.
 
 Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant werden.
 
@@ -253,9 +292,9 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
 
 | Prozess | Anbindung |
 |---|---|
-| **SEPA-Lastschrift** | Mietvertrag → SEPA-Mandat (Modell `SEPAMandat` existiert, heute nur EV/Person). Mandats-Bindung auf `Mietvertrag` erweitern. Einzug über Brutto-OP. |
+| **SEPA-Lastschrift** | Mietvertrag → SEPA-Mandat (Modell `SEPAMandat` existiert, heute an `Person` + optional `EigentumsVerhaeltnis` gebunden). Mandats-Bindung auf `Mietvertrag` erweitern. Einzug über Brutto-OP. |
 | **Mahnwesen / Forderungsfall** | laufen über `Personenkonto` — automatisch nutzbar, sobald Mieterkonten existieren. |
-| **E-Banking / CAMT** | `BankMatchRegel` + Zuordnung auf Mieter-OPs erweitern (Verwendungszweck/IBAN). |
+| **E-Banking / CAMT** | `BankMatchRegel` + Zuordnung auf Mieter-OPs erweitern (Verwendungszweck/IBAN). Die IBAN-Erkennung löst heute über `EigentumsVerhaeltnis` auf. |
 | **Dialogbuchhaltung** | BA-Filter nach `buchungstyp='personenkonto'` greift bereits. |
 | **Betriebskostenabrechnung** | nachgelagert; bei steuerpfl. Verträgen netto + USt ausweisen; nicht abziehbare Vorsteuer als Kostenbestandteil. |
 
@@ -271,19 +310,23 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
    des `umsatzsteuer_option` am Vertrag (zeitraumbezogen) nötig?
 5. **USt-Voranmeldung**: nur Auswertung/Report oder ELSTER-Export?
 6. **Gemischte Objekte**: Vorsteuerschlüssel-Quelle und WJ-Bezug (Abschnitt 8).
+7. **Steuerfreie Verträge und Buchungszeitpunkt**: Wird der Erlös steuerfreier Verträge wie in der bestehenden Engine erst bei Zahlung gebucht — auch in einem Objekt mit Soll-Versteuerung?
+8. **Wechsel der Versteuerungsart** (`Objekt.versteuerung`) nach ersten Buchungen: sperren oder mit Stichtag zulassen?
+
+> **Randbefund (nicht Teil dieses Moduls, nur vermerkt):** `backend/apps/buchhaltung/services/buchungserkennung.py:123` filtert `person_typ='Eigentuemer'`, der aktuelle Code für Eigentümer ist `'100'`.
 
 ---
 
 ## 11. Umsetzung in Stufen (Vorschlag)
 
 1. **Stufe 1 — Datenmodell & Stammdaten:** Objektanlage um Pflichtfeld „mit/ohne
-   Steuer" für ZH/SEV erweitern (`umsatzsteuer_pflichtig`, § 4.0); `Mietvertrag`
+   Steuer" für ZH/SEV erweitern (`umsatzsteuer_pflichtig`, § 4.0) und `versteuerung` (Soll/Ist, Vorbelegung Ist) — Wizard + Objekt-Bearbeitung; `Mietvertrag`
    ausbauen (Steuerfelder inkl. Objekt-Gate, Status); `Personenkonto` für Mieter
    öffnen (Migration + Constraints); Debitoren-Sicht/Filter.
 2. **Stufe 2 — Kontenrahmen:** ZH/SEV-Musterkontenrahmen inkl. Miet-Erlös-, USt-,
    Vorsteuer-, Kautionskonten; Seed + Migration für Bestandsobjekte.
 3. **Stufe 3 — Miet-Sollstellung:** BA 015/016 aktivieren, Sollstellungslauf mit
-   Netto/USt-Split, OP-Erzeugung; Buchungsbeispiele 7.1–7.3.
+   Netto/USt-Split, OP-Erzeugung für beide Versteuerungsarten (§ 7.0); Buchungsbeispiele 7.1–7.3a.
 4. **Stufe 4 — Zahlung/SEPA/Mahnwesen:** Mandatsbindung Mietvertrag, Einzug,
    E-Banking-Zuordnung (meist durch Stufe 1 bereits abgedeckt).
 5. **Stufe 5 — Vorsteuer & Voranmeldung:** Vorsteuerbuchung auf Kostenrechnungen,
