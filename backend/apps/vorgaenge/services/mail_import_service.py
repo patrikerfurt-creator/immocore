@@ -683,7 +683,7 @@ def klassifiziere(parsed: ParsedMail) -> dict:
         if not api_key:
             raise RuntimeError('ANTHROPIC_API_KEY nicht konfiguriert')
 
-        modell = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+        modell = settings.ANTHROPIC_MODEL
         client = anthropic.Anthropic(api_key=api_key)
         antwort = client.messages.create(
             model=modell,

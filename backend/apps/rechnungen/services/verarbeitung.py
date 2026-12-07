@@ -281,7 +281,7 @@ def _vorschlage_konto_ki(leistungsbeschreibung: str, objekt):
         import anthropic
         client = anthropic.Anthropic(api_key=getattr(settings, 'ANTHROPIC_API_KEY', ''))
         response = client.messages.create(
-            model=getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-6'),
+            model=settings.ANTHROPIC_MODEL,
             max_tokens=1500,  # claude-sonnet-5 denkt zuerst — Budget für Thinking + kurze Antwort
             messages=[{'role': 'user', 'content':
                 f"Welches Buchungskonto (nur Kontonummer) passt zur Leistung: "
