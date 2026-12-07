@@ -1,3 +1,6 @@
+import copy
+
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from .models import Objekt, Eingang, Bankkonto, Einheit, Verteilerschluessel, VerteilerschluesselWert
 
@@ -37,6 +40,27 @@ class ObjektSerializer(serializers.ModelSerializer):
         model = Objekt
         fields = '__all__'
         read_only_fields = ['id', 'objektnummer']
+
+    def validate(self, attrs):
+        """Wendet die Modellregeln (`Objekt.clean()`) auf den zusammengeführten Stand an.
+
+        Update: Kopie der gespeicherten Instanz mit den übergebenen Werten
+        überschrieben (auch bei PATCH). Create: neue Instanz — ohne pk prüft
+        `clean()` nur die Regeln, die keinen gespeicherten Stand brauchen
+        (z. B. WEG + umsatzsteuer_pflichtig).
+        """
+        attrs = super().validate(attrs)
+        if self.instance is not None:
+            merged = copy.copy(self.instance)
+            for feld, wert in attrs.items():
+                setattr(merged, feld, wert)
+        else:
+            merged = Objekt(**attrs)
+        try:
+            merged.clean()
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(serializers.as_serializer_error(exc))
+        return attrs
 
 
 class VerteilerschluesselWertSerializer(serializers.ModelSerializer):

@@ -109,8 +109,10 @@ def _ermittle_personenkonto(r: _Refs):
     if r.objekt is None or r.person is None:
         return None
     from apps.konten.models import Personenkonto
+    # Nur Eigentümerkonten (vertrag gesetzt): Eine Person, die im selben SEV-Objekt
+    # zugleich Eigentümer und Mieter ist, hätte sonst zwei Konten (nicht eindeutig).
     konten = Personenkonto.objects.filter(
-        objekt=r.objekt, eigentuemer=r.person, status='aktiv',
+        objekt=r.objekt, eigentuemer=r.person, status='aktiv', vertrag__isnull=False,
     )
     if r.einheit is not None:
         konten = konten.filter(vertrag__einheit=r.einheit)

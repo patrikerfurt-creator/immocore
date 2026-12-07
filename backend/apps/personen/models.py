@@ -588,8 +588,11 @@ class Mietvertrag(models.Model):
     def _naechste_vertragsnummer(self) -> str:
         """Vergibt die nächste laufende Nummer je Objekt (Zeilensperre auf dem Objekt).
 
-        Muss innerhalb einer Transaktion laufen. Bereits vergebene Nummern
-        werden nie wiederverwendet: es zählt die höchste vorhandene Nummer +1.
+        Muss innerhalb einer Transaktion laufen. Die Nummer ist die höchste
+        vorhandene laufende Nummer des Objekts + 1. Die Nummer eines gelöschten
+        höchsten Vertrags kann dadurch wiederverwendet werden — das ist
+        akzeptiert, weil Verträge mit Personenkonto per PROTECT nicht löschbar
+        sind.
         """
         objekt = Objekt.objects.select_for_update().get(pk=self.einheit.objekt_id)
         praefix = f'MV-{objekt.objektnummer}-'

@@ -196,7 +196,9 @@ def _stufe2_claude(bank_import) -> dict | None:
         .order_by('kontonummer')
     )
     personenkonten = list(
-        Personenkonto.objects.filter(objekt=bank_import.objekt, status='aktiv')
+        Personenkonto.objects.filter(
+            objekt=bank_import.objekt, status='aktiv', vertrag__isnull=False,
+        )
         .select_related('eigentuemer')
         .values('id', 'kontonummer', 'eigentuemer__vorname', 'eigentuemer__nachname',
                 'eigentuemer__firmenname')

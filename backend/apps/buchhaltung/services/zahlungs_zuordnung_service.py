@@ -57,6 +57,11 @@ def verrechne_eingang_manuell(
     from apps.buchhaltung.models import Buchung, HausgeldSollstellung, SollstellungZahlung
     from apps.konten.models import Konto as KontoModel
 
+    # Stufe 1: Mieterkonten sind reine Stammdaten. Ohne diese Sperre würde ein
+    # Zahlungseingang mangels EV ersatzweise auf BA 900 (Hausgeld) gebucht.
+    if personenkonto.vertrag_id is None:
+        raise ValidationError('Mieterkonten sind erst ab Stufe 3 bebuchbar.')
+
     ev = personenkonto.vertrag
 
     qs = (

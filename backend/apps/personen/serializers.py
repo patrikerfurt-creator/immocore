@@ -1,3 +1,6 @@
+import copy
+
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from .models import Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag
 
@@ -95,7 +98,68 @@ class EigentumsVerhaeltnisSerializer(serializers.ModelSerializer):
 
 
 class MietvertragSerializer(serializers.ModelSerializer):
+    warnungen = serializers.SerializerMethodField()
+    personenkonto_id = serializers.SerializerMethodField()
+    personenkonto_nr = serializers.SerializerMethodField()
+
     class Meta:
         model = Mietvertrag
         fields = '__all__'
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'vertragsnummer']
+
+    def get_warnungen(self, obj):
+        return obj.konsistenz_warnungen()
+
+    @staticmethod
+    def _personenkonto(obj):
+        # Reverse-OneToOne: RelatedObjectDoesNotExist ist zugleich AttributeError.
+        return getattr(obj, 'personenkonto', None)
+
+    def get_personenkonto_id(self, obj):
+        pk = self._personenkonto(obj)
+        return str(pk.id) if pk else None
+
+    def get_personenkonto_nr(self, obj):
+        pk = self._personenkonto(obj)
+        return pk.kontonummer if pk else None
+
+    def validate(self, attrs):
+        """
+        Prüft den zusammengeführten Vertragsstand (Modell-`clean()`, Gate F2) und
+        fängt die DB-Constraints vorab ab, damit sie nicht als 500 durchschlagen.
+        """
+        attrs = super().validate(attrs)
+        if self.instance is not None:
+            merged = copy.copy(self.instance)
+            for feld, wert in attrs.items():
+                setattr(merged, feld, wert)
+        else:
+            merged = Mietvertrag(**attrs)
+
+        fehler = {}
+        try:
+            merged.clean()
+        except DjangoValidationError as exc:
+            fehler.update(serializers.as_serializer_error(exc))
+
+        if merged.status != 'aktiv' and merged.ende is None:
+            fehler.setdefault('ende', ['Für einen gekündigten oder beendeten Vertrag ist ein Vertragsende erforderlich.'])
+        if merged.ende and merged.beginn and merged.ende < merged.beginn:
+            fehler.setdefault('ende', ['Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.'])
+
+        if merged.ende is None and merged.einheit_id:
+            andere = Mietvertrag.objects.filter(einheit_id=merged.einheit_id, ende__isnull=True)
+            if self.instance is not None:
+                andere = andere.exclude(pk=self.instance.pk)
+            if andere.exists():
+                fehler.setdefault('einheit', ['Für diese Einheit existiert bereits ein aktiver Mietvertrag.'])
+
+        if self.instance is not None and self._personenkonto(self.instance) is not None:
+            if 'mieter' in attrs and attrs['mieter'].pk != self.instance.mieter_id:
+                fehler.setdefault('mieter', ['Der Mieter kann nicht geändert werden, solange ein Personenkonto existiert.'])
+            if 'einheit' in attrs and attrs['einheit'].pk != self.instance.einheit_id:
+                fehler.setdefault('einheit', ['Die Einheit kann nicht geändert werden, solange ein Personenkonto existiert.'])
+
+        if fehler:
+            raise serializers.ValidationError(fehler)
+        return attrs

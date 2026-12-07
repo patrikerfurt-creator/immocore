@@ -2145,6 +2145,12 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     {'error': 'Personenkonto nicht gefunden oder gehört nicht zum Objekt.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Stufe 1: Mieterkonten sind reine Stammdaten — vor jeder Datenänderung abweisen.
+            if personenkonto.vertrag_id is None:
+                return Response(
+                    {'error': 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             bank_konto = _ermittle_bank_sachkonto(ku)
             if not bank_konto:

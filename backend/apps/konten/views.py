@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -257,6 +258,41 @@ def _sepa_mandat_data(mandat):
     }
 
 
+MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'
+
+
+def _mieterkonto_sperre(pk_obj):
+    """
+    Stufe-1-Sperre: Mieterkonten sind reine Stammdaten.
+
+    Gibt eine 400-Response zurück, wenn das Konto ein Mieterkonto ist
+    (kein Eigentumsverhältnis-Anker), sonst None. Wird VOR jeder
+    Datenänderung aufgerufen.
+    """
+    if pk_obj.vertrag_id is None:
+        return Response(
+            {'error': MIETERKONTO_NICHT_BEBUCHBAR},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
+
+
+def _filter_debitor(qs, params):
+    """
+    Optionale Filter `debitor_typ=eigentuemer|mieter` und `ust=true|false`.
+
+    `ust` wirkt nur auf Mieterkonten (mietvertrag__umsatzsteuer_option);
+    Eigentümerkonten werden dadurch ausgeschlossen. Ohne Parameter bleibt
+    das QuerySet unverändert.
+    """
+    if params.get('debitor_typ'):
+        qs = qs.filter(debitor_typ=params['debitor_typ'])
+    ust = params.get('ust')
+    if ust is not None and ust != '':
+        qs = qs.filter(mietvertrag__umsatzsteuer_option=ust.lower() in ('true', '1', 'ja'))
+    return qs
+
+
 class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class   = PersonenkontoSerializer
     permission_classes = [IsAuthenticated]
@@ -265,14 +301,14 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         qs = Personenkonto.objects.select_related(
-            'objekt', 'eigentuemer', 'vertrag'
+            'objekt', 'eigentuemer', 'vertrag', 'mietvertrag'
         ).prefetch_related('unterkonten')
         p = self.request.query_params
         if p.get('objekt'):
             qs = qs.filter(objekt_id=p['objekt'])
         if p.get('status'):
             qs = qs.filter(status=p['status'])
-        return qs
+        return _filter_debitor(qs, p)
 
     @action(detail=False, methods=['get'], url_path='mit-saldo')
     def mit_saldo(self, request):
@@ -294,25 +330,30 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         pks = (
             Personenkonto.objects
             .filter(objekt_id=objekt_id)
-            .select_related('eigentuemer', 'vertrag__person', 'vertrag__einheit')
+            .select_related(
+                'eigentuemer', 'vertrag__person', 'vertrag__einheit',
+                'mietvertrag__einheit', 'mietvertrag__mieter',
+            )
             .order_by('kontonummer')
         )
+        pks = _filter_debitor(pks, request.query_params)
 
         wj_id = request.query_params.get('wirtschaftsjahr')
         salden = saldi_je_personenkonto(pks, wirtschaftsjahr_id=wj_id)
-        mandate = mandate_fuer_evs([pk.vertrag for pk in pks])
+        # Mandate gibt es nur für Eigentumsverhältnisse; Mieterkonten haben keins.
+        mandate = mandate_fuer_evs([pk.vertrag for pk in pks if pk.vertrag_id])
 
         result = []
         for pk in pks:
             saldo = salden[pk.id]['saldo']
             einheit_nr = ''
             try:
-                einheit_nr = pk.vertrag.einheit.einheit_nr
+                einheit_nr = pk.einheit.einheit_nr
             except Exception:
                 pass
             result.append({
                 'id': str(pk.id),
-                'vertrag_id': str(pk.vertrag_id),
+                'vertrag_id': str(pk.vertrag_id) if pk.vertrag_id else None,
                 'kontonummer': pk.kontonummer,
                 'eigentuemer_id': str(pk.eigentuemer.id),
                 'eigentuemer_name': pk.eigentuemer.name,
@@ -320,7 +361,10 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
                 'einheit_nr': einheit_nr,
                 'status': pk.status,
                 'saldo_offen': float(saldo),
-                'sepa_mandat': _sepa_mandat_data(mandate.get(pk.vertrag_id)),
+                'sepa_mandat': _sepa_mandat_data(mandate.get(pk.vertrag_id)) if pk.vertrag_id else None,
+                'debitor_typ': pk.debitor_typ,
+                'mietvertrag_id': str(pk.mietvertrag_id) if pk.mietvertrag_id else None,
+                'umsatzsteuer_option': pk.mietvertrag.umsatzsteuer_option if pk.mietvertrag_id else None,
             })
 
         return Response(result)
@@ -421,7 +465,7 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         der darauf bereits getilgte Ist-Betrag.
         Query-Parameter: sollstellung_id=<UUID der HausgeldSollstellung>
         """
-        from apps.buchhaltung.models import HausgeldSollstellung
+        from .services.personenkonto_service import sollstellungen_fuer
 
         ss_id = request.query_params.get('sollstellung_id')
         if not ss_id:
@@ -430,12 +474,12 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         pk_obj = self.get_object()
         try:
             ss = (
-                HausgeldSollstellung.objects
+                sollstellungen_fuer(pk_obj)
                 .select_related('eigentumsverhaeltnis')
                 .prefetch_related('splits__ba', 'splits__erloeskonto')
-                .get(pk=ss_id, eigentumsverhaeltnis=pk_obj.vertrag)
+                .get(pk=ss_id)
             )
-        except HausgeldSollstellung.DoesNotExist:
+        except ObjectDoesNotExist:
             return Response({'error': 'Sollstellung nicht gefunden'}, status=status.HTTP_404_NOT_FOUND)
 
         splits = sorted(ss.splits.all(), key=lambda s: (s.ba.kuerzel if s.ba else ''))
@@ -471,6 +515,8 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         from apps.objekte.models import Wirtschaftsjahr
 
         pk_obj = self.get_object()
+        if (sperre := _mieterkonto_sperre(pk_obj)) is not None:
+            return sperre
 
         bank_konto_id      = request.data.get('bank_sachkonto_id')
         betrag_raw         = request.data.get('betrag')
@@ -546,6 +592,8 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         from apps.objekte.models import Wirtschaftsjahr
 
         pk_obj        = self.get_object()
+        if (sperre := _mieterkonto_sperre(pk_obj)) is not None:
+            return sperre
         bank_konto_id = request.data.get('bank_sachkonto_id')
         betrag_raw    = request.data.get('betrag')
         buchungsdatum = request.data.get('buchungsdatum')
@@ -616,6 +664,8 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         from apps.objekte.models import Wirtschaftsjahr
 
         pk_obj        = self.get_object()
+        if (sperre := _mieterkonto_sperre(pk_obj)) is not None:
+            return sperre
         richtung      = request.data.get('richtung')
         buchungsdatum = request.data.get('buchungsdatum')
         buchungstext  = request.data.get('buchungstext', '')

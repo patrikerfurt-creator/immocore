@@ -1,5 +1,6 @@
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
 from .models import SEPAMandat, Person, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag
 
 
@@ -58,7 +59,28 @@ class HausgeldHistorieAdmin(admin.ModelAdmin):
 
 @admin.register(Mietvertrag)
 class MietvertragAdmin(admin.ModelAdmin):
-    list_display = ['mieter', 'einheit', 'beginn', 'ende', 'kaltmiete']
+    list_display = [
+        'vertragsnummer', 'mieter', 'einheit', 'beginn', 'ende', 'kaltmiete',
+        'status', 'umsatzsteuer_option',
+    ]
     list_filter = ['einheit__objekt']
     search_fields = ['mieter__nachname', 'mieter__vorname', 'mieter__firmenname']
+    readonly_fields = ['vertragsnummer']
     ordering = ['-beginn']
+
+    def save_model(self, request, obj, form, change):
+        """Speichert den Vertrag; bei Neuanlage in ZH/SEV-Objekten zusätzlich das Mieterkonto."""
+        from apps.konten.services import personenkonto_fuer_mietvertrag_anlegen
+
+        super().save_model(request, obj, form, change)
+        if not change and obj.einheit.objekt.objekt_typ in ('ZH', 'SEV'):
+            try:
+                personenkonto_fuer_mietvertrag_anlegen(obj)
+            except ValidationError as exc:
+                self.message_user(
+                    request,
+                    'Mieterkonto konnte nicht angelegt werden: ' + '; '.join(exc.messages),
+                    level=messages.ERROR,
+                )
+        for warnung in obj.konsistenz_warnungen():
+            self.message_user(request, warnung, level=messages.WARNING)

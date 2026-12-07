@@ -81,6 +81,25 @@ class BuchungSerializer(serializers.ModelSerializer):
         from .services.kreditor_buchung_service import kreditorkonto_ergaenzen
 
         attrs = super().validate(attrs)
+
+        # Stufe 1: Mieterkonten sind reine Stammdaten — keine Buchung darauf.
+        # Geprüft wird das (ggf. geänderte) Personenkonto der Buchung und das
+        # Personenkonto eines gesetzten Unterkontos.
+        def wert(feld):
+            if feld in attrs:
+                return attrs[feld]
+            return getattr(self.instance, feld, None) if self.instance is not None else None
+
+        kandidaten = [('personenkonto', wert('personenkonto'))]
+        for feld in ('unterkonto', 'soll_unterkonto'):
+            uk = wert(feld)
+            kandidaten.append((feld, uk.personenkonto if uk is not None else None))
+        for feld, pk_obj in kandidaten:
+            if pk_obj is not None and pk_obj.vertrag_id is None:
+                raise serializers.ValidationError({
+                    feld: 'Mieterkonten sind erst ab Stufe 3 bebuchbar.',
+                })
+
         try:
             return kreditorkonto_ergaenzen(attrs, instance=self.instance)
         except DjangoValidationError as exc:

@@ -4,9 +4,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 
-from django.db.models import Max
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.db.models import Max, ProtectedError
 from django.http import HttpResponse
-from rest_framework import viewsets, filters, status
+from rest_framework import viewsets, filters, status, serializers as drf_serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -549,8 +551,39 @@ class MietvertragViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        qs = Mietvertrag.objects.select_related('einheit', 'mieter')
+        qs = Mietvertrag.objects.select_related(
+            'einheit__objekt', 'mieter', 'personenkonto',
+        )
         einheit_id = self.request.query_params.get('einheit')
         if einheit_id:
             qs = qs.filter(einheit_id=einheit_id)
+        objekt_id = self.request.query_params.get('objekt')
+        if objekt_id:
+            qs = qs.filter(einheit__objekt_id=objekt_id)
         return qs
+
+    def perform_create(self, serializer):
+        """Vertrag speichern und in ZH/SEV-Objekten das Mieterkonto anlegen (eine Transaktion).
+
+        Mietverträge in WEG-Objekten bleiben wie bisher ohne Konto.
+        """
+        from apps.konten.services import personenkonto_fuer_mietvertrag_anlegen
+
+        try:
+            with transaction.atomic():
+                mv = serializer.save()
+                if mv.einheit.objekt.objekt_typ in ('ZH', 'SEV'):
+                    personenkonto_fuer_mietvertrag_anlegen(mv)
+        except DjangoValidationError as exc:
+            raise drf_serializers.ValidationError(drf_serializers.as_serializer_error(exc))
+
+    def destroy(self, request, *args, **kwargs):
+        """Ein Vertrag mit Personenkonto ist per PROTECT nicht löschbar: 400 statt 500."""
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'error': 'Mietvertrag kann nicht gelöscht werden: es existiert ein '
+                          'Mieter-Personenkonto. Bitte den Vertrag stattdessen beenden.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )

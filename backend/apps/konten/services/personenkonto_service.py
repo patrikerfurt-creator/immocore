@@ -21,6 +21,25 @@ from uuid import UUID
 from django.db.models import Sum
 
 
+def sollstellungen_fuer(personenkonto):
+    """
+    Zentrale Auflösung Personenkonto -> Sollstellungen (Nebenbuch).
+
+    Eigentümerkonto: alle `HausgeldSollstellung` seines Eigentumsverhältnisses.
+    Mieterkonto (`vertrag_id` ist None): leeres QuerySet — Sollstellungen
+    hängen in Stufe 1 ausschließlich an Eigentumsverhältnissen; ein Filter
+    `eigentumsverhaeltnis=None` würde zu `IS NULL` und damit zu falschen
+    Treffern führen.
+    """
+    from apps.buchhaltung.models import HausgeldSollstellung
+
+    if personenkonto.vertrag_id:
+        return HausgeldSollstellung.objects.filter(
+            eigentumsverhaeltnis_id=personenkonto.vertrag_id
+        )
+    return HausgeldSollstellung.objects.none()
+
+
 def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = None) -> dict[UUID, dict]:
     """
     Berechnet Soll, Haben und Saldo je Personenkonto.
@@ -119,15 +138,13 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     Mahnschreiben-Kontoauszug (`apps.korrespondenz`) nutzt dieselben Daten
     statt einer zweiten Saldo-Rechnung.
     """
-    from apps.buchhaltung.models import Buchung, HausgeldSollstellung
+    from apps.buchhaltung.models import Buchung
 
-    ev = pk_obj.vertrag
     wj_id = wirtschaftsjahr_id
 
     # --- Soll-Seite: Sollstellungen aus Nebenbuch (inkl. Storni) ---
     ss_qs = (
-        HausgeldSollstellung.objects
-        .filter(eigentumsverhaeltnis=ev)
+        sollstellungen_fuer(pk_obj)
         .select_related('sollstellungslauf')
         .prefetch_related('splits')
         .order_by('periode', 'erstellt_am')
@@ -214,7 +231,7 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
 
     einheit_nr = ''
     try:
-        einheit_nr = pk_obj.vertrag.einheit.einheit_nr
+        einheit_nr = pk_obj.einheit.einheit_nr
     except Exception:
         pass
 
