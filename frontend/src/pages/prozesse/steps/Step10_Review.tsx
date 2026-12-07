@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Button } from '../../../components/ui/Button'
+import { istSteuerfaehigerTyp, leseSteuerAuswahl, versteuerungLabel } from '../../objekte/objektSteuer'
 
 interface StepProps {
   prozessId: string
@@ -53,6 +54,28 @@ function StepSummary({ data }: { data: unknown }) {
     <pre className="text-xs bg-gray-50 rounded p-3 overflow-auto max-h-48 text-gray-700 border border-gray-100">
       {JSON.stringify(data, null, 2)}
     </pre>
+  )
+}
+
+function Objekttyp({ data }: { data: unknown }) {
+  const d = (data ?? {}) as Record<string, unknown>
+  if (!d.objekt_typ) return <StepSummary data={data} />
+  const { steuer, versteuerung } = leseSteuerAuswahl(d)
+  const steuerfaehig = istSteuerfaehigerTyp(String(d.objekt_typ))
+  const eintraege: [string, string][] = [['Objekttyp', String(d.objekt_typ)]]
+  if (steuerfaehig) {
+    eintraege.push(['Umsatzsteuer', steuer === null ? 'nicht gewählt' : steuer ? 'Objekt mit Steuer' : 'Objekt ohne Steuer'])
+    if (steuer === true) eintraege.push(['Versteuerungsart', versteuerungLabel(versteuerung)])
+  }
+  return (
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+      {eintraege.map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-gray-500 text-xs">{label}</dt>
+          <dd className={`font-medium ${value === 'nicht gewählt' ? 'text-red-600' : 'text-gray-800'}`}>{value}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -134,6 +157,7 @@ function BankkontenSummary({ data }: { data: Record<string, unknown> }) {
 }
 
 export function Step10_Review({ stepsData, onWeiter, isLoading, errors }: StepProps) {
+  const s1 = (stepsData['1'] ?? stepsData['step_1'] ?? {}) as Record<string, unknown>
   const s2 = (stepsData['2'] ?? stepsData['step_2'] ?? {}) as Record<string, unknown>
   const s4 = (stepsData['4'] ?? stepsData['step_4'] ?? {}) as Record<string, unknown>
   const s6 = (stepsData['6'] ?? stepsData['step_6'] ?? {}) as Record<string, unknown>
@@ -149,8 +173,8 @@ export function Step10_Review({ stepsData, onWeiter, isLoading, errors }: StepPr
       </p>
 
       <div className="space-y-2">
-        <Accordion title="1 – Objekttyp" defaultOpen={false}>
-          <StepSummary data={stepsData['1'] ?? stepsData['step_1']} />
+        <Accordion title="1 – Objekttyp" defaultOpen={istSteuerfaehigerTyp(String(s1.objekt_typ ?? ''))}>
+          <Objekttyp data={stepsData['1'] ?? stepsData['step_1']} />
         </Accordion>
 
         <Accordion title="2 – Stammdaten" defaultOpen>

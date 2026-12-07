@@ -6,6 +6,7 @@ import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { useObjektStore } from '../../stores/objekt'
 import { Button } from '../../components/ui/Button'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
+import { istMieterkonto } from './mieterkonto'
 import type {
   Konto, Buchungsart, PersonenkontoSaldo, Kreditor, KreditorOP, Wirtschaftsjahr,
 } from '../../types'
@@ -228,7 +229,8 @@ export function Dialogbuchhaltung() {
     queryKey: ['personenkonten-saldo', objektId],
     queryFn: () => buchhaltungApi.personenkontenMitSaldo(objektId!),
     enabled: !!objektId,
-    select: (data: PersonenkontoSaldo[]) => data.filter(p => p.status === 'aktiv'),
+    // Mieterkonten sind erst ab Stufe 3 bebuchbar -> in den buchenden Masken nicht wählbar.
+    select: (data: PersonenkontoSaldo[]) => data.filter(p => p.status === 'aktiv' && !istMieterkonto(p)),
   })
 
   const { data: kreditoren } = useQuery({

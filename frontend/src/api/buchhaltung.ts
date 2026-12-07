@@ -53,7 +53,10 @@ export const buchhaltungApi = {
     client.get<OffenerPosten[]>('/offene-posten/', { params }).then(r => r.data),
 
   // Personenkonten / Debitoren
-  personenkontenMitSaldo: (objektId: string, params?: { wirtschaftsjahr?: string }) =>
+  personenkontenMitSaldo: (
+    objektId: string,
+    params?: { wirtschaftsjahr?: string; debitor_typ?: 'eigentuemer' | 'mieter'; ust?: boolean },
+  ) =>
     client.get<PersonenkontoSaldo[]>('/personenkonten/mit-saldo/', { params: { objekt: objektId, ...params } }).then(r => r.data),
   kontoauszug: (personenkontoId: string, params?: { wirtschaftsjahr?: string }) =>
     client.get<Kontoauszug>(`/personenkonten/${personenkontoId}/kontoauszug/`, { params }).then(r => r.data),

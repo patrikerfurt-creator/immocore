@@ -11,6 +11,11 @@ import { Badge } from '../../components/ui/Badge'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
+import { apiFehler } from '../../api/fehler'
+import {
+  VERSTEUERUNG_HINWEIS, bereinigeObjektSteuerfelder, istSteuerfaehigerTyp, versteuerungLabel,
+  type Versteuerung,
+} from './objektSteuer'
 import type { Objekt, Eingang, Bankkonto, AutoLaufStatus, ObjektDokument } from '../../types'
 import { ABTEILUNG_LABELS, DOKUMENT_TYP_CHOICES } from '../../types'
 
@@ -913,6 +918,7 @@ export function ObjektDetail() {
       verwaltung_seit: data.verwaltung_seit,
       wirtschaftsjahr_start: data.wirtschaftsjahr_start,
       umsatzsteuer_pflichtig: data.umsatzsteuer_pflichtig,
+      versteuerung: data.versteuerung ?? 'ist',
       glaeubiger_id: data.glaeubiger_id,
       kurzbezeichnung: data.kurzbezeichnung ?? '',
       status: data.status,
@@ -930,6 +936,15 @@ export function ObjektDetail() {
 
   const set = (field: keyof Objekt, value: unknown) =>
     setFormData(prev => ({ ...prev, [field]: value }))
+
+  // Typwechsel auf WEG: Steuerfelder zurücksetzen (WEG ist nie umsatzsteuerpflichtig).
+  const setObjektTyp = (typ: string) =>
+    setFormData(prev => ({
+      ...prev,
+      objekt_typ: typ as Objekt['objekt_typ'],
+      ...(istSteuerfaehigerTyp(typ) ? {} : { umsatzsteuer_pflichtig: false, versteuerung: 'ist' as Versteuerung }),
+    }))
+  const steuerBearbeitbar = istSteuerfaehigerTyp(formData.objekt_typ)
 
   const setEg = (idx: number, field: keyof Eingang, value: unknown) =>
     setEingaengeEdits(prev => prev.map((e, i) => i === idx ? { ...e, [field]: value } : e))
@@ -984,7 +999,7 @@ export function ObjektDetail() {
     setIsSaving(true)
     setSaveError(null)
     try {
-      await objekteApi.update(id!, formData)
+      await objekteApi.update(id!, bereinigeObjektSteuerfelder(formData))
       for (const egId of eingaengeDeleted) {
         await objekteApi.deleteEingang(egId)
       }
@@ -1013,8 +1028,14 @@ export function ObjektDetail() {
       setIsEditing(false)
       setEingaengeDeleted([])
       setBankkontenDeleted([])
-    } catch {
-      setSaveError('Speichern fehlgeschlagen. Bitte prüfen Sie die Eingaben.')
+    } catch (e) {
+      // 400 aus Objekt.clean() (z.B. Sperre der USt-Pflicht) im Klartext anzeigen
+      const hatAntwort = !!(e as { response?: { data?: unknown } })?.response?.data
+      setSaveError(
+        hatAntwort
+          ? apiFehler(e, 'Speichern fehlgeschlagen. Bitte prüfen Sie die Eingaben.')
+          : 'Speichern fehlgeschlagen. Bitte prüfen Sie die Eingaben.',
+      )
     } finally {
       setIsSaving(false)
     }
@@ -1059,7 +1080,7 @@ export function ObjektDetail() {
               </EditField>
 
               <EditField label="Typ *">
-                <select className={inputCls} value={formData.objekt_typ ?? ''} onChange={e => set('objekt_typ', e.target.value)}>
+                <select className={inputCls} value={formData.objekt_typ ?? ''} onChange={e => setObjektTyp(e.target.value)}>
                   <option value="WEG">WEG</option>
                   <option value="ZH">ZH</option>
                   <option value="SEV">SEV</option>
@@ -1129,13 +1150,29 @@ export function ObjektDetail() {
               <EditField label="USt-pflichtig">
                 <select
                   className={inputCls}
-                  value={formData.umsatzsteuer_pflichtig ? 'ja' : 'nein'}
+                  value={steuerBearbeitbar && formData.umsatzsteuer_pflichtig ? 'ja' : 'nein'}
                   onChange={e => set('umsatzsteuer_pflichtig', e.target.value === 'ja')}
+                  disabled={!steuerBearbeitbar}
+                  title={steuerBearbeitbar ? undefined : 'WEG-Objekte können nicht umsatzsteuerpflichtig sein.'}
                 >
                   <option value="nein">Nein</option>
                   <option value="ja">Ja</option>
                 </select>
               </EditField>
+
+              {steuerBearbeitbar && formData.umsatzsteuer_pflichtig && (
+                <EditField label="Versteuerungsart">
+                  <select
+                    className={inputCls}
+                    value={formData.versteuerung ?? 'ist'}
+                    onChange={e => set('versteuerung', e.target.value as Versteuerung)}
+                  >
+                    <option value="ist">Ist-Versteuerung</option>
+                    <option value="soll">Soll-Versteuerung</option>
+                  </select>
+                  <p className="mt-1 text-xs text-gray-500">{VERSTEUERUNG_HINWEIS}</p>
+                </EditField>
+              )}
 
               <EditField label="Gläubiger-ID (SEPA)">
                 <input
@@ -1187,6 +1224,9 @@ export function ObjektDetail() {
             <Field label="PLZ / Ort" value={`${data.plz} ${data.ort}`} />
             <Field label="WJ-Start" value={`Monat ${data.wirtschaftsjahr_start}`} />
             <Field label="USt-pflichtig" value={data.umsatzsteuer_pflichtig ? 'Ja' : 'Nein'} />
+            {data.umsatzsteuer_pflichtig && (
+              <Field label="Versteuerungsart" value={versteuerungLabel(data.versteuerung)} />
+            )}
             <Field label="Gläubiger-ID (SEPA)" value={data.glaeubiger_id || '–'} />
             <Field label="Kurzbezeichnung" value={data.kurzbezeichnung || '–'} />
           </div>

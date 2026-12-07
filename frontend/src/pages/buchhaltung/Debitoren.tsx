@@ -8,6 +8,10 @@ import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
+import {
+  MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto,
+  type DebitorenartFilter, type MieterUstFilter,
+} from './mieterkonto'
 import type { PersonenkontoSaldo, KontoauszugPosition, SEPAMandat } from '../../types'
 
 const EUR = (v: number | null | undefined) =>
@@ -115,7 +119,7 @@ function DebSortIcon({ active, dir }: { active: boolean; dir: DebSortDir }) {
   return <span className="ml-1 text-primary-600">{dir === 'asc' ? '↑' : '↓'}</span>
 }
 
-function PersonenkontoListe({
+export function PersonenkontoListe({
   objektId,
   wjId,
   wjSelector,
@@ -134,17 +138,27 @@ function PersonenkontoListe({
   const [sortKey, setSortKey] = useState<DebSortKey>('kontonummer')
   const [sortDir, setSortDir] = useState<DebSortDir>('asc')
   const [filters, setFilters] = useState<DebFilters>(DEB_EMPTY)
+  const [debitorenart, setDebitorenart] = useState<DebitorenartFilter>('alle')
+  const [mieterUst, setMieterUst] = useState<MieterUstFilter>('alle')
 
-  const gesamtOffen = (konten ?? []).reduce((s, k) => s + k.saldo_offen, 0)
+  // Die Debitorenart-Auswahl erscheint nur, wenn das Objekt überhaupt Mieterkonten hat
+  // (WEG-Objekte: Ansicht unverändert).
+  const hatMieterkonten = (konten ?? []).some(istMieterkonto)
+  const nachArt = useMemo(
+    () => filtereDebitoren(konten ?? [], debitorenart, mieterUst),
+    [konten, debitorenart, mieterUst],
+  )
 
-  const filtered = useMemo(() => (konten ?? []).filter(k =>
+  const gesamtOffen = nachArt.reduce((s, k) => s + k.saldo_offen, 0)
+
+  const filtered = useMemo(() => nachArt.filter(k =>
     k.kontonummer.toLowerCase().includes(filters.kontonummer.toLowerCase()) &&
     k.eigentuemer_name.toLowerCase().includes(filters.eigentuemer_name.toLowerCase()) &&
     (k.einheit_nr ?? '').toLowerCase().includes(filters.einheit_nr.toLowerCase()) &&
     (filters.saldo === '' || EUR(k.saldo_offen).includes(filters.saldo)) &&
     k.status.toLowerCase().includes(filters.status.toLowerCase()) &&
     (filters.sepa === '' || (k.sepa_mandat?.aktiv ? 'ja' : 'nein').includes(filters.sepa.toLowerCase())),
-  ), [konten, filters])
+  ), [nachArt, filters])
 
   const sorted = useMemo(() => [...filtered].sort((a, b) => {
     if (sortKey === 'saldo_offen') {
@@ -174,7 +188,7 @@ function PersonenkontoListe({
   const setFilter = (key: keyof DebFilters, val: string) =>
     setFilters(prev => ({ ...prev, [key]: val }))
 
-  const hasFilters = Object.values(filters).some(v => v !== '')
+  const hasFilters = Object.values(filters).some(v => v !== '') || debitorenart !== 'alle'
 
   const thClass = 'text-left px-3 py-2 text-gray-600 font-medium whitespace-nowrap cursor-pointer select-none hover:bg-gray-100'
 
@@ -193,6 +207,36 @@ function PersonenkontoListe({
       <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold text-gray-900">Debitoren / Personenkonten</h1>
         <div className="flex items-center gap-4">
+          {hatMieterkonten && (
+            <div className="flex items-center gap-2">
+              <label htmlFor="debitorenart-filter" className="text-sm text-gray-500">Debitorenart:</label>
+              <select
+                id="debitorenart-filter"
+                className="rounded border border-gray-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary-400"
+                value={debitorenart}
+                onChange={e => {
+                  setDebitorenart(e.target.value as DebitorenartFilter)
+                  setMieterUst('alle')
+                }}
+              >
+                <option value="alle">Alle</option>
+                <option value="eigentuemer">Eigentümer</option>
+                <option value="mieter">Mieter</option>
+              </select>
+              {debitorenart === 'mieter' && (
+                <select
+                  aria-label="Umsatzsteuer (Mieter)"
+                  className="rounded border border-gray-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-primary-400"
+                  value={mieterUst}
+                  onChange={e => setMieterUst(e.target.value as MieterUstFilter)}
+                >
+                  <option value="alle">alle</option>
+                  <option value="steuerfrei">steuerfrei</option>
+                  <option value="steuerpflichtig">steuerpflichtig</option>
+                </select>
+              )}
+            </div>
+          )}
           {wjSelector}
           <div className="text-sm text-gray-500">
             Gesamtsaldo:{' '}
@@ -213,7 +257,7 @@ function PersonenkontoListe({
                     Konto-Nr. <DebSortIcon active={sortKey === 'kontonummer'} dir={sortDir} />
                   </th>
                   <th className={thClass} onClick={() => handleSort('eigentuemer_name')}>
-                    Eigentümer <DebSortIcon active={sortKey === 'eigentuemer_name'} dir={sortDir} />
+                    Kontoinhaber <DebSortIcon active={sortKey === 'eigentuemer_name'} dir={sortDir} />
                   </th>
                   <th className={thClass} onClick={() => handleSort('einheit_nr')}>
                     Einheit <DebSortIcon active={sortKey === 'einheit_nr'} dir={sortDir} />
@@ -252,7 +296,17 @@ function PersonenkontoListe({
                       onClick={() => onSelect(k)}
                     >
                       <td className="px-3 py-2.5 font-mono font-semibold text-blue-700">{k.kontonummer}</td>
-                      <td className="px-3 py-2.5 font-medium text-gray-900">{k.eigentuemer_name}</td>
+                      <td className="px-3 py-2.5 font-medium text-gray-900">
+                        {k.eigentuemer_name}
+                        {istMieterkonto(k) && (
+                          <span className="ml-2 inline-flex gap-1 align-middle">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-100 text-indigo-700">Mieter</span>
+                            {k.umsatzsteuer_option && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700">USt</span>
+                            )}
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-gray-500">{k.einheit_nr || '—'}</td>
                       <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${k.saldo_offen < 0 ? 'text-red-600' : 'text-green-600'}`}>
                         {EUR(k.saldo_offen)}
@@ -281,7 +335,7 @@ function PersonenkontoListe({
               }
             </p>
             {hasFilters && (
-              <button type="button" onClick={() => setFilters(DEB_EMPTY)} className="text-xs text-primary-600 hover:text-primary-700 underline">
+              <button type="button" onClick={() => { setFilters(DEB_EMPTY); setDebitorenart('alle'); setMieterUst('alle') }} className="text-xs text-primary-600 hover:text-primary-700 underline">
                 Filter zurücksetzen
               </button>
             )}
@@ -296,7 +350,7 @@ function PersonenkontoListe({
 // Ebene 2: Kontoauszug (Gesamt-Buchungen)
 // ---------------------------------------------------------------------------
 
-function KontoauszugView({
+export function KontoauszugView({
   konto,
   objektId,
   wjId,
@@ -312,6 +366,7 @@ function KontoauszugView({
   onBuchungClick: (b: KontoauszugPosition) => void
 }) {
   const [showManuell, setShowManuell] = useState(false)
+  const mieterkonto = istMieterkonto(konto)
   const { data, isLoading } = useQuery({
     queryKey: ['kontoauszug', konto.id, wjId],
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
@@ -324,14 +379,24 @@ function KontoauszugView({
           ← Zurück zur Übersicht
         </button>
         <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setShowManuell(true)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowManuell(true)}
+            disabled={mieterkonto}
+            title={mieterkonto ? MIETERKONTO_HINWEIS : undefined}
+          >
             Forderung erfassen
           </Button>
           {wjSelector}
         </div>
       </div>
 
-      {showManuell && (
+      {mieterkonto && (
+        <p className="text-xs text-gray-500 mb-3">{MIETERKONTO_HINWEIS}</p>
+      )}
+
+      {showManuell && !mieterkonto && konto.vertrag_id && (
         <ManuelleSollstellungDialog
           objektId={objektId}
           evId={konto.vertrag_id}
@@ -347,6 +412,14 @@ function KontoauszugView({
             <h2 className="text-xl font-bold text-gray-900">
               <span className="font-mono text-blue-700 mr-3">{konto.kontonummer}</span>
               {konto.eigentuemer_name}
+              {mieterkonto && (
+                <span className="ml-3 inline-flex gap-1 align-middle">
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-100 text-indigo-700">Mieter</span>
+                  {konto.umsatzsteuer_option && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700">USt</span>
+                  )}
+                </span>
+              )}
             </h2>
             {konto.einheit_nr && (
               <div className="text-sm text-gray-500 mt-1">Einheit {konto.einheit_nr}</div>
@@ -363,7 +436,8 @@ function KontoauszugView({
         </div>
       </div>
 
-      <LastschriftmandatSection konto={konto} objektId={objektId} />
+      {/* Lastschriftmandate hängen am Eigentumsverhältnis; Mieterkonten haben keines. */}
+      {!mieterkonto && <LastschriftmandatSection konto={konto} objektId={objektId} />}
 
       {isLoading ? (
         <div className="text-gray-500 text-sm">Lade Kontoauszug…</div>

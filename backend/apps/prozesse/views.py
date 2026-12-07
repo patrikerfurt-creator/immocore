@@ -17,7 +17,7 @@ from apps.konten.models import Konto
 from apps.konten.services import abrechnungsarten_anlegen, kontenrahmen_anlegen, ruecklagen_konten_anlegen
 from .models import Prozess
 from .serializers import ProzessSerializer
-from .validators import ObjektAnlageValidator
+from .validators import ObjektAnlageValidator, ermittle_steuerfelder
 
 try:
     from apps.buchhaltung.models import EigentuemerwechselVorgang
@@ -553,12 +553,21 @@ class ProzessViewSet(viewsets.ModelViewSet):
         if step1.get('objekt_typ') not in ('WEG', 'ZH', 'SEV'):
             return Response({'errors': ['Objekttyp fehlt oder ungültig']}, status=400)
 
+        # Entwürfe aus der Zeit vor der Steuerauswahl (ZH/SEV ohne Angabe) dürfen
+        # nicht still als "ohne Steuer" durchgehen -> Anwender wählt nach.
+        steuer_fehler = ObjektAnlageValidator().validate_step(1, step1)
+        if steuer_fehler:
+            return Response({'errors': steuer_fehler}, status=400)
+        umsatzsteuer_pflichtig, versteuerung = ermittle_steuerfelder(step1)
+
         try:
             with transaction.atomic():
                 # Sub-Schritt 1: Objekt anlegen
                 objekt = Objekt.objects.create(
                     objektnummer=sd.get('objektnummer', ''),
                     objekt_typ=step1['objekt_typ'],
+                    umsatzsteuer_pflichtig=umsatzsteuer_pflichtig,
+                    versteuerung=versteuerung,
                     bezeichnung=step2['bezeichnung'],
                     strasse=step2['strasse'],
                     plz=step2['plz'],

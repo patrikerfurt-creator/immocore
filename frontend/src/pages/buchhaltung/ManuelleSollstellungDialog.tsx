@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { Button } from '../../components/ui/Button'
+import { istMieterkonto } from './mieterkonto'
 import type { SollstellungRichtung } from '../../types'
 
 interface Props {
@@ -109,8 +110,9 @@ export function ManuelleSollstellungDialog({
                 onChange={e => setSelectedEv(e.target.value)}
               >
                 <option value="">— wählen —</option>
-                {personenkonten.map(pk => (
-                  <option key={pk.id} value={pk.vertrag_id}>
+                {/* Mieterkonten sind erst ab Stufe 3 bebuchbar -> nicht wählbar. */}
+                {personenkonten.filter(pk => !istMieterkonto(pk) && pk.vertrag_id).map(pk => (
+                  <option key={pk.id} value={pk.vertrag_id as string}>
                     {pk.einheit_nr} — {pk.eigentuemer_name} ({pk.kontonummer})
                   </option>
                 ))}

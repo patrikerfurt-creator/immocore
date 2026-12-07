@@ -74,6 +74,11 @@ function Schritt1({ onWeiter }: { onWeiter: () => void }) {
           <p>🟢 <strong>Optional:</strong> Weitere Eingänge (bis zu 10), Baujahr</p>
           <p>📋 <strong>ANZ-RL:</strong> Anzahl Rücklagen (0–21). Pro Rücklage werden 5 Sachkonten,
              1 Bankkonto und 1 Abrechnungsart angelegt.</p>
+          <p>💶 <strong>umsatzsteuer_pflichtig</strong> (ja/nein): Für ZH und SEV Pflicht — Zeilen ohne
+             Angabe werden abgewiesen. Bei WEG leer lassen oder „nein“.</p>
+          <p>💶 <strong>versteuerung</strong> (ist/soll, optional, Standard: ist): nur relevant bei
+             umsatzsteuer_pflichtig = ja. Die Ist-Versteuerung (§ 20 UStG) setzt einen Antrag beim
+             Finanzamt voraus und gilt je Unternehmer.</p>
         </div>
         <Button onClick={download} disabled={loading}>
           {loading ? 'Wird geladen…' : '⬇ MI-WEG.xlsx herunterladen'}

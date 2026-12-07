@@ -130,7 +130,8 @@ def erzeuge_vorlage() -> bytes:
     headers = ['Objektart', 'Bezeichnung', 'Anschrift 1', 'PLZ1', 'ORT1']
     for i in range(2, 11):
         headers += [f'Anschrift {i}', f'PLZ{i}', f'ORT{i}']
-    headers += ['Baujahr', 'ANZ-RL', 'WJ-Jahr', 'WJ-Beginn-Monat']
+    headers += ['Baujahr', 'ANZ-RL', 'WJ-Jahr', 'WJ-Beginn-Monat',
+                'umsatzsteuer_pflichtig', 'versteuerung']
 
     pflicht_fill  = PatternFill('solid', fgColor='FFD700')   # gelb
     optional_fill = PatternFill('solid', fgColor='C6EFCE')   # grün
@@ -161,10 +162,24 @@ def erzeuge_vorlage() -> bytes:
     ws.cell(row=2, column=6, value='Musterstraße 3')
     ws.cell(row=2, column=7, value='12345')
     ws.cell(row=2, column=8, value='Musterstadt')
-    ws.cell(row=2, column=total - 3, value=1985)     # Baujahr
-    ws.cell(row=2, column=total - 2, value=1)        # ANZ-RL
-    ws.cell(row=2, column=total - 1, value=AKTUELLES_JAHR)  # WJ-Jahr
-    ws.cell(row=2, column=total,     value=1)        # WJ-Beginn-Monat
+    ws.cell(row=2, column=headers.index('Baujahr') + 1,         value=1985)
+    ws.cell(row=2, column=headers.index('ANZ-RL') + 1,          value=1)
+    ws.cell(row=2, column=headers.index('WJ-Jahr') + 1,         value=AKTUELLES_JAHR)
+    ws.cell(row=2, column=headers.index('WJ-Beginn-Monat') + 1, value=1)
+    ws.cell(row=2, column=headers.index('umsatzsteuer_pflichtig') + 1, value='nein')
+
+    hinweise = wb.create_sheet('Hinweise')
+    for zeile_nr, text in enumerate([
+        'Spalte umsatzsteuer_pflichtig (ja/nein, true/false, 1/0):',
+        '  ZH und SEV: Pflichtangabe - Zeilen ohne Angabe werden abgewiesen.',
+        '  WEG: leer oder "nein" - WEG-Objekte sind nie umsatzsteuerpflichtig ("ja" wird abgewiesen).',
+        'Spalte versteuerung (ist/soll, optional, Standard: ist):',
+        '  Nur relevant bei umsatzsteuer_pflichtig = ja.',
+        '  Die Ist-Versteuerung (§ 20 UStG) setzt einen Antrag beim Finanzamt voraus und gilt je Unternehmer.',
+        '  Die Vorbelegung ersetzt die Prüfung je Vermieter nicht.',
+    ], start=1):
+        hinweise.cell(row=zeile_nr, column=1, value=text)
+    hinweise.column_dimensions['A'].width = 110
 
     out = BytesIO()
     wb.save(out)
@@ -176,6 +191,65 @@ def erzeuge_vorlage() -> bytes:
 # ---------------------------------------------------------------------------
 def _cell_str(val: Any) -> str:
     return '' if val is None else str(val).strip()
+
+
+_JA_WERTE   = {'ja', 'true', '1', '1.0'}
+_NEIN_WERTE = {'nein', 'false', '0', '0.0'}
+_VERSTEUERUNG_WERTE = ('ist', 'soll')
+
+
+def parse_ja_nein(roh: Any) -> bool | None:
+    """ja/nein, true/false, 1/0 (case-insensitiv) -> bool; leer/ungültig -> None."""
+    wert = _cell_str(roh).lower()
+    if wert in _JA_WERTE:
+        return True
+    if wert in _NEIN_WERTE:
+        return False
+    return None
+
+
+def ermittle_steuerfelder(zeile: dict) -> tuple[bool, str]:
+    """Liefert (umsatzsteuer_pflichtig, versteuerung) für `Objekt.objects.create`.
+
+    Wirft ValueError bei ZH/SEV ohne gültige Angabe bzw. WEG mit 'ja' bzw.
+    ungültiger Versteuerungsart (keine stille Default-Annahme).
+    """
+    fehler = _pruefe_steuerangaben(zeile)
+    if fehler:
+        raise ValueError(' '.join(fehler))
+    objektart = zeile.get('objektart', 'WEG')
+    if objektart == 'WEG':
+        return False, 'ist'
+    pflichtig = parse_ja_nein(zeile.get('umsatzsteuer_pflichtig_roh')) is True
+    if not pflichtig:
+        return False, 'ist'
+    versteuerung = _cell_str(zeile.get('versteuerung_roh')).lower() or 'ist'
+    return True, versteuerung
+
+
+def _pruefe_steuerangaben(zeile: dict) -> list[str]:
+    """Fehlermeldungen zu den Spalten umsatzsteuer_pflichtig / versteuerung."""
+    fehler: list[str] = []
+    objektart = zeile.get('objektart', '')
+    roh = _cell_str(zeile.get('umsatzsteuer_pflichtig_roh'))
+    pflichtig = parse_ja_nein(roh)
+
+    if roh and pflichtig is None:
+        fehler.append(
+            f'umsatzsteuer_pflichtig "{roh}" ungültig — erlaubt: ja/nein, true/false, 1/0.'
+        )
+    elif objektart in ('ZH', 'SEV') and pflichtig is None:
+        fehler.append(
+            'umsatzsteuer_pflichtig ist für ZH/SEV Pflicht (ja/nein) — '
+            'bitte Objekt mit oder ohne Steuer angeben.'
+        )
+    elif objektart == 'WEG' and pflichtig is True:
+        fehler.append('WEG-Objekte können nicht umsatzsteuerpflichtig sein (umsatzsteuer_pflichtig muss nein/leer sein).')
+
+    versteuerung = _cell_str(zeile.get('versteuerung_roh')).lower()
+    if versteuerung and versteuerung not in _VERSTEUERUNG_WERTE:
+        fehler.append(f'versteuerung "{versteuerung}" ungültig — erlaubt: ist, soll.')
+    return fehler
 
 
 def parse_excel(file_bytes: bytes) -> list[dict]:
@@ -193,9 +267,15 @@ def parse_excel(file_bytes: bytes) -> list[dict]:
     if missing:
         raise ValueError(f'Fehlende Spalten in der Vorlage: {", ".join(sorted(missing))}')
 
+    header_lower = [h.lower() for h in header_row]
+
     def col(name: str) -> int | None:
         try:
             return header_row.index(name)
+        except ValueError:
+            pass
+        try:  # neue Spalten (umsatzsteuer_pflichtig, versteuerung): case-insensitiv
+            return header_lower.index(name.lower())
         except ValueError:
             return None
 
@@ -276,6 +356,8 @@ def parse_excel(file_bytes: bytes) -> list[dict]:
             'anz_rl':          anz_rl,
             'wj_jahr':         wj_jahr,
             'wj_beginn_monat': wj_beginn_monat,
+            'umsatzsteuer_pflichtig_roh': get('umsatzsteuer_pflichtig'),
+            'versteuerung_roh':           get('versteuerung'),
             'parse_warnungen': parse_warnungen,
         })
 
@@ -295,6 +377,8 @@ def validate_zeile(zeile: dict) -> tuple[str, list[str]]:
         fehler.append('Objektart ist Pflicht (WEG, ZH oder SEV).')
     elif objektart not in ('WEG', 'ZH', 'SEV'):
         fehler.append(f'Objektart "{objektart}" ungültig — erlaubt: WEG, ZH, SEV.')
+
+    fehler.extend(_pruefe_steuerangaben(zeile))
 
     bez = zeile.get('bezeichnung', '').strip()
     if not bez:
@@ -460,9 +544,14 @@ def _importiere_eine_zeile(zeile: dict, user) -> dict:
     wj_jahr         = zeile.get('wj_jahr') or AKTUELLES_JAHR
     wj_beginn_monat = zeile.get('wj_beginn_monat') or 1
 
+    # Steuerfelder vorab ermitteln (ValueError -> Zeile wird nicht importiert)
+    umsatzsteuer_pflichtig, versteuerung = ermittle_steuerfelder(zeile)
+
     # 1. Objekt
     objekt = Objekt.objects.create(
         objekt_typ=objektart,
+        umsatzsteuer_pflichtig=umsatzsteuer_pflichtig,
+        versteuerung=versteuerung,
         bezeichnung=zeile['bezeichnung'],
         strasse=e1.get('strasse', ''),
         plz=e1.get('plz', ''),

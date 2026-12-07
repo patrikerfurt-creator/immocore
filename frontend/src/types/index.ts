@@ -85,6 +85,8 @@ export interface Objekt extends Omit<ObjektList, 'eingaenge'> {
   wirtschaftsjahr_start: number
   zahlungsfreigabe_grenzen: Array<{ bis: number | null; rolle: string; frist_tage: number; beschreibung: string }>
   umsatzsteuer_pflichtig: boolean
+  /** Nur wirksam bei ZH/SEV mit umsatzsteuer_pflichtig=true (§ 20 UStG: Ist-Versteuerung). */
+  versteuerung: 'ist' | 'soll'
   glaeubiger_id: string
   kurzbezeichnung: string
   auto_pipeline_aktiv: boolean
@@ -375,9 +377,16 @@ export interface ManuelleSollstellungInput {
   splits: ManuelleSollstellungSplitInput[]
 }
 
+export type DebitorTyp = 'eigentuemer' | 'mieter'
+
 export interface PersonenkontoSaldo {
   id: string
-  vertrag_id: string
+  /** Bei Mieterkonten null (statt Eigentümer-Vertrag gibt es `mietvertrag_id`). */
+  vertrag_id: string | null
+  debitor_typ: DebitorTyp
+  mietvertrag_id: string | null
+  /** Nur bei Mieterkonten (bool), sonst null. */
+  umsatzsteuer_option: boolean | null
   kontonummer: string
   eigentuemer_id: string
   eigentuemer_name: string

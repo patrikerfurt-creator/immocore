@@ -1,0 +1,55 @@
+import { describe, it, expect } from 'vitest'
+import { MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto } from './mieterkonto'
+import type { PersonenkontoSaldo } from '../../types'
+
+function zeile(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
+  return {
+    id, vertrag_id: `ev-${id}`, debitor_typ: 'eigentuemer', mietvertrag_id: null, umsatzsteuer_option: null,
+    kontonummer: id, eigentuemer_id: `p-${id}`, eigentuemer_name: `Name ${id}`, eigentuemer_ibans: [],
+    einheit_nr: '1', status: 'aktiv', saldo_offen: 0, sepa_mandat: null, ...extra,
+  }
+}
+
+const EIG = zeile('0001')
+const M_FREI = zeile('5000', { debitor_typ: 'mieter', vertrag_id: null, mietvertrag_id: 'mv1', umsatzsteuer_option: false })
+const M_UST = zeile('5001', { debitor_typ: 'mieter', vertrag_id: null, mietvertrag_id: 'mv2', umsatzsteuer_option: true })
+const ALLE = [EIG, M_FREI, M_UST]
+
+describe('istMieterkonto', () => {
+  it('erkennt Mieterkonten über debitor_typ', () => {
+    expect(istMieterkonto(M_FREI)).toBe(true)
+    expect(istMieterkonto(EIG)).toBe(false)
+  })
+
+  it('behandelt fehlende Angaben als Eigentümerkonto', () => {
+    expect(istMieterkonto(null)).toBe(false)
+    expect(istMieterkonto(undefined)).toBe(false)
+    expect(istMieterkonto({})).toBe(false)
+  })
+
+  it('Hinweistext nennt Stufe 3', () => {
+    expect(MIETERKONTO_HINWEIS).toBe('Mieterkonten sind erst ab Stufe 3 bebuchbar.')
+  })
+})
+
+describe('filtereDebitoren', () => {
+  it('"alle" lässt die Liste unverändert (WEG-Ansicht wie bisher)', () => {
+    expect(filtereDebitoren(ALLE, 'alle')).toBe(ALLE)
+    expect(filtereDebitoren([EIG], 'alle', 'steuerpflichtig')).toEqual([EIG])
+  })
+
+  it('Eigentümer / Mieter', () => {
+    expect(filtereDebitoren(ALLE, 'eigentuemer')).toEqual([EIG])
+    expect(filtereDebitoren(ALLE, 'mieter')).toEqual([M_FREI, M_UST])
+  })
+
+  it('Mieter steuerfrei / steuerpflichtig', () => {
+    expect(filtereDebitoren(ALLE, 'mieter', 'steuerfrei')).toEqual([M_FREI])
+    expect(filtereDebitoren(ALLE, 'mieter', 'steuerpflichtig')).toEqual([M_UST])
+    expect(filtereDebitoren(ALLE, 'mieter', 'alle')).toEqual([M_FREI, M_UST])
+  })
+
+  it('USt-Filter wirkt nicht auf Eigentümer', () => {
+    expect(filtereDebitoren(ALLE, 'eigentuemer', 'steuerpflichtig')).toEqual([EIG])
+  })
+})

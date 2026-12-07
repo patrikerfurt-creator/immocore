@@ -10,6 +10,44 @@ def _validate_iban(iban: str) -> bool:
     return bool(IBAN_RE.match(cleaned))
 
 
+VERSTEUERUNG_WERTE = ('ist', 'soll')
+
+
+def _pruefe_steuerangaben(objekt_typ: str, data: dict) -> list:
+    """Prüft die Umsatzsteuer-Angaben aus Schritt 1 (Objektanlage).
+
+    ZH/SEV: `umsatzsteuer_pflichtig` muss explizit als bool vorliegen (keine
+    stille Default-Annahme). WEG: ohne Angabe gültig (alte Clients/Entwürfe),
+    mit True ungültig. `versteuerung` muss, falls angegeben, 'ist' oder 'soll' sein.
+    """
+    errors = []
+    pflichtig = data.get('umsatzsteuer_pflichtig')
+    if objekt_typ in ('ZH', 'SEV'):
+        if not isinstance(pflichtig, bool):
+            errors.append('Bitte wählen: Objekt mit Steuer oder ohne Steuer.')
+    elif objekt_typ == 'WEG':
+        if pflichtig is True:
+            errors.append('WEG-Objekte können nicht umsatzsteuerpflichtig sein.')
+    versteuerung = data.get('versteuerung')
+    if versteuerung is not None and versteuerung not in VERSTEUERUNG_WERTE:
+        errors.append("Versteuerungsart muss 'ist' oder 'soll' sein.")
+    return errors
+
+
+def ermittle_steuerfelder(step1: dict) -> tuple:
+    """Liefert (umsatzsteuer_pflichtig, versteuerung) für `Objekt.objects.create`.
+
+    Setzt voraus, dass `_pruefe_steuerangaben` fehlerfrei durchlief.
+    WEG immer (False, 'ist'); ZH/SEV aus Schritt 1; Versteuerungsart nur bei
+    pflichtig=True, sonst 'ist'.
+    """
+    if step1.get('objekt_typ') == 'WEG':
+        return False, 'ist'
+    pflichtig = step1.get('umsatzsteuer_pflichtig') is True
+    versteuerung = step1.get('versteuerung') if pflichtig else None
+    return pflichtig, (versteuerung if versteuerung in VERSTEUERUNG_WERTE else 'ist')
+
+
 class ObjektAnlageValidator:
     """Validates individual wizard steps for the objekt_anlegen process (10 steps).
 
@@ -32,6 +70,7 @@ class ObjektAnlageValidator:
             errors.append('Objekttyp ist erforderlich.')
         elif objekt_typ not in ('WEG', 'ZH', 'SEV'):
             errors.append(f'Objekttyp muss WEG, ZH oder SEV sein (erhalten: {objekt_typ}).')
+        errors.extend(_pruefe_steuerangaben(objekt_typ, data))
         return errors
 
     def _step_2(self, data: dict) -> list:
