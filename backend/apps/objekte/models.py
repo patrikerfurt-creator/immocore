@@ -1,5 +1,7 @@
 from uuid import uuid4
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Objekt(models.Model):
@@ -11,6 +13,10 @@ class Objekt(models.Model):
     STATUS_CHOICES = [
         ('aktiv', 'Aktiv'),
         ('archiviert', 'Archiviert'),
+    ]
+    VERSTEUERUNG_CHOICES = [
+        ('ist', 'Ist-Versteuerung (§ 20 UStG)'),
+        ('soll', 'Soll-Versteuerung'),
     ]
 
     id                       = models.UUIDField(primary_key=True, default=uuid4, editable=False)
@@ -29,6 +35,10 @@ class Objekt(models.Model):
     zahlungsfreigabe_grenzen = models.JSONField(default=dict)
     status                   = models.CharField(max_length=20, choices=STATUS_CHOICES, default='aktiv')
     umsatzsteuer_pflichtig   = models.BooleanField(default=False)
+    versteuerung             = models.CharField(
+        max_length=4, choices=VERSTEUERUNG_CHOICES, default='ist',
+        help_text='Nur wirksam bei ZH/SEV mit umsatzsteuer_pflichtig=True.',
+    )
     glaeubiger_id            = models.CharField(max_length=35, blank=True, verbose_name='Gläubiger-ID')
     betreuer                 = models.ForeignKey(
         'auth.User', on_delete=models.PROTECT,
@@ -76,9 +86,66 @@ class Objekt(models.Model):
         verbose_name        = 'Objekt'
         verbose_name_plural = 'Objekte'
         ordering            = ['bezeichnung']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(versteuerung__in=['ist', 'soll']),
+                name='ck_objekt_versteuerung_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=~Q(objekt_typ='WEG') | Q(umsatzsteuer_pflichtig=False),
+                name='ck_objekt_weg_ohne_ust',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.bezeichnung} ({self.objekt_typ})"
+
+    def clean(self):
+        super().clean()
+        fehler = {}
+        gespeichert = None
+        if not self._state.adding:
+            gespeichert = (
+                Objekt.objects.filter(pk=self.pk)
+                .values('objekt_typ', 'umsatzsteuer_pflichtig').first()
+            )
+
+        if self.objekt_typ == 'WEG' and self.umsatzsteuer_pflichtig:
+            fehler['umsatzsteuer_pflichtig'] = (
+                'WEG-Objekte können nicht umsatzsteuerpflichtig sein '
+                '(keine Mieter-USt im WEG-Modul).'
+            )
+
+        if gespeichert is not None:
+            if (gespeichert['umsatzsteuer_pflichtig'] and not self.umsatzsteuer_pflichtig
+                    and self._hat_steuerpflichtige_mietvertraege()):
+                fehler['umsatzsteuer_pflichtig'] = (
+                    'Die Umsatzsteuerpflicht kann nicht entfernt werden, solange '
+                    'Mietverträge dieses Objekts mit Umsatzsteuer-Option existieren.'
+                )
+            if (gespeichert['objekt_typ'] in ('ZH', 'SEV') and self.objekt_typ == 'WEG'
+                    and self._hat_mietvertraege_oder_mieterkonten()):
+                fehler['objekt_typ'] = (
+                    'Der Objekttyp kann nicht auf WEG gewechselt werden, solange '
+                    'Mietverträge oder Mieterkonten dieses Objekts existieren.'
+                )
+
+        if fehler:
+            raise ValidationError(fehler)
+
+    def _hat_steuerpflichtige_mietvertraege(self) -> bool:
+        from apps.personen.models import Mietvertrag
+        return Mietvertrag.objects.filter(
+            einheit__objekt=self, umsatzsteuer_option=True,
+        ).exists()
+
+    def _hat_mietvertraege_oder_mieterkonten(self) -> bool:
+        from apps.personen.models import Mietvertrag
+        from apps.konten.models import Personenkonto
+        return (
+            Mietvertrag.objects.filter(einheit__objekt=self).exists()
+            or Personenkonto.objects.filter(objekt=self, debitor_typ='mieter').exists()
+        )
 
 
 class Eingang(models.Model):

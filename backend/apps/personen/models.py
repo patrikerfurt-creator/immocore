@@ -3,9 +3,10 @@ from uuid import uuid4
 from datetime import date
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models, transaction
 from django.db.models import Q
-from apps.objekte.models import Einheit
+from apps.objekte.models import Einheit, Objekt
 
 
 class SEPAMandat(models.Model):
@@ -512,6 +513,12 @@ class HausgeldHistorie(models.Model):
 
 
 class Mietvertrag(models.Model):
+    STATUS_CHOICES = [
+        ('aktiv', 'Aktiv'),
+        ('gekuendigt', 'Gekündigt'),
+        ('beendet', 'Beendet'),
+    ]
+
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     einheit = models.ForeignKey(
         Einheit, on_delete=models.CASCADE, related_name='mietvertraege'
@@ -525,11 +532,108 @@ class Mietvertrag(models.Model):
     nebenkosten_vorauszahlung = models.DecimalField(
         max_digits=10, decimal_places=2, default=0
     )
+    umsatzsteuer_option = models.BooleanField(
+        default=False,
+        help_text='False = steuerfrei (§ 4 Nr. 12 UStG), True = steuerpflichtig (§ 9 UStG).',
+    )
+    ust_satz = models.DecimalField(
+        max_digits=5, decimal_places=2, default=Decimal('19.00'),
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text='Greift nur bei umsatzsteuer_option=True.',
+    )
+    kaution = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0'))
+    status = models.CharField(
+        max_length=12, choices=STATUS_CHOICES, default='aktiv', db_index=True,
+    )
+    vertragsnummer = models.CharField(
+        max_length=30, unique=True, blank=True,
+        help_text='Wird automatisch vergeben: MV-<objektnummer>-<lfd4>.',
+    )
 
     class Meta:
         verbose_name = 'Mietvertrag'
         verbose_name_plural = 'Mietverträge'
         ordering = ['-beginn']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(ust_satz__gte=0) & Q(ust_satz__lte=100),
+                name='ck_mietvertrag_ust_satz_bereich',
+            ),
+            models.CheckConstraint(
+                condition=Q(ende__isnull=True) | Q(ende__gte=models.F('beginn')),
+                name='ck_mietvertrag_ende_nach_beginn',
+            ),
+            models.CheckConstraint(
+                condition=Q(status='aktiv') | Q(ende__isnull=False),
+                name='ck_mietvertrag_status_ende',
+            ),
+            models.UniqueConstraint(
+                fields=['einheit'],
+                condition=Q(ende__isnull=True),
+                name='uniq_aktiver_mietvertrag_je_einheit',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.mieter.name} — {self.einheit} (ab {self.beginn})"
+
+    def save(self, *args, **kwargs):
+        if not self.vertragsnummer:
+            with transaction.atomic():
+                self.vertragsnummer = self._naechste_vertragsnummer()
+                super().save(*args, **kwargs)
+            return
+        super().save(*args, **kwargs)
+
+    def _naechste_vertragsnummer(self) -> str:
+        """Vergibt die nächste laufende Nummer je Objekt (Zeilensperre auf dem Objekt).
+
+        Muss innerhalb einer Transaktion laufen. Bereits vergebene Nummern
+        werden nie wiederverwendet: es zählt die höchste vorhandene Nummer +1.
+        """
+        objekt = Objekt.objects.select_for_update().get(pk=self.einheit.objekt_id)
+        praefix = f'MV-{objekt.objektnummer}-'
+        hoechste = 0
+        for nr in (
+            Mietvertrag.objects.filter(vertragsnummer__startswith=praefix)
+            .values_list('vertragsnummer', flat=True)
+        ):
+            rest = nr[len(praefix):]
+            if rest.isdigit():
+                hoechste = max(hoechste, int(rest))
+        return f'{praefix}{hoechste + 1:04d}'
+
+    def clean(self):
+        super().clean()
+        fehler = {}
+        if (
+            self.umsatzsteuer_option
+            and self.einheit_id
+            and not self.einheit.objekt.umsatzsteuer_pflichtig
+        ):
+            fehler['umsatzsteuer_option'] = (
+                'Umsatzsteuer-Option nur in einem umsatzsteuerpflichtigen Objekt '
+                'zulässig (Objekt „ohne Steuer“).'
+            )
+        if self.ende and self.beginn and self.ende < self.beginn:
+            fehler['ende'] = 'Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.'
+        if fehler:
+            raise ValidationError(fehler)
+
+    def konsistenz_warnungen(self) -> list[str]:
+        """Nicht blockierende Hinweise zur Konsistenz von Vertrag und Einheit."""
+        warnungen = []
+        if not (self.umsatzsteuer_option and self.einheit_id):
+            return warnungen
+        einheit = self.einheit
+        if einheit.umsatzsteuer_abrechnungsart == 'brutto':
+            warnungen.append(
+                'Die Einheit ist als „brutto“ geführt, der Vertrag hat aber eine '
+                'Umsatzsteuer-Option. Bitte die Abrechnungsart der Einheit prüfen.'
+            )
+        if einheit.einheit_typ == 'Wohnung':
+            warnungen.append(
+                'Die Einheit ist eine Wohnung; eine Umsatzsteuer-Option bei '
+                'Wohnraumvermietung ist in der Regel nicht zulässig (§ 9 Abs. 2 UStG).'
+            )
+        return warnungen

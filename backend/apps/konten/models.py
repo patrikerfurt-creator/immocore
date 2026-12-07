@@ -1,5 +1,7 @@
 from uuid import uuid4
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 from apps.objekte.models import Objekt, Bankkonto, Wirtschaftsjahr
 from apps.personen.models import Person, EigentumsVerhaeltnis
 
@@ -85,11 +87,29 @@ class Personenkonto(models.Model):
         ('aktiv', 'Aktiv'),
         ('archiviert', 'Archiviert'),
     ]
+    DEBITOR_EIGENTUEMER = 'eigentuemer'
+    DEBITOR_MIETER = 'mieter'
+    DEBITOR_TYP_CHOICES = [
+        (DEBITOR_EIGENTUEMER, 'Eigentümer'),
+        (DEBITOR_MIETER, 'Mieter'),
+    ]
+    # Nummernbereiche je Objekt: Eigentümerkonten 0001-4999, Mieterkonten 5000-9999.
+    MIETER_NR_START = 5000
 
     id          = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     objekt      = models.ForeignKey(Objekt, on_delete=models.CASCADE, related_name='personenkonten')
     eigentuemer = models.ForeignKey(Person, on_delete=models.PROTECT, related_name='personenkonten')
-    vertrag     = models.OneToOneField(EigentumsVerhaeltnis, on_delete=models.CASCADE, related_name='personenkonto')
+    vertrag     = models.OneToOneField(
+        EigentumsVerhaeltnis, on_delete=models.CASCADE, related_name='personenkonto',
+        null=True, blank=True,
+    )
+    mietvertrag = models.OneToOneField(
+        'personen.Mietvertrag', on_delete=models.PROTECT, related_name='personenkonto',
+        null=True, blank=True,
+    )
+    debitor_typ = models.CharField(
+        max_length=12, choices=DEBITOR_TYP_CHOICES, default=DEBITOR_EIGENTUEMER, db_index=True,
+    )
     kontonummer = models.CharField(max_length=4)
     status      = models.CharField(max_length=20, choices=STATUS_CHOICES, default='aktiv')
     archiviert_am = models.DateField(null=True, blank=True)
@@ -99,9 +119,51 @@ class Personenkonto(models.Model):
         verbose_name_plural = 'Personenkonten'
         ordering            = ['objekt', 'kontonummer']
         unique_together     = [['objekt', 'kontonummer']]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(debitor_typ='eigentuemer', vertrag__isnull=False, mietvertrag__isnull=True)
+                    | Q(debitor_typ='mieter', vertrag__isnull=True, mietvertrag__isnull=False)
+                ),
+                name='ck_personenkonto_debitor_anker',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.kontonummer} — {self.eigentuemer.name} ({self.objekt.bezeichnung})"
+
+    @property
+    def vertragsanker(self):
+        """Der Vertrag, an dem das Konto hängt (EV bei Eigentümer-, Mietvertrag bei Mieterkonto)."""
+        return self.vertrag if self.vertrag_id else self.mietvertrag
+
+    @property
+    def einheit(self):
+        anker = self.vertragsanker
+        return anker.einheit if anker is not None else None
+
+    @property
+    def kontoinhaber(self):
+        return self.eigentuemer
+
+    @property
+    def ist_mieterkonto(self) -> bool:
+        return self.debitor_typ == self.DEBITOR_MIETER
+
+    def clean(self):
+        super().clean()
+        if not self.mietvertrag_id:
+            return
+        mv = self.mietvertrag
+        fehler = {}
+        if self.eigentuemer_id != mv.mieter_id:
+            fehler['eigentuemer'] = 'Der Kontoinhaber muss der Mieter des Mietvertrags sein.'
+        if self.objekt_id != mv.einheit.objekt_id:
+            fehler['objekt'] = 'Das Objekt muss dem Objekt der Mietvertrags-Einheit entsprechen.'
+        if mv.einheit.objekt.objekt_typ not in ('ZH', 'SEV'):
+            fehler['mietvertrag'] = 'Mieterkonten sind nur in ZH- und SEV-Objekten zulässig.'
+        if fehler:
+            raise ValidationError(fehler)
 
 
 class Abrechnungsart(models.Model):

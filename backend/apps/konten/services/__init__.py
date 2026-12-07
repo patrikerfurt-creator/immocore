@@ -1,6 +1,8 @@
 import csv
 from pathlib import Path
 
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Max
 
 from ..models import Abrechnungsart, Konto, Personenkonto
@@ -109,17 +111,18 @@ def personenkonto_anlegen(ev, objekt) -> tuple:
     except Personenkonto.DoesNotExist:
         pass
 
-    max_nr = (
-        Personenkonto.objects.filter(objekt=objekt)
-        .aggregate(m=Max('kontonummer'))['m']
+    # Nur Eigentümer-Nummernbereich (< 5000); Mieterkonten liegen ab 5000.
+    eigentuemer_konten = Personenkonto.objects.filter(
+        objekt=objekt, kontonummer__lt=str(Personenkonto.MIETER_NR_START),
     )
+    max_nr = eigentuemer_konten.aggregate(m=Max('kontonummer'))['m']
     if max_nr is None:
         naechste = '1000'
     else:
         try:
             naechste = str(int(max_nr) + 1).zfill(4)
         except ValueError:
-            used = set(Personenkonto.objects.filter(objekt=objekt).values_list('kontonummer', flat=True))
+            used = set(eigentuemer_konten.values_list('kontonummer', flat=True))
             n = 1000
             while str(n) in used:
                 n += 1
@@ -132,6 +135,52 @@ def personenkonto_anlegen(ev, objekt) -> tuple:
         kontonummer=naechste,
         status='aktiv',
     )
+    return pk, True
+
+
+def personenkonto_fuer_mietvertrag_anlegen(mv) -> tuple:
+    """Legt das Mieter-Personenkonto für einen Mietvertrag an. Gibt (pk, created) zurück.
+
+    Idempotent. Nur in ZH/SEV-Objekten. Nummernbereich Mieterkonten: 5000-9999,
+    Vergabe unter Zeilensperre auf dem Objekt. Keine Unterkonten (Stufe 1).
+    """
+    from apps.objekte.models import Objekt
+
+    try:
+        return mv.personenkonto, False
+    except Personenkonto.DoesNotExist:
+        pass
+
+    objekt_id = mv.einheit.objekt_id
+    with transaction.atomic():
+        objekt = Objekt.objects.select_for_update().get(pk=objekt_id)
+        if objekt.objekt_typ not in ('ZH', 'SEV'):
+            raise ValidationError('Mieterkonten sind nur in ZH- und SEV-Objekten zulässig.')
+
+        # Erneut prüfen, nachdem die Sperre gehalten wird (Parallelaufruf).
+        vorhanden = Personenkonto.objects.filter(mietvertrag=mv).first()
+        if vorhanden is not None:
+            return vorhanden, False
+
+        start = Personenkonto.MIETER_NR_START
+        max_nr = (
+            Personenkonto.objects
+            .filter(objekt=objekt, kontonummer__gte=str(start))
+            .aggregate(m=Max('kontonummer'))['m']
+        )
+        naechste = start if max_nr is None else int(max_nr) + 1
+        if naechste > 9999:
+            raise ValidationError('Nummernbereich für Mieterkonten (5000-9999) erschöpft.')
+
+        pk = Personenkonto.objects.create(
+            objekt=objekt,
+            eigentuemer=mv.mieter,
+            vertrag=None,
+            mietvertrag=mv,
+            debitor_typ=Personenkonto.DEBITOR_MIETER,
+            kontonummer=str(naechste).zfill(4),
+            status='aktiv',
+        )
     return pk, True
 
 

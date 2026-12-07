@@ -28,7 +28,13 @@ def create_personenkonto(sender, instance, created, **kwargs):
 
     objekt = instance.einheit.objekt
 
-    last = Personenkonto.objects.filter(objekt=objekt).order_by('-kontonummer').first()
+    # Nur Eigentümer-Nummernbereich (< 5000); Mieterkonten liegen ab 5000.
+    last = (
+        Personenkonto.objects
+        .filter(objekt=objekt, kontonummer__lt=str(Personenkonto.MIETER_NR_START))
+        .order_by('-kontonummer')
+        .first()
+    )
     if last:
         next_nr = str(int(last.kontonummer) + 1).zfill(4)
     else:
