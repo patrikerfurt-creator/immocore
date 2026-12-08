@@ -184,6 +184,13 @@ class Eigentuemerversammlung(models.Model):
         related_name='erstellte_eigentuemerversammlungen',
     )
     einladung_versendet_am = models.DateTimeField(null=True, blank=True)
+    tagesordnung_nach_versand_geaendert = models.BooleanField(
+        default=False,
+        help_text='True, sobald die Tagesordnung NACH dem Einladungsversand '
+                  'per Admin-Override geändert wurde. Signalisiert, dass eine '
+                  'Nachtragseinladung / ein erneuter Versand zu prüfen ist. '
+                  'Wird beim erneuten Versand der Einladungen zurückgesetzt.',
+    )
     durchgefuehrt_am = models.DateTimeField(null=True, blank=True)
     abschluss_erledigt_am = models.DateTimeField(
         null=True, blank=True,
@@ -918,6 +925,7 @@ class EVEreignis(models.Model):
         ('top_angelegt',          'TOP angelegt'),
         ('top_geaendert',         'TOP geändert'),
         ('top_geloescht',         'TOP gelöscht'),
+        ('top_nach_versand_geaendert', 'Tagesordnung nach Versand geändert'),
         ('einladung_erzeugt',     'Einladungs-PDF erzeugt'),
         ('einladung_versendet',   'Einladung versendet'),
         ('versand_fehler',        'Versandfehler'),

@@ -1769,6 +1769,7 @@ export interface EVDetail {
   versammlungsleiter: string
   protokollfuehrer: string
   einladung_versendet_am: string | null
+  tagesordnung_nach_versand_geaendert: boolean
   durchgefuehrt_am: string | null
   erstellt_am: string
   erstellt_von: number | null

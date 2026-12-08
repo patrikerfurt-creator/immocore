@@ -363,6 +363,26 @@ class VersandTest(TestCase):
         self.assertEqual(protokolle[self.poster.id].kanal, 'epost')
         self.assertTrue(protokolle[self.poster.id].epost_pfad.endswith('.pdf'))
 
+    def test_nachtrags_versand_setzt_tagesordnung_flag_zurueck(self):
+        # Erstversand → Status einladungen_versendet.
+        self._pdf()
+        einladung_service.versende_einladungen(self.ev, self.user)
+        self.ev.refresh_from_db()
+        self.assertEqual(self.ev.status, 'einladungen_versendet')
+
+        # Tagesordnung per Admin-Override nach Versand ändern → Flag gesetzt.
+        tagesordnung_service.top_anlegen(
+            ev=self.ev, titel='Nachtrag', erstellt_von=self.user,
+            beschlussvorlage='Zusätzlicher Punkt.', trotzdem=True,
+        )
+        self.ev.refresh_from_db()
+        self.assertTrue(self.ev.tagesordnung_nach_versand_geaendert)
+
+        # Erneuter (Nachtrags-)Versand → Flag zurückgesetzt.
+        einladung_service.versende_einladungen(self.ev, self.user)
+        self.ev.refresh_from_db()
+        self.assertFalse(self.ev.tagesordnung_nach_versand_geaendert)
+
     def test_status_wechselt_auf_einladungen_versendet(self):
         self._pdf()
         einladung_service.versende_einladungen(self.ev, self.user)

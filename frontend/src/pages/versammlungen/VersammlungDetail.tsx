@@ -149,8 +149,12 @@ function TerminierungPanel({ ev }: { ev: EVDetail }) {
 // gesetzt). Der Speichern-Button aktualisiert beide Tagesordnungs-Queries, erst
 // danach ist die Liste wieder auf Stand und ein weiterer TOP kann folgen.
 function TopFormular({
-  ev, top, onFertig,
-}: { ev: EVDetail; top?: Tagesordnungspunkt; onFertig: () => void }) {
+  ev, top, onFertig, trotzdem = false,
+}: {
+  ev: EVDetail; top?: Tagesordnungspunkt; onFertig: () => void
+  // Admin-Override: Anlegen/Ändern trotz versendeter Einladung erzwingen.
+  trotzdem?: boolean
+}) {
   const queryClient = useQueryClient()
   const istBearbeitung = Boolean(top)
   // Ein Gliederungspunkt (hat bereits Unterpunkte) wird nicht abgestimmt — bei
@@ -202,9 +206,9 @@ function TopFormular({
   const speichern = useMutation({
     mutationFn: () =>
       istBearbeitung
-        ? versammlungApi.topAendern(top!.id, feldwerte())
+        ? versammlungApi.topAendern(top!.id, { ...feldwerte(), trotzdem })
         : versammlungApi.topAnlegen({
-            ev: ev.id, ...feldwerte(), eltern: elternId || null,
+            ev: ev.id, ...feldwerte(), eltern: elternId || null, trotzdem,
           }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['versammlung', ev.id] })
@@ -360,14 +364,20 @@ function TopFormular({
 // serverseitig (tagesordnung_service), das Frontend zeigt dann nur noch den
 // Text an (analog zu den übrigen, nach Versand gesperrten TOP-Feldern).
 function TopStimmgrundlageAuswahl({
-  ev, top, gesperrt,
-}: { ev: EVDetail; top: Tagesordnungspunkt; gesperrt: boolean }) {
+  ev, top, gesperrt, trotzdem = false,
+}: {
+  ev: EVDetail; top: Tagesordnungspunkt; gesperrt: boolean
+  // Admin-Override: Stimmgrundlage trotz versendeter Einladung ändern.
+  trotzdem?: boolean
+}) {
   const queryClient = useQueryClient()
   const [fehler, setFehler] = useState('')
 
   const aendern = useMutation({
     mutationFn: (stimmgrundlageId: string) =>
-      versammlungApi.topAendern(top.id, { stimmgrundlage_id: stimmgrundlageId || null }),
+      versammlungApi.topAendern(top.id, {
+        stimmgrundlage_id: stimmgrundlageId || null, trotzdem,
+      }),
     onSuccess: () => {
       setFehler('')
       queryClient.invalidateQueries({ queryKey: ['versammlung-tagesordnung', ev.id] })
@@ -405,6 +415,14 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
   const [editTopId, setEditTopId] = useState<string | null>(null)
   const [stimmgrundlageOffen, setStimmgrundlageOffen] = useState(false)
   const [fehler, setFehler] = useState('')
+  // Admin-Override: die Tagesordnung nach dem Einladungsversand bewusst noch
+  // ändern. Nur im Status "einladungen_versendet" möglich — danach ist die
+  // Agenda mit dem Ablauf der Versammlung festgeschrieben (erst Checkout
+  // zurücknehmen). Jede Override-Änderung wird im Backend protokolliert und
+  // markiert die EV für eine Nachtragseinladung.
+  const [ueberschreibenAktiv, setUeberschreibenAktiv] = useState(false)
+  const kannUeberschreiben = ev.status === 'einladungen_versendet'
+  const override = kannUeberschreiben && ueberschreibenAktiv
 
   const { data } = useQuery({
     queryKey: ['versammlung-tagesordnung', ev.id],
@@ -412,7 +430,7 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
   })
 
   const loeschen = useMutation({
-    mutationFn: (topId: string) => versammlungApi.topLoeschen(topId),
+    mutationFn: (topId: string) => versammlungApi.topLoeschen(topId, override),
     onSuccess: () => {
       setFehler('')
       queryClient.invalidateQueries({ queryKey: ['versammlung', ev.id] })
@@ -428,16 +446,47 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
   // Task 2 nicht als erledigt markiert ist UND die Einladung noch nicht
   // versendet / die EV noch nicht ausgecheckt ist. Zum nachträglichen Ändern
   // muss Task 2 zurückgesetzt werden.
-  const bearbeitbar = !nachVersand && !task2Erledigt
+  const bearbeitbar = (!nachVersand && !task2Erledigt) || override
 
   return (
     <div className="space-y-4">
-      {nachVersand && (
-        <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          Die Einladung ist versendet — die Tagesordnung ist damit
-          festgeschrieben (§ 23 Abs. 2 WEG). Nur Erläuterungen sind noch
-          änderbar.
+      {ev.tagesordnung_nach_versand_geaendert && (
+        <p className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
+          <strong>Achtung:</strong> Die Tagesordnung wurde nach dem
+          Einladungsversand geändert. Eine Nachtragseinladung kann erforderlich
+          sein — prüfe die Ladung und versende die Einladungen im Reiter
+          „Einladung &amp; Versand" ggf. erneut. Nach erneutem Versand
+          verschwindet dieser Hinweis.
         </p>
+      )}
+
+      {nachVersand && (
+        <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Die Einladung ist versendet — die Tagesordnung ist damit
+              festgeschrieben (§ 23 Abs. 2 WEG). Nur Erläuterungen sind noch
+              änderbar.
+            </span>
+            {kannUeberschreiben && (
+              <Button
+                variant="secondary" size="sm"
+                onClick={() => setUeberschreibenAktiv(a => !a)}
+              >
+                {override ? 'Bearbeitung beenden' : 'Trotzdem ändern'}
+              </Button>
+            )}
+          </div>
+          {override && (
+            <p className="mt-2 border-t border-amber-200 pt-2">
+              <strong>Administrator-Override aktiv:</strong> Änderungen an der
+              Tagesordnung sind jetzt möglich und werden protokolliert. Über
+              einen nicht angekündigten Gegenstand kann kein wirksamer Beschluss
+              gefasst werden (§ 23 Abs. 2 WEG) — nach der Änderung ist eine
+              Nachtragseinladung / ein erneuter Versand zu prüfen.
+            </p>
+          )}
+        </div>
       )}
 
       {!nachVersand && task2Erledigt && (
@@ -492,6 +541,7 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
               key={top.id}
               ev={ev}
               top={top}
+              trotzdem={override}
               onFertig={() => setEditTopId(null)}
             />
           ) : (
@@ -532,7 +582,7 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
                       ) : (
                         top.mehrheit_schwelle && <span>· {top.mehrheit_schwelle} %</span>
                       )}
-                      <TopStimmgrundlageAuswahl ev={ev} top={top} gesperrt={!bearbeitbar} />
+                      <TopStimmgrundlageAuswahl ev={ev} top={top} gesperrt={!bearbeitbar} trotzdem={override} />
                       {top.triggert_vorgang && <Badge value="vorschlag" label="Folge-Vorgang" />}
                       {top.triggert_wirtschaftsplan && <Badge value="vorschlag" label="WP-Beschluss" />}
                       {top.abstimmungsergebnis !== 'offen' && (
@@ -571,7 +621,7 @@ function TagesordnungPanel({ ev }: { ev: EVDetail }) {
       </div>
 
       {bearbeitbar && editTopId === null && (formOffen
-        ? <TopFormular ev={ev} onFertig={() => setFormOffen(false)} />
+        ? <TopFormular ev={ev} trotzdem={override} onFertig={() => setFormOffen(false)} />
         : <Button onClick={() => setFormOffen(true)}>TOP hinzufügen</Button>)}
     </div>
   )
