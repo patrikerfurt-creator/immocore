@@ -145,6 +145,94 @@ class SperreNachVersandTest(TestCase):
         self.assertEqual(self.top.erlaeuterung, 'Zusatzinfo zur Sitzung')
 
 
+class OverrideNachVersandTest(TestCase):
+    """Administrator-Override: die Tagesordnung nach dem Einladungsversand
+    bewusst noch ändern (``trotzdem=True``). Erlaubt nur im Status
+    ``einladungen_versendet``; jede inhaltliche Änderung wird protokolliert und
+    markiert die EV für eine Nachtragseinladung."""
+
+    def setUp(self):
+        self.user = f.user()
+        self.ev = ev_service.erstelle_ev(objekt=f.objekt(), erstellt_von=self.user)
+        self.top = tagesordnung_service.top_anlegen(
+            ev=self.ev, titel='TOP 1', erstellt_von=self.user,
+            beschlussvorlage='Wortlaut.',
+        )
+        ev_service.wechsle_status(self.ev, 'in_bearbeitung', self.user)
+        ev_service.wechsle_status(self.ev, 'einladungen_versendet', self.user)
+        self.ev.refresh_from_db()
+        self.top.refresh_from_db()
+
+    def test_anlegen_mit_override_erlaubt_und_markiert(self):
+        neu = tagesordnung_service.top_anlegen(
+            ev=self.ev, titel='Nachträglich', erstellt_von=self.user,
+            beschlussvorlage='Text.', trotzdem=True,
+        )
+        self.assertEqual(neu.nummer, 2)
+        self.assertEqual(self.ev.tagesordnung.count(), 2)
+        self.ev.refresh_from_db()
+        self.assertTrue(self.ev.tagesordnung_nach_versand_geaendert)
+        self.assertTrue(
+            self.ev.ereignisse.filter(typ='top_nach_versand_geaendert').exists()
+        )
+
+    def test_beschlussvorlage_mit_override_erlaubt_und_markiert(self):
+        tagesordnung_service.top_aktualisieren(
+            self.top, self.user, trotzdem=True,
+            beschlussvorlage='Geänderter Wortlaut.',
+        )
+        self.top.refresh_from_db()
+        self.assertEqual(self.top.beschlussvorlage, 'Geänderter Wortlaut.')
+        self.ev.refresh_from_db()
+        self.assertTrue(self.ev.tagesordnung_nach_versand_geaendert)
+        self.assertTrue(
+            self.ev.ereignisse.filter(typ='top_nach_versand_geaendert').exists()
+        )
+
+    def test_loeschen_mit_override_erlaubt_und_markiert(self):
+        tagesordnung_service.top_loeschen(self.top, self.user, trotzdem=True)
+        self.assertEqual(self.ev.tagesordnung.count(), 0)
+        self.ev.refresh_from_db()
+        self.assertTrue(self.ev.tagesordnung_nach_versand_geaendert)
+        self.assertTrue(
+            self.ev.ereignisse.filter(typ='top_nach_versand_geaendert').exists()
+        )
+
+    def test_nur_erlaeuterung_mit_override_markiert_nicht(self):
+        # Eine reine Erläuterungs-Änderung ist auch ohne Override erlaubt und
+        # braucht keine Nachtragseinladung — darum kein Flag, kein Ereignis.
+        tagesordnung_service.top_aktualisieren(
+            self.top, self.user, trotzdem=True,
+            erlaeuterung='Nur ein erläuternder Zusatz.',
+        )
+        self.top.refresh_from_db()
+        self.assertEqual(self.top.erlaeuterung, 'Nur ein erläuternder Zusatz.')
+        self.ev.refresh_from_db()
+        self.assertFalse(self.ev.tagesordnung_nach_versand_geaendert)
+        self.assertFalse(
+            self.ev.ereignisse.filter(typ='top_nach_versand_geaendert').exists()
+        )
+
+    def test_override_in_ausgecheckt_bleibt_gesperrt(self):
+        # Nach dem Checkout ist die Tagesordnung mit dem Ablauf festgeschrieben —
+        # der Override greift dann nicht mehr.
+        ev_service.wechsle_status(self.ev, 'ausgecheckt', self.user)
+        self.ev.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            tagesordnung_service.top_anlegen(
+                ev=self.ev, titel='Zu spät', erstellt_von=self.user,
+                beschlussvorlage='Text.', trotzdem=True,
+            )
+        with self.assertRaises(ValidationError):
+            tagesordnung_service.top_loeschen(self.top, self.user, trotzdem=True)
+        with self.assertRaises(ValidationError):
+            tagesordnung_service.top_aktualisieren(
+                self.top, self.user, trotzdem=True, beschlussvorlage='Neu.',
+            )
+        self.ev.refresh_from_db()
+        self.assertFalse(self.ev.tagesordnung_nach_versand_geaendert)
+
+
 class TopLoeschenTest(TestCase):
     def setUp(self):
         self.user = f.user()

@@ -52,14 +52,55 @@ def _vorbelegte_stimmgrundlage(ev, eltern, nummer: int):
     return ev.stimmgrundlagen.filter(ist_standard=True).first()
 
 
-def _pruefe_aenderbar(ev, aktion: str) -> None:
-    if ev.status in ev_service.STATI_NACH_VERSAND:
+# Status, in dem der Admin die Sperre bewusst überschreiben darf. Nur solange
+# die Einladung versendet, die Versammlung aber noch nicht ausgecheckt/
+# durchgeführt ist. Danach ist die Tagesordnung mit dem Ablauf festgeschrieben —
+# zum Ändern muss erst der Checkout zurückgenommen werden.
+STATUS_OVERRIDE_MOEGLICH = 'einladungen_versendet'
+
+
+def _pruefe_aenderbar(ev, aktion: str, *, trotzdem: bool = False) -> None:
+    if ev.status not in ev_service.STATI_NACH_VERSAND:
+        return
+    if trotzdem and ev.status == STATUS_OVERRIDE_MOEGLICH:
+        # Bewusster Admin-Override nach Einladungsversand — zulässig. Der
+        # Aufrufer protokolliert die Änderung über
+        # ``_markiere_nach_versand_aenderung``.
+        return
+    if ev.status == STATUS_OVERRIDE_MOEGLICH:
         raise ValidationError(
-            f'{aktion} ist nach dem Einladungsversand nicht mehr möglich '
+            f'{aktion} ist nach dem Einladungsversand gesperrt '
             f'(Status "{ev.get_status_display()}"). Über einen nicht '
             'angekündigten Gegenstand kann kein wirksamer Beschluss gefasst '
-            'werden (§ 23 Abs. 2 WEG).'
+            'werden (§ 23 Abs. 2 WEG). Die Änderung lässt sich als '
+            'Administrator bewusst erzwingen ("trotzdem") — danach ist eine '
+            'Nachtragseinladung / ein erneuter Versand zu prüfen.'
         )
+    raise ValidationError(
+        f'{aktion} ist im Status "{ev.get_status_display()}" nicht mehr '
+        'möglich — die Tagesordnung ist mit dem Ablauf der Versammlung '
+        'festgeschrieben. Nimm ggf. den Checkout zurück, um wieder auf '
+        '"Einladungen versendet" zu gelangen.'
+    )
+
+
+def _markiere_nach_versand_aenderung(ev, erstellt_von, beschreibung: str) -> None:
+    """Protokolliert eine per Override nach dem Einladungsversand vorgenommene
+    inhaltliche Tagesordnungs-Änderung und markiert die EV entsprechend.
+
+    Das Flag ``tagesordnung_nach_versand_geaendert`` weist im Frontend auf die
+    nötige Nachtragseinladung hin und wird beim erneuten Versand der
+    Einladungen zurückgesetzt (``einladung_service.versende_einladungen``).
+    """
+    if not ev.tagesordnung_nach_versand_geaendert:
+        ev.tagesordnung_nach_versand_geaendert = True
+        ev.save(update_fields=['tagesordnung_nach_versand_geaendert'])
+    ev_service.vermerke_ereignis(
+        ev, 'top_nach_versand_geaendert', erstellt_von,
+        text='Tagesordnung nach Einladungsversand geändert (Administrator-'
+             f'Override) — {beschreibung}. Nachtragseinladung / erneuten '
+             'Versand prüfen.',
+    )
 
 
 def _mache_zum_gliederungspunkt(eltern, erstellt_von) -> None:
@@ -92,7 +133,7 @@ def top_anlegen(*, ev, titel, erstellt_von, erlaeuterung='', beschlussvorlage=''
                 mehrheit_schwelle_2=None,
                 nummer=None, eltern=None, triggert_vorgang=False,
                 triggert_wirtschaftsplan=False,
-                stimmgrundlage=None) -> Tagesordnungspunkt:
+                stimmgrundlage=None, trotzdem=False) -> Tagesordnungspunkt:
     """Legt einen TOP an — als Haupt-TOP oder, mit ``eltern``, als Unterpunkt.
 
     ``nummer=None`` hängt den Punkt hinten an SEINE Ebene an (Haupt-TOPs bzw.
@@ -111,7 +152,8 @@ def top_anlegen(*, ev, titel, erstellt_von, erlaeuterung='', beschlussvorlage=''
     ``ist_standard=True``-Stimmgrundlage. Explizit übergeben überschreibt die
     Vorbelegung, muss aber zur eigenen EV gehören.
     """
-    _pruefe_aenderbar(ev, 'Das Anlegen eines TOP')
+    _pruefe_aenderbar(ev, 'Das Anlegen eines TOP', trotzdem=trotzdem)
+    override = trotzdem and ev.status == STATUS_OVERRIDE_MOEGLICH
 
     if eltern is not None:
         if eltern.ev_id != ev.id:
@@ -168,11 +210,16 @@ def top_anlegen(*, ev, titel, erstellt_von, erlaeuterung='', beschlussvorlage=''
         ev, 'top_angelegt', erstellt_von, top=top,
         text=f'TOP {top.nummer_anzeige} angelegt: {top.titel}',
     )
+    if override:
+        _markiere_nach_versand_aenderung(
+            ev, erstellt_von,
+            f'TOP {top.nummer_anzeige} nachträglich angelegt: {top.titel}',
+        )
     return top
 
 
 @transaction.atomic
-def top_aktualisieren(top, erstellt_von, **felder) -> Tagesordnungspunkt:
+def top_aktualisieren(top, erstellt_von, *, trotzdem=False, **felder) -> Tagesordnungspunkt:
     """Ändert einzelne Felder eines TOP.
 
     Nach dem Einladungsversand sind nur noch ``erlaeuterung`` und
@@ -187,14 +234,22 @@ def top_aktualisieren(top, erstellt_von, **felder) -> Tagesordnungspunkt:
         )
 
     nach_versand = top.ev.status in ev_service.STATI_NACH_VERSAND
-    if nach_versand:
+    override = trotzdem and top.ev.status == STATUS_OVERRIDE_MOEGLICH
+    if nach_versand and not override:
         gesperrt = set(felder) - _FELDER_NACH_VERSAND_ERLAUBT
         if gesperrt:
+            hinweis = (
+                ' Die Änderung lässt sich als Administrator bewusst erzwingen '
+                '("trotzdem") — danach ist eine Nachtragseinladung zu prüfen.'
+                if top.ev.status == STATUS_OVERRIDE_MOEGLICH
+                else ' Nimm ggf. den Checkout zurück, um wieder auf '
+                     '"Einladungen versendet" zu gelangen.'
+            )
             raise ValidationError(
                 'Nach dem Einladungsversand nicht mehr änderbar: '
                 + ', '.join(sorted(gesperrt))
                 + ' — die Tagesordnung ist mit der Einladung festgeschrieben '
-                  '(§ 23 Abs. 2 WEG).'
+                  '(§ 23 Abs. 2 WEG).' + hinweis
             )
 
     geaendert = []
@@ -216,18 +271,26 @@ def top_aktualisieren(top, erstellt_von, **felder) -> Tagesordnungspunkt:
         top.ev, 'top_geaendert', erstellt_von, top=top,
         text=f'TOP {top.nummer_anzeige} geändert — ' + '; '.join(beschreibung),
     )
+    # Nur inhaltliche Änderungen nach Versand lösen den Nachtrags-Hinweis aus;
+    # eine reine Erläuterungs-/Bemerkungs-Änderung ist ohnehin immer erlaubt.
+    if override and any(f not in _FELDER_NACH_VERSAND_ERLAUBT for f in geaendert):
+        _markiere_nach_versand_aenderung(
+            top.ev, erstellt_von,
+            f'TOP {top.nummer_anzeige} geändert — ' + '; '.join(beschreibung),
+        )
     return top
 
 
 @transaction.atomic
-def top_loeschen(top, erstellt_von) -> None:
+def top_loeschen(top, erstellt_von, trotzdem=False) -> None:
     """Löscht einen TOP und schließt die entstandene Nummernlücke.
 
     Ein Gliederungspunkt wird mitsamt seiner Unterpunkte gelöscht
     (``eltern``-CASCADE); die Nummerierung wird danach je Ebene geschlossen.
     """
     ev = top.ev
-    _pruefe_aenderbar(ev, 'Das Löschen eines TOP')
+    _pruefe_aenderbar(ev, 'Das Löschen eines TOP', trotzdem=trotzdem)
+    override = trotzdem and ev.status == STATUS_OVERRIDE_MOEGLICH
 
     anzeige, titel = top.nummer_anzeige, top.titel
     top.delete()
@@ -236,6 +299,10 @@ def top_loeschen(top, erstellt_von) -> None:
         ev, 'top_geloescht', erstellt_von,
         text=f'TOP {anzeige} gelöscht: {titel}',
     )
+    if override:
+        _markiere_nach_versand_aenderung(
+            ev, erstellt_von, f'TOP {anzeige} nachträglich gelöscht: {titel}',
+        )
 
 
 def _gruppiert_nach_ebene(ev) -> dict:
