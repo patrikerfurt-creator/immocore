@@ -93,11 +93,11 @@ class Command(BaseCommand):
                 ending='',
             )
 
-            # 1. Kontenrahmen (nur WEG)
-            if objekt.objekt_typ == 'WEG':
-                r = kontenrahmen_anlegen(objekt_id=str(objekt.id))
-                fehlend_konten += r.get('angelegt', 0)
+            # 1. Kontenrahmen (WEG: WEG-Rahmen, ZH/SEV: Miete-Rahmen)
+            r = kontenrahmen_anlegen(objekt_id=str(objekt.id))
+            fehlend_konten += r.get('angelegt', 0)
 
+            if objekt.objekt_typ == 'WEG':
                 # Rucklage II+ Konten
                 from apps.konten.models import Konto as _Konto
                 from apps.objekte.models import Wirtschaftsjahr as _WJ

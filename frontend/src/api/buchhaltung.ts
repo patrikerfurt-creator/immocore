@@ -15,6 +15,17 @@ import type {
   AutoLaufProtokoll, AutoPipelineEinstellungen, SepaZahlungslauf,
 } from '../types'
 
+/** Eintrag des Musterkontenrahmens (lesend, aus der Vorlage-CSV des Objekttyps). */
+export interface MusterKonto {
+  kontonummer: string
+  kontoname: string
+  abrechnungsart: string
+  direktes_buchen: boolean
+  verteilerschluessel: string
+  kontoart: 'standard' | 'summierung' | 'unterkonto'
+  arge_konto: boolean
+}
+
 export const buchhaltungApi = {
   // Buchungsarten (BA-Katalog)
   buchungsarten: () =>
@@ -270,6 +281,8 @@ export const buchhaltungApi = {
     client.delete(`/konten/${id}/`),
   vorlageAnlegen: (objektId: string) =>
     client.post('/konten/vorlage-anlegen/', { objekt: objektId }).then(r => r.data),
+  musterkontenrahmen: (objektTyp: 'WEG' | 'ZH' | 'SEV') =>
+    client.get<MusterKonto[]>('/konten/musterkontenrahmen/', { params: { objekt_typ: objektTyp } }).then(r => r.data),
 
   // Abrechnungsarten
   abrechnungsarten: (objektId: string) =>

@@ -1,5 +1,9 @@
 import React, { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Button } from '../../../components/ui/Button'
+import { buchhaltungApi } from '../../../api/buchhaltung'
+import type { MusterKonto } from '../../../api/buchhaltung'
+import { istMietobjekt, ladeObjektTyp } from './mietvertraegeSchritt'
 
 interface StepProps {
   prozessId: string
@@ -147,8 +151,19 @@ function getInitialKonten(initialData: Record<string, unknown>, stepsData: Recor
   })
 }
 
-export function Step07_Kontenrahmen({ stepsData, initialData, onWeiter, isLoading, errors }: StepProps) {
-  const [konten, setKonten] = useState<KontoRow[]>(() => getInitialKonten(initialData, stepsData))
+interface KontenFormularProps {
+  initialKonten: KontoRow[]
+  /** Kopfzeile mit den Zählern; bekommt die aktuelle Kontenliste. */
+  kopf: (konten: KontoRow[]) => React.ReactNode
+  /** Optionaler Text oberhalb der Zählerzeile (nur Mietobjekte). */
+  vorspann?: React.ReactNode
+  onWeiter: StepProps['onWeiter']
+  isLoading: boolean
+  errors: string[]
+}
+
+function KontenFormular({ initialKonten, kopf, vorspann = null, onWeiter, isLoading, errors }: KontenFormularProps) {
+  const [konten, setKonten] = useState<KontoRow[]>(initialKonten)
 
   const updateKonto = (kontonummer: string, field: keyof KontoRow, value: unknown) =>
     setKonten(prev => prev.map(k => k.kontonummer === kontonummer ? { ...k, [field]: value } : k))
@@ -158,18 +173,10 @@ export function Step07_Kontenrahmen({ stepsData, initialData, onWeiter, isLoadin
     await onWeiter({ konten })
   }
 
-  const genCount = konten.filter(k => k.generiert).length
-
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      <div className="flex items-center gap-3 text-sm text-gray-600 flex-wrap">
-        <span><strong className="text-gray-900">{MUSTER_KONTEN.length}</strong> Muster-Konten</span>
-        {genCount > 0 && (
-          <span>+ <strong className="text-gray-900">{genCount}</strong> generierte Rücklagen-Konten</span>
-        )}
-        <span className="text-gray-300">|</span>
-        <span>Aktiv: <strong className="text-gray-700">{konten.filter(k => k.aktiv).length}</strong> von {konten.length}</span>
-      </div>
+      {vorspann}
+      {kopf(konten)}
 
       <div className="rounded-lg border border-gray-200 overflow-x-auto">
         <div className="overflow-y-auto max-h-[520px]">
@@ -253,4 +260,121 @@ export function Step07_Kontenrahmen({ stepsData, initialData, onWeiter, isLoadin
       </div>
     </form>
   )
+}
+
+function WegKontenrahmen({ stepsData, initialData, onWeiter, isLoading, errors }: StepProps) {
+  return (
+    <KontenFormular
+      initialKonten={getInitialKonten(initialData, stepsData)}
+      kopf={konten => {
+        const genCount = konten.filter(k => k.generiert).length
+        return (
+          <div className="flex items-center gap-3 text-sm text-gray-600 flex-wrap">
+            <span><strong className="text-gray-900">{MUSTER_KONTEN.length}</strong> Muster-Konten</span>
+            {genCount > 0 && (
+              <span>+ <strong className="text-gray-900">{genCount}</strong> generierte Rücklagen-Konten</span>
+            )}
+            <span className="text-gray-300">|</span>
+            <span>Aktiv: <strong className="text-gray-700">{konten.filter(k => k.aktiv).length}</strong> von {konten.length}</span>
+          </div>
+        )
+      }}
+      onWeiter={onWeiter}
+      isLoading={isLoading}
+      errors={errors}
+    />
+  )
+}
+
+// Mietobjekte (ZH/SEV): Muster-Konten kommen vom Backend (Miete-Rahmen), keine Rücklagen-Generierung.
+// Entwurfs-Overrides werden nur für Nummern übernommen, die der Endpunkt kennt.
+function getInitialKontenMiete(muster: MusterKonto[], initialData: Record<string, unknown>): KontoRow[] {
+  const saved = Array.isArray(initialData.konten) ? (initialData.konten as Partial<KontoRow>[]) : []
+  const savedMap = new Map(saved.map(k => [k.kontonummer, k]))
+  return muster.map(m => {
+    const base: KontoRow = {
+      kontonummer: m.kontonummer,
+      kontoname: m.kontoname,
+      abrechnungsart: m.abrechnungsart ?? '',
+      direktes_buchen: m.direktes_buchen,
+      verteilerschluessel: m.verteilerschluessel ?? '',
+      kontoart: m.kontoart,
+      arge_konto: m.arge_konto,
+      aktiv: true,
+    }
+    const s = savedMap.get(m.kontonummer)
+    if (!s) return base
+    return {
+      ...base,
+      aktiv: s.aktiv ?? base.aktiv,
+      direktes_buchen: s.direktes_buchen ?? base.direktes_buchen,
+      verteilerschluessel: s.verteilerschluessel ?? base.verteilerschluessel,
+    }
+  })
+}
+
+function MieteKontenrahmen({ stepsData, initialData, onWeiter, isLoading, errors }: StepProps) {
+  const typ = ladeObjektTyp(stepsData) as 'ZH' | 'SEV'
+  const { data, isLoading: laedt, isError, refetch } = useQuery({
+    queryKey: ['musterkontenrahmen', typ],
+    queryFn: () => buchhaltungApi.musterkontenrahmen(typ),
+  })
+
+  const vorspann = (
+    <div className="space-y-1">
+      <h3 className="text-base font-semibold text-gray-900">Kontenrahmen Mietverwaltung</h3>
+      <p className="text-sm text-gray-600">
+        Der Kontenrahmen enthält die Konten für die Mietbuchhaltung: 41500/41600 (Erlöse),
+        1776/1576/1780 (USt/Vorsteuer/Zahllast) und 1650 (Kautionen).
+      </p>
+    </div>
+  )
+
+  if (!data) {
+    return (
+      <div className="space-y-4">
+        {vorspann}
+        {laedt && <p className="text-sm text-gray-500">Kontenrahmen wird geladen…</p>}
+        {isError && (
+          <div role="alert" className="rounded-md bg-red-50 p-3 space-y-2">
+            <p className="text-sm text-red-600">
+              Der Kontenrahmen konnte nicht geladen werden. Ohne geladene Liste ist kein Weiter möglich.
+            </p>
+            <Button type="button" variant="secondary" onClick={() => { void refetch() }}>Erneut laden</Button>
+          </div>
+        )}
+        {errors.length > 0 && (
+          <div className="rounded-md bg-red-50 p-3 space-y-1">
+            {errors.map((err, i) => <p key={i} className="text-sm text-red-600">{err}</p>)}
+          </div>
+        )}
+        <div className="flex justify-end pt-2">
+          <Button type="button" disabled>Weiter</Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <KontenFormular
+      initialKonten={getInitialKontenMiete(data, initialData)}
+      vorspann={vorspann}
+      kopf={konten => (
+        <div className="flex items-center gap-3 text-sm text-gray-600 flex-wrap">
+          <span><strong className="text-gray-900">{data.length}</strong> Muster-Konten</span>
+          <span className="text-gray-300">|</span>
+          <span>Aktiv: <strong className="text-gray-700">{konten.filter(k => k.aktiv).length}</strong> von {konten.length}</span>
+        </div>
+      )}
+      onWeiter={onWeiter}
+      isLoading={isLoading}
+      errors={errors}
+    />
+  )
+}
+
+export function Step07_Kontenrahmen(props: StepProps) {
+  return istMietobjekt(props.stepsData)
+    ? <MieteKontenrahmen {...props} />
+    : <WegKontenrahmen {...props} />
 }

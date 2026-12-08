@@ -3,15 +3,15 @@ from apps.konten.services import kontenrahmen_anlegen
 
 
 class Command(BaseCommand):
-    help = 'Legt Musterkontenrahmen WEG (70 Konten) für ein Objekt an.'
+    help = 'Legt den Musterkontenrahmen (WEG- bzw. Miete-Rahmen je Objekttyp) für ein Objekt an.'
 
     def add_arguments(self, parser):
-        parser.add_argument('--objekt', required=True, help='UUID des WEG-Objekts')
+        parser.add_argument('--objekt', required=True, help='UUID des Objekts (WEG, ZH oder SEV)')
 
     def handle(self, *args, **options):
         objekt_id = options['objekt']
         try:
-            result = kontenrahmen_anlegen(objekt_id)
+            result = kontenrahmen_anlegen(objekt_id=objekt_id)
             self.stdout.write(self.style.SUCCESS(
                 f"Musterkontenrahmen angelegt: {result['angelegt']} neue Konten."
             ))

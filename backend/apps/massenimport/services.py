@@ -609,9 +609,9 @@ def _importiere_eine_zeile(zeile: dict, user) -> dict:
             aktiv=False,
         )
 
-    # 5. Standard-Kontenrahmen (enthält Rücklage-I-Konten bereits) — nur für WEG
-    if objektart == 'WEG':
-        kontenrahmen_anlegen(wirtschaftsjahr_id=str(wj.id))
+    # 5. Musterkontenrahmen des Objekttyps (WEG-Rahmen enthält Rücklage-I-Konten bereits;
+    #    ZH/SEV bekommen den Miete-Rahmen)
+    kontenrahmen_anlegen(wirtschaftsjahr_id=str(wj.id))
 
     # 6. Dynamische Rücklagen-Konten (für alle N, get_or_create ist idempotent) — nur WEG
     if objektart == 'WEG':

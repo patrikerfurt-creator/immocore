@@ -14,7 +14,10 @@ from rest_framework.response import Response
 from apps.objekte.models import Objekt, Eingang, Bankkonto, Einheit, Verteilerschluessel, VerteilerschluesselWert
 from apps.personen.models import Person
 from apps.konten.models import Konto
-from apps.konten.services import abrechnungsarten_anlegen, kontenrahmen_anlegen, ruecklagen_konten_anlegen
+from apps.konten.services import (
+    abrechnungsarten_anlegen, kontenanpassungen_miete_anwenden, kontenrahmen_anlegen,
+    ruecklagen_konten_anlegen,
+)
 from .models import Prozess
 from .serializers import ProzessSerializer
 from .services.objekt_anlage_mietvertraege import mietvertraege_aus_wizard_anlegen
@@ -658,35 +661,38 @@ class ProzessViewSet(viewsets.ModelViewSet):
                     if b['konto_typ'] == 'ruecklage':
                         ruecklagen.append(b)
 
-                # Sub-Schritt 6: Musterkontenrahmen laden (70 Basis-Konten) — an WJ hängen
-                if objekt.objekt_typ == 'WEG':
-                    kontenrahmen_anlegen(wirtschaftsjahr_id=str(wj.id))
+                # Sub-Schritt 6: Musterkontenrahmen des Objekttyps laden (WEG- bzw. Miete-Rahmen) — an WJ hängen
+                kontenrahmen_anlegen(wirtschaftsjahr_id=str(wj.id))
 
-                # Sub-Schritt 7: Rücklagen-Konten für Rücklage II+ generieren
-                if len(ruecklagen) >= 2:
+                # Sub-Schritt 7: Rücklagen-Konten für Rücklage II+ generieren (nur WEG)
+                if objekt.objekt_typ == 'WEG' and len(ruecklagen) >= 2:
                     ruecklagen_konten_anlegen(ruecklagen, wirtschaftsjahr_id=str(wj.id))
 
                 # Sub-Schritt 7b: Standard-Abrechnungsarten + Rücklage II+ anlegen
                 abrechnungsarten_anlegen(str(objekt.id), ruecklagen)
 
                 # Sub-Schritt 8: Kontenplan-Anpassungen aus Schritt 7 anwenden
-                for k in step7.get('konten', []):
-                    if not k.get('aktiv', True):
-                        Konto.objects.filter(wirtschaftsjahr=wj, kontonummer=k.get('kontonummer', '')).update(aktiv=False)
-                    elif k.get('kontonummer'):
-                        Konto.objects.update_or_create(
-                            wirtschaftsjahr=wj,
-                            kontonummer=k['kontonummer'],
-                            defaults={
-                                'kontoname':           k.get('kontoname', k.get('bezeichnung', '')),
-                                'abrechnungsart':      k.get('abrechnungsart') or None,
-                                'direktes_buchen':     k.get('direktes_buchen', True),
-                                'verteilerschluessel': k.get('verteilerschluessel') or None,
-                                'kontoart':            k.get('kontoart', 'standard'),
-                                'arge_konto':          k.get('arge_konto', False),
-                                'aktiv':               k.get('aktiv', True),
-                            },
-                        )
+                if objekt.objekt_typ != 'WEG':
+                    # ZH/SEV: nur Updates vorhandener Rahmen-Konten, nichts wird angelegt.
+                    kontenanpassungen_miete_anwenden(wj, step7.get('konten', []))
+                else:
+                    for k in step7.get('konten', []):
+                        if not k.get('aktiv', True):
+                            Konto.objects.filter(wirtschaftsjahr=wj, kontonummer=k.get('kontonummer', '')).update(aktiv=False)
+                        elif k.get('kontonummer'):
+                            Konto.objects.update_or_create(
+                                wirtschaftsjahr=wj,
+                                kontonummer=k['kontonummer'],
+                                defaults={
+                                    'kontoname':           k.get('kontoname', k.get('bezeichnung', '')),
+                                    'abrechnungsart':      k.get('abrechnungsart') or None,
+                                    'direktes_buchen':     k.get('direktes_buchen', True),
+                                    'verteilerschluessel': k.get('verteilerschluessel') or None,
+                                    'kontoart':            k.get('kontoart', 'standard'),
+                                    'arge_konto':          k.get('arge_konto', False),
+                                    'aktiv':               k.get('aktiv', True),
+                                },
+                            )
 
                 # Sub-Schritt 9: Verträge aus Wizard-Schritt 8.
                 # ZH/SEV: Mietverträge + Mieterkonten (keine EV, keine Hausgeld-Historie);

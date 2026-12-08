@@ -8,7 +8,7 @@ from rest_framework.response import Response
 
 from .models import Abrechnungsart, Konto, Personenkonto, Unterkonto
 from .serializers import AbrechnungsartSerializer, KontoSerializer, PersonenkontoSerializer, UnterkontoSerializer
-from .services import kontenrahmen_anlegen
+from .services import kontenrahmen_anlegen, musterkontenrahmen_lesen
 from apps.personen.services.sepa_mandat import mandate_fuer_evs
 
 
@@ -89,6 +89,25 @@ class KontoViewSet(viewsets.ModelViewSet):
             return Response(result)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['get'], url_path='musterkontenrahmen')
+    def musterkontenrahmen(self, request):
+        """Liest den Musterkontenrahmen eines Objekttyps (WEG | ZH | SEV) aus der Vorlage-CSV."""
+        objekt_typ = request.query_params.get('objekt_typ')
+        if objekt_typ not in ('WEG', 'ZH', 'SEV'):
+            return Response({'error': 'objekt_typ erforderlich (WEG, ZH oder SEV)'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response([
+            {
+                'kontonummer':         row['kontonummer'],
+                'kontoname':           row['kontoname'],
+                'abrechnungsart':      row['abrechnungsart'],
+                'direktes_buchen':     row['direktes_buchen'] == 'ja',
+                'verteilerschluessel': row['verteilerschluessel'],
+                'kontoart':            row['kontoart'],
+                'arge_konto':          row['arge_konto'] == 'ja',
+            }
+            for row in musterkontenrahmen_lesen(objekt_typ)
+        ])
 
     @action(detail=False, methods=['get'], url_path='bebuchte')
     def bebuchte(self, request):

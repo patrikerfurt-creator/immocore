@@ -228,6 +228,18 @@ vorhanden). Nummern **Vorschlag** — final gegen den Kontenrahmen abstimmen:
 
 > **Festlegung 2026-12-08:** Die Kostenkonten im Bereich **50000–55999** (Betriebskosten 50100–50800, Verwaltung/Instandhaltung/Bank 55100–55905 des Musterkontenrahmens) bleiben für ZH/SEV **unverändert**. Offen (HALT-B) sind nur die neuen Konten der Tabelle (Erlöse Miete/NK, USt, Vorsteuer, Zahllast, Kaution).
 
+### 5.1 Festlegung HALT-B (2026-12-08) und Umsetzung Stufe 2
+
+Freigegeben: 41500 Erlöse Miete, 41600 Erlöse NK-Vorauszahlung, 1776 Umsatzsteuer (Verbindlichkeit), 1576 Abziehbare Vorsteuer, 1780 USt-Zahllast/-Vorauszahlung; Kostenkonten 50100–50800 und 55100–55905 unverändert. **Kaution: Vorschlag 1650 „Erhaltene Mietkautionen (Treuhand)"** (Verbindlichkeit, nicht erfolgswirksam) — **noch nicht bestätigt**, Umsetzung läuft mit diesem Vorschlag, Umnummerierung vor Prod wäre rein ein Seed-Wert.
+
+**Musterkontenrahmen Miete** (`backend/fixtures/musterkontenrahmen_miete.csv`, gleiches Format wie `musterkontenrahmen_weg.csv`):
+
+- **Unverändert aus dem WEG-Rahmen übernommen** (Zeilen byte-gleich, per Test gesichert): neutrale Bank-/Bestandskonten 13600, 13650, 13700, 14600, 15900, 16000, 18000, 19000, 39000; Erlöse 41940, 41941, 41950, 49600, 49700; **alle Kostenkonten 50100–50800 (inkl. Summierungs-/Unterkonten 50299, 50300–50360) und 55100–55905**; Vorträge 90000, 90080, 90090, 91000.
+- **Neu:** 41500, 41600, 1776, 1576, 1780, 1650 (alle `direktes_buchen=nein`, werden von der Engine gebucht).
+- **Nicht übernommen (WEG-spezifisch):** 09911, 18911, 41900, 41911, 41930, 49500, 49911, 57911 (Hausgeld, Rücklage, Sonderumlage, Hausgeldklagen, Rücklage-Entnahme).
+- Bestandsobjekte: nur **additive** Nachführung der fehlenden Konten in das neueste offene Wirtschaftsjahr (Management-Command mit `--dry-run`, kein stilles Schreiben beim Deploy); bereits vorhandene Konten, auch die über den alten Wizard angelegten WEG-Konten, werden nicht verändert oder gelöscht. Folgejahre erben per `_kopiere_konten`.
+- Offen für Stufe 3/5: `ust_satz` ist je Vertrag frei (0–100); 1776 trägt nur den Regelsatz. Entscheidung (Konto je Satz oder Steuerschlüssel) fällt vor der ersten USt-Buchung. `Buchungsart.erloeskonto_default_nr` für BA 015/016 (→ 41500/41600) wird in Stufe 3 gesetzt, zusammen mit dem fehlenden BA-Seed 010–024.
+
 > Steuerfreie Miete bucht **ohne** USt-Konto (Brutto = Netto).
 > Erlös-/USt-Konten werden über `Buchungsart.erloeskonto_default_nr` bzw. den
 > Sollstellungs-Split aufgelöst (vgl. WEG, `backend/apps/buchhaltung/models.py:57`).
