@@ -11,6 +11,9 @@ import { Badge } from '../../components/ui/Badge'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
+import { mietvertraegeApi, type Mietvertrag } from '../../api/mietvertraege'
+import { MietvertragDialog } from '../mietvertraege/MietvertragDialog'
+import { formatEuro, waehleAktivenVertrag } from '../mietvertraege/mietvertragFormular'
 import { apiFehler } from '../../api/fehler'
 import {
   VERSTEUERUNG_HINWEIS, bereinigeObjektSteuerfelder, istSteuerfaehigerTyp, versteuerungLabel,
@@ -893,6 +896,16 @@ export function ObjektDetail() {
   })
   const belegungByEinheit = Object.fromEntries(belegungen.map(b => [b.einheit, b.person_name]))
 
+  // ZH/SEV: Belegung ist ein Mietvertrag (Spec Mietbuchhaltung §4.1); WEG bleibt beim Eigentumsverhältnis.
+  const istMietobjekt = data?.objekt_typ === 'ZH' || data?.objekt_typ === 'SEV'
+  const { data: mietvertraege = [] } = useQuery({
+    queryKey: ['mietvertraege', { objekt: id }],
+    queryFn: () => mietvertraegeApi.list({ objekt: id! }),
+    enabled: !!id && istMietobjekt,
+  })
+  const [mietvertragDialog, setMietvertragDialog] =
+    useState<{ einheit: { id: string; einheit_nr: string }; vertrag: Mietvertrag | null } | null>(null)
+
   useEffect(() => {
     if (id && data) setSelected(id, data.bezeichnung, data.objektnummer, data.objekt_typ)
   }, [id, data, setSelected])
@@ -1331,13 +1344,50 @@ export function ObjektDetail() {
                   <td className="py-2 text-gray-800 font-medium">{e.einheit_nr}</td>
                   <td className="py-2 text-gray-600">{e.lage || '–'}</td>
                   <td className="py-2 text-gray-600">{e.einheit_typ}</td>
-                  <td className="py-2 text-gray-600">{belegungByEinheit[e.id] ?? '–'}</td>
+                  {istMietobjekt ? (
+                    <td className="py-2 text-gray-600">
+                      {(() => {
+                        const mv = waehleAktivenVertrag(mietvertraege.filter(v => v.einheit === e.id))
+                        return mv ? (
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span>
+                              {mv.mieter_name}
+                              <span className="text-gray-400"> · {mv.vertragsnummer} · {formatEuro(mv.kaltmiete)}</span>
+                            </span>
+                            <button type="button" className="text-primary-600 hover:underline"
+                              onClick={() => setMietvertragDialog({ einheit: e, vertrag: mv })}>
+                              Bearbeiten
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-3">
+                            <span>–</span>
+                            <button type="button" className="text-primary-600 hover:underline"
+                              onClick={() => setMietvertragDialog({ einheit: e, vertrag: null })}>
+                              Mietvertrag anlegen
+                            </button>
+                          </div>
+                        )
+                      })()}
+                    </td>
+                  ) : (
+                    <td className="py-2 text-gray-600">{belegungByEinheit[e.id] ?? '–'}</td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </Section>
+
+      {mietvertragDialog && (
+        <MietvertragDialog
+          einheit={mietvertragDialog.einheit}
+          vertrag={mietvertragDialog.vertrag}
+          objektUmsatzsteuerPflichtig={data.umsatzsteuer_pflichtig}
+          onClose={() => setMietvertragDialog(null)}
+        />
+      )}
 
       {/* ── Bankkonten ────────────────────────────────────────────── */}
       <Section title={`Bankkonten (${isEditing ? bankkontenEdits.length : data.bankkonten.length})`}>

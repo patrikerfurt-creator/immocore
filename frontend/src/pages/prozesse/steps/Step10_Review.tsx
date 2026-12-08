@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import { Button } from '../../../components/ui/Button'
 import { istSteuerfaehigerTyp, leseSteuerAuswahl, versteuerungLabel } from '../../objekte/objektSteuer'
+import { formatEuro } from '../../mietvertraege/mietvertragFormular'
+import { fasseZusammen, istAltesFormat, istMietobjekt, ladeVertraege } from './mietvertraegeSchritt'
 
 interface StepProps {
   prozessId: string
@@ -113,22 +115,71 @@ function EinheitenList({ data }: { data: Record<string, unknown> }) {
             <th className="text-left pb-1 text-gray-500 font-medium">Nr.</th>
             <th className="text-left pb-1 text-gray-500 font-medium">Typ</th>
             <th className="text-left pb-1 text-gray-500 font-medium">Lage</th>
-            <th className="text-right pb-1 text-gray-500 font-medium">Fläche</th>
-            <th className="text-right pb-1 text-gray-500 font-medium">MEA</th>
+            <th className="text-left pb-1 text-gray-500 font-medium">Flächennr.</th>
           </tr>
         </thead>
         <tbody>
           {einheiten.map((e, i) => (
             <tr key={i} className="border-b border-gray-50">
-              <td className="py-1 pr-2 font-medium text-gray-700">{e.einheit_nr}</td>
+              <td className="py-1 pr-2 font-medium text-gray-700">{e.wohnungsbezeichnung ?? e.einheit_nr}</td>
               <td className="py-1 pr-2 text-gray-600">{e.einheit_typ}</td>
               <td className="py-1 pr-2 text-gray-600">{e.lage || '—'}</td>
-              <td className="py-1 pr-2 text-right text-gray-600">{e.flaeche_qm ? `${e.flaeche_qm} m²` : '—'}</td>
-              <td className="py-1 text-right text-gray-600">{e.miteigentumsanteil ?? '—'}</td>
+              <td className="py-1 text-gray-600">{e.flaechennummer || '—'}</td>
             </tr>
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+/** ZH/SEV: Mietverträge aus Schritt 8 (statt Eigentumsverhältnisse). */
+function MietvertraegeSummary({ data }: { data: Record<string, unknown> }) {
+  const { vertraege } = ladeVertraege(data)
+  const alt = Array.isArray(data.vertraege) ? (data.vertraege as unknown[]).filter(istAltesFormat).length : 0
+  return (
+    <div className="space-y-2">
+      {alt > 0 && (
+        <p role="alert" className="text-sm text-red-600">
+          Schritt 8 enthält {alt} Eintrag/Einträge im alten Eigentümer-Format. Bitte Schritt 8 als
+          Mietverträge neu erfassen.
+        </p>
+      )}
+      {vertraege.length === 0 ? (
+        <p className="text-sm text-gray-400">Keine Mietverträge — alle Einheiten gelten als leerstehend.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-gray-100">
+                <th className="text-left pb-1 text-gray-500 font-medium">Einheit</th>
+                <th className="text-left pb-1 text-gray-500 font-medium">Mieter</th>
+                <th className="text-left pb-1 text-gray-500 font-medium">Beginn</th>
+                <th className="text-right pb-1 text-gray-500 font-medium">Kaltmiete</th>
+                <th className="text-left pb-1 text-gray-500 font-medium">USt-Option</th>
+                <th className="text-left pb-1 text-gray-500 font-medium">Kündigungsverzicht</th>
+                <th className="text-right pb-1 text-gray-500 font-medium">Staffeln</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vertraege.map(v => {
+                const z = fasseZusammen(v)
+                return (
+                  <tr key={z.einheit_nr} className="border-b border-gray-50">
+                    <td className="py-1 pr-2 font-medium text-gray-700">{z.einheit_nr}</td>
+                    <td className="py-1 pr-2 text-gray-600">{z.mieter}</td>
+                    <td className="py-1 pr-2 text-gray-600">{z.beginn}</td>
+                    <td className="py-1 pr-2 text-right text-gray-600">{formatEuro(z.kaltmiete)}</td>
+                    <td className="py-1 pr-2 text-gray-600">{z.ustOption}</td>
+                    <td className="py-1 pr-2 text-gray-600">{z.verzicht ? `bis ${z.verzicht}` : '—'}</td>
+                    <td className="py-1 text-right text-gray-600">{z.staffelnAnzahl}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }
@@ -159,8 +210,10 @@ function BankkontenSummary({ data }: { data: Record<string, unknown> }) {
 export function Step10_Review({ stepsData, onWeiter, isLoading, errors }: StepProps) {
   const s1 = (stepsData['1'] ?? stepsData['step_1'] ?? {}) as Record<string, unknown>
   const s2 = (stepsData['2'] ?? stepsData['step_2'] ?? {}) as Record<string, unknown>
-  const s4 = (stepsData['4'] ?? stepsData['step_4'] ?? {}) as Record<string, unknown>
+  const s5 = (stepsData['5'] ?? stepsData['step_5'] ?? {}) as Record<string, unknown>
   const s6 = (stepsData['6'] ?? stepsData['step_6'] ?? {}) as Record<string, unknown>
+  const s8 = (stepsData['8'] ?? stepsData['step_8'] ?? {}) as Record<string, unknown>
+  const mietobjekt = istMietobjekt(stepsData)
 
   const handleAbschliessen = async () => {
     await onWeiter({ reviewed: true })
@@ -185,12 +238,12 @@ export function Step10_Review({ stepsData, onWeiter, isLoading, errors }: StepPr
           <StepSummary data={stepsData['3'] ?? stepsData['step_3']} />
         </Accordion>
 
-        <Accordion title="4 – Einheiten" defaultOpen={false}>
-          <EinheitenList data={s4} />
+        <Accordion title="4 – Wirtschaftsjahr" defaultOpen={false}>
+          <StepSummary data={stepsData['4'] ?? stepsData['step_4']} />
         </Accordion>
 
-        <Accordion title="5 – Eigentümer" defaultOpen={false}>
-          <StepSummary data={stepsData['5'] ?? stepsData['step_5']} />
+        <Accordion title="5 – Einheiten" defaultOpen={false}>
+          <EinheitenList data={s5} />
         </Accordion>
 
         <Accordion title="6 – Bankkonten" defaultOpen={false}>
@@ -201,9 +254,15 @@ export function Step10_Review({ stepsData, onWeiter, isLoading, errors }: StepPr
           <StepSummary data={stepsData['7'] ?? stepsData['step_7']} />
         </Accordion>
 
-        <Accordion title="8 – Verträge" defaultOpen={false}>
-          <StepSummary data={stepsData['8'] ?? stepsData['step_8']} />
-        </Accordion>
+        {mietobjekt ? (
+          <Accordion title="8 – Mietverträge" defaultOpen>
+            <MietvertraegeSummary data={s8} />
+          </Accordion>
+        ) : (
+          <Accordion title="8 – Verträge" defaultOpen={false}>
+            <StepSummary data={stepsData['8'] ?? stepsData['step_8']} />
+          </Accordion>
+        )}
 
         <Accordion title="9 – Freigabelimits" defaultOpen={false}>
           <StepSummary data={stepsData['9'] ?? stepsData['step_9']} />

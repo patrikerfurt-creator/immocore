@@ -1,8 +1,8 @@
 # Modul Mietbuchhaltung (Mietverwaltung) — Spezifikationsentwurf
 
 **Projekt:** IMMOCORE
-**Stand:** 2026-12-07
-**Status:** Spezifikationsentwurf v0.3 (HALT-A freigegeben: Stufe-1-Datenmodell festgelegt)
+**Stand:** 2026-12-08
+**Status:** Spezifikationsentwurf v0.4 (Stufe 1 gebaut; Nachtrag 1D: Mietvertrag-Maske, Staffelmiete, Kündigungsverzicht, Wizard-Umstellung)
 **Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
@@ -49,6 +49,9 @@ Umsatzsteuer-Behandlung und (nachgelagert) Betriebskostenabrechnung.
 7. **SEV hat immer genau einen Eigentümer/Unternehmer** — das Steuer-Flag am Objekt sitzt daher auch bei SEV auf der richtigen Ebene.
 8. **Ein aktiver Mietvertrag je Einheit** (harte DB-Regel, analog `uniq_aktiver_vertrag_je_einheit` beim `EigentumsVerhaeltnis`); Überlappungen werden nicht zugelassen. Ein Mieterwechsel ist ein neuer Vertrag.
 9. **Massenimport:** ZH/SEV-Zeilen ohne Steuerangabe werden abgewiesen (keine stille Default-Annahme).
+10. **(2026-12-08) Eingabemaske für den Mietvertrag** wird gebaut (§ 4.1a), **inklusive Staffelmiete** und **Kündigungsverzicht** (Höchstdauer 4 Jahre; bei Überschreitung eine **Warnung**, keine Sperre).
+11. **(2026-12-08) Der Objektanlage-Wizard wird für ZH/SEV auf Mietverträge umgestellt** (§ 9a): Schritt 8 erfasst für Mietobjekte Mietverträge statt Eigentumsverhältnisse; WEG bleibt unverändert.
+12. **(2026-12-08) Kontonummernbereich 50000–55999 (Kostenkonten des Musterkontenrahmens: Betriebskosten, Verwaltung, Instandhaltung) bleibt für ZH/SEV unverändert** (§ 5). Die neuen Konten für Miet-Erlöse, USt, Vorsteuer und Kaution sind damit noch **nicht** festgelegt (HALT-B).
 
 ---
 
@@ -140,6 +143,32 @@ Hinweis: DRF ruft `Model.clean()` nicht automatisch auf. `clean()` setzt das Obj
 >
 > Die Konsistenzwarnung zur Einheit (s. o.) liefert `konsistenz_warnungen()` (nicht blockierend; Serializer-Feld `warnungen`, Admin `messages.warning`). `mieter` und `einheit` sind nicht mehr änderbar, sobald ein Personenkonto existiert. Eine zeitraumbezogene Historie von `umsatzsteuer_option` (§ 10.4) wird jetzt nicht modelliert; Stufe 3 schreibt Option und Satz als Snapshot auf die Sollstellung und sperrt Änderungen nach der ersten Sollstellung.
 
+### 4.1a Staffelmiete und Kündigungsverzicht (Nachtrag 1D)
+
+**Kündigungsverzicht** — neue Felder am `Mietvertrag`:
+
+| Feld | Typ | Zweck |
+|---|---|---|
+| `vertragsabschluss` | `DateField(null=True, blank=True)` | Datum des Vertragsabschlusses; Fristbeginn für den Kündigungsverzicht (Fallback: `beginn`) |
+| `kuendigungsverzicht_bis` | `DateField(null=True, blank=True)` | Ende des beiderseitigen Kündigungsverzichts; leer = kein Verzicht |
+
+- Constraint `ck_mietvertrag_verzicht_nach_beginn`: `kuendigungsverzicht_bis` leer oder ≥ `beginn`.
+- **Warnung (nicht blockierend):** `kuendigungsverzicht_bis` > Fristbeginn + 4 Jahre → „Kündigungsverzicht überschreitet 4 Jahre ab Vertragsabschluss/-beginn; insbesondere bei Wohnraum kann die Klausel (teilweise) unwirksam sein — bitte rechtlich prüfen." Der Warntext nimmt keine Rechtsberatung vor; die Gewerbe-Ausnahme wird nicht automatisch unterschieden.
+
+**Staffelmiete** — eigenes Modell `Mietstaffel` (Erhöhungsstufen), `Mietvertrag.kaltmiete` bleibt die **Anfangsmiete** (gilt ab `beginn`):
+
+| Feld | Typ | Zweck |
+|---|---|---|
+| `mietvertrag` | `FK(Mietvertrag, CASCADE, related_name='staffeln')` | |
+| `gueltig_ab` | `DateField` | Stufenbeginn, muss > `Mietvertrag.beginn` sein |
+| `kaltmiete` | `DecimalField(10,2)`, ≥ 0 | neue absolute Kaltmiete (kein Prozentwert, § 557a Abs. 1 BGB: Betrag in Euro) |
+
+- Eine Staffelmiete liegt vor, sobald ≥ 1 `Mietstaffel` existiert (kein separates Flag, damit nichts auseinanderläuft). `unique (mietvertrag, gueltig_ab)`, Sortierung nach `gueltig_ab`.
+- Methode `Mietvertrag.kaltmiete_am(stichtag)` liefert die gültige Kaltmiete; Stufe 3 liest daraus und schreibt den Betrag als Snapshot auf die Sollstellung. Änderungen an Staffeln nach der ersten Sollstellung sperrt Stufe 3.
+- **Warnungen (nicht blockierend):** Abstand zwischen zwei Stufen (inkl. Beginn → 1. Stufe) < 12 Monate (§ 557a Abs. 2 BGB); Stufe nicht höher als die Vorstufe; Stufe liegt nach `ende`.
+- **Eine Quelle der Warnlogik:** reine Funktion `mietvertrag_vertragswarnungen(...)` im Backend; sie speist `Mietvertrag.konsistenz_warnungen()` und den zustandslosen Endpunkt `POST /api/v1/mietvertraege/warnungen/` (Live-Anzeige in Maske und Wizard, ohne Duplikat im Frontend).
+- Serializer: `staffeln` als verschachtelte, beschreibbare Liste; `warnungen` bleibt read-only.
+
 ### 4.2 `Personenkonto` für Mieter öffnen (`backend/apps/konten/models.py`)
 
 Heute: `objekt = FK(Objekt)`, `vertrag = OneToOneField(EigentumsVerhaeltnis)` (Pflicht), `eigentuemer = FK(Person)` (Pflicht), `kontonummer`, `status`, `archiviert_am`; `unique_together (objekt, kontonummer)`. Die Soll-Seite des Kontos wird heute über `HausgeldSollstellung.eigentumsverhaeltnis` gelesen (`backend/apps/konten/services/personenkonto_service.py`), die Haben-Seite über `Buchung.personenkonto`.
@@ -196,6 +225,8 @@ vorhanden). Nummern **Vorschlag** — final gegen den Kontenrahmen abstimmen:
 | `1576` *(o. Rahmen-Äquiv.)* | Abziehbare Vorsteuer 19 % | Vorsteuer aus Kostenrechnungen |
 | `1780` | USt-Zahllast / -Vorauszahlung | Verrechnungskonto Voranmeldung |
 | `16xx` | Mietkautionen (Treuhand) | Durchlaufposten, **nicht** erfolgswirksam |
+
+> **Festlegung 2026-12-08:** Die Kostenkonten im Bereich **50000–55999** (Betriebskosten 50100–50800, Verwaltung/Instandhaltung/Bank 55100–55905 des Musterkontenrahmens) bleiben für ZH/SEV **unverändert**. Offen (HALT-B) sind nur die neuen Konten der Tabelle (Erlöse Miete/NK, USt, Vorsteuer, Zahllast, Kaution).
 
 > Steuerfreie Miete bucht **ohne** USt-Konto (Brutto = Netto).
 > Erlös-/USt-Konten werden über `Buchungsart.erloeskonto_default_nr` bzw. den
@@ -317,6 +348,17 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
 
 ---
 
+## 9a. Objektanlage-Wizard für ZH/SEV (Nachtrag 1D)
+
+Ist: Schritt 8 („Verträge") legt in `abschliessen` für alle Objekttypen `EigentumsVerhaeltnis` + `Personenkonto` + `HausgeldHistorie` an (`backend/apps/prozesse/views.py`, Sub-Schritt 9). Ziel für ZH/SEV:
+
+- Schritt 8 heißt für ZH/SEV **„Mietverträge"**: je Einheit optional ein Mietvertrag (Mieter = bestehende Person, Beginn, Kaltmiete, NK-Vorauszahlung, Kaution, USt-Option mit Satz — nur wählbar, wenn das Objekt „mit Steuer" ist —, Vertragsabschluss, Kündigungsverzicht, Staffeln). Dieselben Formularfelder wie die Mietvertrag-Maske (gemeinsame Komponente).
+- `abschliessen` legt für ZH/SEV **keine** EV, **keine** `HausgeldHistorie` an, sondern je Eintrag `Mietvertrag` (Gate F2 über `clean()`) und das Mieterkonto über `personenkonto_fuer_mietvertrag_anlegen`. WEG unverändert (F8).
+- Entwürfe: Ein ZH/SEV-Entwurf mit Schritt-8-Daten im alten EV-Format (`hausgeld_eintraege`) wird abgewiesen („Schritt 8 bitte neu erfassen"); er wird nicht stillschweigend umgedeutet.
+- Randbefund: Die Review-Seite (`Step10_Review.tsx`) beschriftet ihre Abschnitte gegen die Schrittnummern verschoben; wird bei dieser Gelegenheit korrigiert.
+
+---
+
 ## 9. Anbindung bestehender Prozesse
 
 | Prozess | Anbindung |
@@ -355,6 +397,7 @@ Dies ist der aufwändigste Teil und sollte als **eigene Ausbaustufe** geplant we
    Steuer" für ZH/SEV erweitern (`umsatzsteuer_pflichtig`, § 4.0) und `versteuerung` (Soll/Ist, Vorbelegung Ist) — Wizard + Objekt-Bearbeitung; `Mietvertrag`
    ausbauen (Steuerfelder inkl. Objekt-Gate, Status); `Personenkonto` für Mieter
    öffnen (Migration + Constraints); Debitoren-Sicht/Filter; Sperren und Null-Sicherungen für Mieterkonten (Zahlungszuordnung, Debitorenliste), Massenimport mit Pflichtangabe für ZH/SEV.
+   **Stufe 1D (Nachtrag, 2026-12-08):** Mietvertrag-Maske mit Staffelmiete und Kündigungsverzicht (§ 4.1a), Wizard-Schritt 8 für ZH/SEV auf Mietverträge (§ 9a).
 2. **Stufe 2 — Kontenrahmen:** ZH/SEV-Musterkontenrahmen inkl. Miet-Erlös-, USt-,
    Vorsteuer-, Kautionskonten; Seed + Migration für Bestandsobjekte.
 3. **Stufe 3 — Miet-Sollstellung:** BA 015/016 aktivieren, Sollstellungslauf mit

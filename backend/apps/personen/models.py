@@ -7,6 +7,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import Q
 from apps.objekte.models import Einheit, Objekt
+from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
 
 
 class SEPAMandat(models.Model):
@@ -549,6 +550,15 @@ class Mietvertrag(models.Model):
         max_length=30, unique=True, blank=True,
         help_text='Wird automatisch vergeben: MV-<objektnummer>-<lfd4>.',
     )
+    vertragsabschluss = models.DateField(
+        null=True, blank=True,
+        help_text='Datum des Vertragsabschlusses; Fristbeginn für den Kündigungsverzicht '
+                  '(Fallback: Vertragsbeginn).',
+    )
+    kuendigungsverzicht_bis = models.DateField(
+        null=True, blank=True,
+        help_text='Ende des beiderseitigen Kündigungsverzichts; leer = kein Verzicht.',
+    )
 
     class Meta:
         verbose_name = 'Mietvertrag'
@@ -571,6 +581,11 @@ class Mietvertrag(models.Model):
                 fields=['einheit'],
                 condition=Q(ende__isnull=True),
                 name='uniq_aktiver_mietvertrag_je_einheit',
+            ),
+            models.CheckConstraint(
+                condition=Q(kuendigungsverzicht_bis__isnull=True)
+                | Q(kuendigungsverzicht_bis__gte=models.F('beginn')),
+                name='ck_mietvertrag_verzicht_nach_beginn',
             ),
         ]
 
@@ -620,11 +635,49 @@ class Mietvertrag(models.Model):
             )
         if self.ende and self.beginn and self.ende < self.beginn:
             fehler['ende'] = 'Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.'
+        if (
+            self.kuendigungsverzicht_bis and self.beginn
+            and self.kuendigungsverzicht_bis < self.beginn
+        ):
+            fehler['kuendigungsverzicht_bis'] = (
+                'Das Ende des Kündigungsverzichts darf nicht vor dem Vertragsbeginn liegen.'
+            )
         if fehler:
             raise ValidationError(fehler)
 
+    def kaltmiete_am(self, stichtag: date) -> Decimal:
+        """Gültige Kaltmiete zum Stichtag.
+
+        ``kaltmiete`` ist die Anfangsmiete (gilt ab ``beginn`` bis zur ersten Stufe,
+        ebenso für Stichtage vor ``beginn``); danach gilt die letzte Stufe mit
+        ``gueltig_ab <= stichtag``.
+        """
+        gueltig = self.kaltmiete
+        for stufe in sorted(self.staffeln.all(), key=lambda s: s.gueltig_ab):
+            if stufe.gueltig_ab <= stichtag:
+                gueltig = stufe.kaltmiete
+            else:
+                break
+        return gueltig
+
+    def vertragswarnungen(self) -> list[str]:
+        """Nicht blockierende Warnungen zu Kündigungsverzicht und Staffelmiete."""
+        staffeln = []
+        if not self._state.adding:
+            staffeln = [(s.gueltig_ab, s.kaltmiete) for s in self.staffeln.all()]
+        return mietvertrag_vertragswarnungen(
+            self.beginn, self.ende, self.vertragsabschluss,
+            self.kuendigungsverzicht_bis, self.kaltmiete, staffeln,
+        )
+
     def konsistenz_warnungen(self) -> list[str]:
-        """Nicht blockierende Hinweise zur Konsistenz von Vertrag und Einheit."""
+        """Nicht blockierende Hinweise zur Konsistenz von Vertrag und Einheit sowie Vertragsklauseln."""
+        warnungen = self._einheit_warnungen()
+        warnungen.extend(self.vertragswarnungen())
+        return warnungen
+
+    def _einheit_warnungen(self) -> list[str]:
+        """Konsistenz zwischen Umsatzsteuer-Option des Vertrags und der Einheit."""
         warnungen = []
         if not (self.umsatzsteuer_option and self.einheit_id):
             return warnungen
@@ -640,3 +693,35 @@ class Mietvertrag(models.Model):
                 'Wohnraumvermietung ist in der Regel nicht zulässig (§ 9 Abs. 2 UStG).'
             )
         return warnungen
+
+
+class Mietstaffel(models.Model):
+    """Erhöhungsstufe einer Staffelmiete (§ 557a BGB); `Mietvertrag.kaltmiete` bleibt die Anfangsmiete."""
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    mietvertrag = models.ForeignKey(
+        Mietvertrag, on_delete=models.CASCADE, related_name='staffeln'
+    )
+    gueltig_ab = models.DateField(help_text='Stufenbeginn; muss nach dem Vertragsbeginn liegen.')
+    kaltmiete = models.DecimalField(
+        max_digits=10, decimal_places=2, validators=[MinValueValidator(Decimal('0'))],
+        help_text='Neue absolute Kaltmiete (Betrag in Euro, kein Prozentwert).',
+    )
+
+    class Meta:
+        verbose_name = 'Mietstaffel'
+        verbose_name_plural = 'Mietstaffeln'
+        ordering = ['gueltig_ab']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(kaltmiete__gte=0),
+                name='ck_mietstaffel_kaltmiete_nicht_negativ',
+            ),
+            models.UniqueConstraint(
+                fields=['mietvertrag', 'gueltig_ab'],
+                name='uniq_mietstaffel_je_vertrag_datum',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.mietvertrag_id} — {self.kaltmiete} € ab {self.gueltig_ab}"

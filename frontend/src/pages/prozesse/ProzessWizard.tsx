@@ -23,6 +23,8 @@ import { Step04_Einheiten } from './steps/Step04_Einheiten'
 import { Step06_Bankkonten } from './steps/Step06_Bankkonten'
 import { Step07_Kontenrahmen } from './steps/Step07_Kontenrahmen'
 import { Step08_Vertraege } from './steps/Step08_Vertraege'
+import { Step08_Mietvertraege } from './steps/Step08_Mietvertraege'
+import { istMietobjekt } from './steps/mietvertraegeSchritt'
 import { Step09_Freigabelimits } from './steps/Step09_Freigabelimits'
 import { Step10_Review } from './steps/Step10_Review'
 
@@ -47,6 +49,12 @@ const STEP_LABELS: { nr: number; bezeichnung: string }[] = [
   { nr: 9,  bezeichnung: 'Freigabelimits' },
   { nr: 10, bezeichnung: 'Review & Aktivierung' },
 ]
+
+// ZH/SEV: Schritt 8 erfasst Mietverträge statt Eigentumsverhältnisse (Spec 9a);
+// das Backend (SCHRITT_DEFINITIONEN/schritt_definitionen) führt dieselbe Bezeichnung.
+const STEP_LABELS_MIETOBJEKT = STEP_LABELS.map(s =>
+  s.nr === 8 ? { ...s, bezeichnung: 'Mietverträge' } : s,
+)
 
 const EW_STEP_LABELS: { nr: number; bezeichnung: string }[] = [
   { nr: 1, bezeichnung: 'Einheit & Stichtag' },
@@ -218,7 +226,8 @@ export function ProzessWizard() {
     objekt_id: aktiverProzess?.objekt,
   } as Record<string, unknown>
   const isEw = aktiverProzess?.prozess_typ === 'eigentuemerwechsel'
-  const stepLabels = isEw ? EW_STEP_LABELS : STEP_LABELS
+  const mietobjekt = !isEw && istMietobjekt(stepsData)
+  const stepLabels = isEw ? EW_STEP_LABELS : mietobjekt ? STEP_LABELS_MIETOBJEKT : STEP_LABELS
   const totalSteps = stepLabels.length
 
   function getStepInitialData(nr: number): Record<string, unknown> {
@@ -338,7 +347,9 @@ export function ProzessWizard() {
         5:  <Step04_Einheiten        key={5}  {...stepProps} />,
         6:  <Step06_Bankkonten       key={6}  {...stepProps} />,
         7:  <Step07_Kontenrahmen     key={7}  {...stepProps} />,
-        8:  <Step08_Vertraege        key={8}  {...stepProps} />,
+        8:  mietobjekt
+          ? <Step08_Mietvertraege    key={8}  {...stepProps} />
+          : <Step08_Vertraege        key={8}  {...stepProps} />,
         9:  <Step09_Freigabelimits   key={9}  {...stepProps} />,
         10: <Step10_Review           key={10} {...stepProps} />,
       }

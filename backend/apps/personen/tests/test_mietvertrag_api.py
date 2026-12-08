@@ -178,6 +178,28 @@ class MietvertragApiTest(TestCase):
         self.assertEqual(len(daten), 1)
         self.assertEqual(daten[0]['vertragsnummer'], 'MV-MA001-0001')
 
+    def test_filter_mieter(self):
+        andere = _mieter('Anderer')
+        self._post(_einheit(self.zh))
+        self._post(_einheit(self.zh, nr='2'), mieter=str(andere.id))
+        resp = self.client.get(URL, {'mieter': str(andere.id)})
+        daten = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual(len(daten), 1)
+        self.assertEqual(str(daten[0]['mieter']), str(andere.id))
+        resp = self.client.get(URL, {'mieter': str(self.mieter.id)})
+        daten = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        self.assertEqual([d['einheit_nr'] for d in daten], ['1'])
+
+    def test_anzeigefelder_read_only(self):
+        einheit = _einheit(self.zh)
+        resp = self._post(einheit, mieter_name='Hacker', objekt_nummer='X')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data['mieter_name'], 'Mieter')
+        self.assertEqual(resp.data['einheit_nr'], '1')
+        self.assertEqual(resp.data['objekt_id'], str(self.zh.id))
+        self.assertEqual(resp.data['objekt_bezeichnung'], 'Obj MA001')
+        self.assertEqual(resp.data['objekt_nummer'], 'MA001')
+
 
 class MietvertragAdminTest(TestCase):
 

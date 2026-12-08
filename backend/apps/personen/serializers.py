@@ -1,8 +1,14 @@
 import copy
+from decimal import Decimal
+
+from django.db import transaction
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
-from .models import Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag
+from .models import (
+    Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel,
+)
+from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
 
 
 class SEPAMandatSerializer(serializers.ModelSerializer):
@@ -97,7 +103,21 @@ class EigentumsVerhaeltnisSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
+class MietstaffelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Mietstaffel
+        fields = ['id', 'gueltig_ab', 'kaltmiete']
+        read_only_fields = ['id']
+
+
 class MietvertragSerializer(serializers.ModelSerializer):
+    staffeln = MietstaffelSerializer(many=True, required=False)
+    # Reine Anzeigefelder (read-only), analog EigentumsVerhaeltnisSerializer.
+    mieter_name = serializers.CharField(source='mieter.name', read_only=True)
+    einheit_nr = serializers.CharField(source='einheit.einheit_nr', read_only=True)
+    objekt_id = serializers.UUIDField(source='einheit.objekt_id', read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='einheit.objekt.bezeichnung', read_only=True)
+    objekt_nummer = serializers.CharField(source='einheit.objekt.objektnummer', read_only=True)
     warnungen = serializers.SerializerMethodField()
     personenkonto_id = serializers.SerializerMethodField()
     personenkonto_nr = serializers.SerializerMethodField()
@@ -129,12 +149,14 @@ class MietvertragSerializer(serializers.ModelSerializer):
         fängt die DB-Constraints vorab ab, damit sie nicht als 500 durchschlagen.
         """
         attrs = super().validate(attrs)
+        # `staffeln` ist die Reverse-Relation und nicht Teil des Vertragsstands.
+        vertrag_attrs = {k: v for k, v in attrs.items() if k != 'staffeln'}
         if self.instance is not None:
             merged = copy.copy(self.instance)
-            for feld, wert in attrs.items():
+            for feld, wert in vertrag_attrs.items():
                 setattr(merged, feld, wert)
         else:
-            merged = Mietvertrag(**attrs)
+            merged = Mietvertrag(**vertrag_attrs)
 
         fehler = {}
         try:
@@ -146,6 +168,8 @@ class MietvertragSerializer(serializers.ModelSerializer):
             fehler.setdefault('ende', ['Für einen gekündigten oder beendeten Vertrag ist ein Vertragsende erforderlich.'])
         if merged.ende and merged.beginn and merged.ende < merged.beginn:
             fehler.setdefault('ende', ['Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.'])
+
+        self._pruefe_staffeln(attrs, merged, fehler)
 
         if merged.ende is None and merged.einheit_id:
             andere = Mietvertrag.objects.filter(einheit_id=merged.einheit_id, ende__isnull=True)
@@ -163,3 +187,85 @@ class MietvertragSerializer(serializers.ModelSerializer):
         if fehler:
             raise serializers.ValidationError(fehler)
         return attrs
+
+    def _pruefe_staffeln(self, attrs, merged, fehler):
+        """Blockierende Staffelprüfung: Stufe nach Beginn, keine doppelten Stichtage.
+
+        Ohne `staffeln` im Payload werden bei einer Änderung die bestehenden Stufen
+        gegen den neuen Beginn geprüft.
+        """
+        if 'staffeln' in attrs:
+            stufen = [(s['gueltig_ab'], s['kaltmiete']) for s in attrs['staffeln']]
+        elif self.instance is not None:
+            stufen = [(s.gueltig_ab, s.kaltmiete) for s in self.instance.staffeln.all()]
+        else:
+            stufen = []
+
+        meldungen = []
+        gesehen = set()
+        for gueltig_ab, kaltmiete in stufen:
+            if merged.beginn and gueltig_ab <= merged.beginn:
+                meldungen.append(
+                    f'Staffel ab {gueltig_ab.isoformat()}: Die Stufe muss nach dem '
+                    'Vertragsbeginn liegen.'
+                )
+            if gueltig_ab in gesehen:
+                meldungen.append(
+                    f'Staffel ab {gueltig_ab.isoformat()}: Das Datum ist mehrfach vergeben.'
+                )
+            gesehen.add(gueltig_ab)
+            if kaltmiete < 0:
+                meldungen.append(
+                    f'Staffel ab {gueltig_ab.isoformat()}: Die Kaltmiete darf nicht negativ sein.'
+                )
+        if meldungen:
+            fehler['staffeln'] = meldungen
+
+    @staticmethod
+    def _staffeln_ersetzen(vertrag, staffeln):
+        vertrag.staffeln.all().delete()
+        Mietstaffel.objects.bulk_create(
+            [Mietstaffel(mietvertrag=vertrag, **stufe) for stufe in staffeln]
+        )
+        # Prefetch-Cache verwerfen, damit Antwort und Warnungen den neuen Stand zeigen.
+        getattr(vertrag, '_prefetched_objects_cache', {}).pop('staffeln', None)
+
+    @transaction.atomic
+    def create(self, validated_data):
+        staffeln = validated_data.pop('staffeln', [])
+        vertrag = super().create(validated_data)
+        self._staffeln_ersetzen(vertrag, staffeln)
+        return vertrag
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        staffeln = validated_data.pop('staffeln', None)
+        vertrag = super().update(instance, validated_data)
+        if staffeln is not None:
+            self._staffeln_ersetzen(vertrag, staffeln)
+        return vertrag
+
+
+class MietvertragWarnungenEingabeSerializer(serializers.Serializer):
+    """Eingabe des zustandslosen Warnungen-Endpunkts (keine Persistenz)."""
+
+    class StufeSerializer(serializers.Serializer):
+        gueltig_ab = serializers.DateField()
+        kaltmiete = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0'))
+
+    beginn = serializers.DateField()
+    ende = serializers.DateField(required=False, allow_null=True)
+    vertragsabschluss = serializers.DateField(required=False, allow_null=True)
+    kuendigungsverzicht_bis = serializers.DateField(required=False, allow_null=True)
+    kaltmiete = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal('0'), required=False, allow_null=True,
+    )
+    staffeln = StufeSerializer(many=True, required=False)
+
+    def warnungen(self):
+        daten = self.validated_data
+        return mietvertrag_vertragswarnungen(
+            daten['beginn'], daten.get('ende'), daten.get('vertragsabschluss'),
+            daten.get('kuendigungsverzicht_bis'), daten.get('kaltmiete'),
+            [(s['gueltig_ab'], s['kaltmiete']) for s in daten.get('staffeln', [])],
+        )

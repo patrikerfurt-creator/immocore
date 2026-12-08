@@ -19,6 +19,7 @@ from .serializers import (
     PersonSerializer, PersonListSerializer,
     SEPAMandatSerializer, EigentumsVerhaeltnisSerializer,
     HausgeldHistorieSerializer, MietvertragSerializer,
+    MietvertragWarnungenEingabeSerializer,
 )
 
 ANREDE_WERTE = {'Herr', 'Frau', 'Eheleute', 'Herren', 'Damen', 'Herr und Frau', 'Firma', ''}
@@ -553,14 +554,24 @@ class MietvertragViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = Mietvertrag.objects.select_related(
             'einheit__objekt', 'mieter', 'personenkonto',
-        )
+        ).prefetch_related('staffeln')
         einheit_id = self.request.query_params.get('einheit')
         if einheit_id:
             qs = qs.filter(einheit_id=einheit_id)
         objekt_id = self.request.query_params.get('objekt')
         if objekt_id:
             qs = qs.filter(einheit__objekt_id=objekt_id)
+        mieter_id = self.request.query_params.get('mieter')
+        if mieter_id:
+            qs = qs.filter(mieter_id=mieter_id)
         return qs
+
+    @action(detail=False, methods=['post'], url_path='warnungen')
+    def warnungen(self, request):
+        """Zustandslose Live-Warnungen (Kündigungsverzicht, Staffelmiete); schreibt nichts in die DB."""
+        eingabe = MietvertragWarnungenEingabeSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        return Response({'warnungen': eingabe.warnungen()})
 
     def perform_create(self, serializer):
         """Vertrag speichern und in ZH/SEV-Objekten das Mieterkonto anlegen (eine Transaktion).

@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { personenApi } from '../../api/personen'
+import { mietvertraegeApi } from '../../api/mietvertraege'
+import { formatEuro } from '../mietvertraege/mietvertragFormular'
 import { PersonForm } from './PersonForm'
 import { Button } from '../../components/ui/Button'
 import { PortalZugangKarte } from './PortalZugangKarte'
@@ -22,6 +24,12 @@ export function PersonDetail() {
   const { data: evs } = useQuery({
     queryKey: ['eigentumsverhaeltnisse', id],
     queryFn: () => personenApi.eigentumsverhaeltnisse({ person: id! }),
+    enabled: !!id,
+  })
+
+  const { data: mietvertraege } = useQuery({
+    queryKey: ['mietvertraege', { mieter: id }],
+    queryFn: () => mietvertraegeApi.list({ mieter: id! }),
     enabled: !!id,
   })
 
@@ -141,6 +149,47 @@ export function PersonDetail() {
               aktuellId={person.zustellungsbevollmaechtigter}
               aktuellName={person.zustellungsbevollmaechtigter_name}
             />
+          )}
+
+          {/* Mietverträge (nur lesend; nur sichtbar, wenn die Person welche hat) */}
+          {mietvertraege && mietvertraege.length > 0 && (
+            <div className="md:col-span-2 rounded-lg border border-gray-200 p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+                Mietverträge
+              </h2>
+              <table className="w-full text-sm">
+                <thead className="border-b border-gray-100">
+                  <tr>
+                    <th className="text-left py-2 pr-4 font-medium text-gray-600">Objekt / Einheit</th>
+                    <th className="text-left py-2 pr-4 font-medium text-gray-600">Vertragsnummer</th>
+                    <th className="text-left py-2 pr-4 font-medium text-gray-600">Beginn</th>
+                    <th className="text-left py-2 pr-4 font-medium text-gray-600">Ende</th>
+                    <th className="text-left py-2 pr-4 font-medium text-gray-600">Status</th>
+                    <th className="text-right py-2 font-medium text-gray-600">Kaltmiete</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mietvertraege.map(mv => (
+                    <tr key={mv.id} className="border-b border-gray-50">
+                      <td className="py-2 pr-4 text-gray-800">
+                        {mv.objekt_bezeichnung}
+                        {mv.objekt_nummer ? (
+                          <span className="text-gray-400"> ({mv.objekt_nummer})</span>
+                        ) : null}
+                        <span className="text-gray-600"> · Einheit {mv.einheit_nr}</span>
+                      </td>
+                      <td className="py-2 pr-4 font-mono text-gray-700">{mv.vertragsnummer || '–'}</td>
+                      <td className="py-2 pr-4 text-gray-600">{mv.beginn}</td>
+                      <td className="py-2 pr-4 text-gray-600">{mv.ende || '–'}</td>
+                      <td className="py-2 pr-4 text-gray-600">
+                        {{ aktiv: 'aktiv', gekuendigt: 'gekündigt', beendet: 'beendet' }[mv.status]}
+                      </td>
+                      <td className="py-2 text-right text-gray-800">{formatEuro(mv.kaltmiete)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {/* Verknüpfte Objekte */}

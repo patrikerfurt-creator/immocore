@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
-from .models import SEPAMandat, Person, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag
+from .models import SEPAMandat, Person, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel
 
 
 class PersonAdminForm(forms.ModelForm):
@@ -57,8 +57,15 @@ class HausgeldHistorieAdmin(admin.ModelAdmin):
     ordering = ['-gueltig_ab']
 
 
+class MietstaffelInline(admin.TabularInline):
+    model = Mietstaffel
+    extra = 0
+    ordering = ['gueltig_ab']
+
+
 @admin.register(Mietvertrag)
 class MietvertragAdmin(admin.ModelAdmin):
+    inlines = [MietstaffelInline]
     list_display = [
         'vertragsnummer', 'mieter', 'einheit', 'beginn', 'ende', 'kaltmiete',
         'status', 'umsatzsteuer_option',
@@ -82,5 +89,17 @@ class MietvertragAdmin(admin.ModelAdmin):
                     'Mieterkonto konnte nicht angelegt werden: ' + '; '.join(exc.messages),
                     level=messages.ERROR,
                 )
-        for warnung in obj.konsistenz_warnungen():
-            self.message_user(request, warnung, level=messages.WARNING)
+        self._warne(request, obj.konsistenz_warnungen())
+
+    def save_related(self, request, form, formsets, change):
+        """Speichert die Staffel-Inlines und warnt danach erneut mit dem neuen Staffelstand."""
+        super().save_related(request, form, formsets, change)
+        self._warne(request, form.instance.konsistenz_warnungen())
+
+    def _warne(self, request, warnungen):
+        """Gibt Warnungen aus; je Request wird jeder Text nur einmal gemeldet."""
+        schon = request.__dict__.setdefault('_mietvertrag_warnungen_gemeldet', set())
+        for warnung in warnungen:
+            if warnung not in schon:
+                schon.add(warnung)
+                self.message_user(request, warnung, level=messages.WARNING)

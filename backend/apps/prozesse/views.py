@@ -17,6 +17,7 @@ from apps.konten.models import Konto
 from apps.konten.services import abrechnungsarten_anlegen, kontenrahmen_anlegen, ruecklagen_konten_anlegen
 from .models import Prozess
 from .serializers import ProzessSerializer
+from .services.objekt_anlage_mietvertraege import mietvertraege_aus_wizard_anlegen
 from .validators import ObjektAnlageValidator, ermittle_steuerfelder
 
 try:
@@ -106,6 +107,19 @@ SCHRITT_DEFINITIONEN = {
 
 ZH_SEV_TYPEN = ['mieterwechsel']
 
+# Objektanlage ZH/SEV: Schritt 8 erfasst Mietverträge statt Eigentumsverhältnisse (Spec 9a).
+MIETVERTRAG_SCHRITT_8 = {'bezeichnung': 'Mietverträge', 'typ': 'mietvertraege'}
+
+
+def schritt_definitionen(prozess) -> dict:
+    """Schrittdefinitionen des Prozesses; bei der Objektanlage ZH/SEV mit Schritt 8 „Mietverträge“."""
+    defs = SCHRITT_DEFINITIONEN.get(prozess.prozess_typ, {})
+    if prozess.prozess_typ == 'objekt_anlegen':
+        objekt_typ = ((prozess.steps_data or {}).get('1') or {}).get('objekt_typ')
+        if objekt_typ in ('ZH', 'SEV'):
+            return {**defs, 8: MIETVERTRAG_SCHRITT_8}
+    return defs
+
 FREIGABE_STANDARD = [
     {'bis': 500,   'rolle': 'auto',             'frist_tage': 0, 'beschreibung': 'Automatische Freigabe'},
     {'bis': 5000,  'rolle': 'objektmanager',    'frist_tage': 3, 'beschreibung': 'Objektmanager-Freigabe'},
@@ -148,7 +162,7 @@ class ProzessViewSet(viewsets.ModelViewSet):
     def schritte(self, request, pk=None):
         """Liefert Schrittdefinition + aktuellen Fortschritt."""
         prozess = self.get_object()
-        defs = SCHRITT_DEFINITIONEN.get(prozess.prozess_typ, {})
+        defs = schritt_definitionen(prozess)
         return Response({
             'prozess_typ': prozess.prozess_typ,
             'gesamt_schritte': len(defs),
@@ -210,7 +224,7 @@ class ProzessViewSet(viewsets.ModelViewSet):
         """
         prozess = self.get_object()
         nr_int = int(nr)
-        defs = SCHRITT_DEFINITIONEN.get(prozess.prozess_typ, {})
+        defs = schritt_definitionen(prozess)
         step_def = defs.get(nr_int)
         if not step_def:
             return Response({'error': f'Schritt {nr} nicht gefunden'}, status=404)
@@ -231,7 +245,7 @@ class ProzessViewSet(viewsets.ModelViewSet):
         daten = request.data.get('daten', {})
         if prozess.prozess_typ == 'objekt_anlegen':
             validator = ObjektAnlageValidator()
-            errors = validator.validate_step(nr_int, daten)
+            errors = validator.validate_step(nr_int, daten, prozess.steps_data or {})
             if errors:
                 return Response({'errors': errors}, status=400)
 
@@ -560,6 +574,12 @@ class ProzessViewSet(viewsets.ModelViewSet):
             return Response({'errors': steuer_fehler}, status=400)
         umsatzsteuer_pflichtig, versteuerung = ermittle_steuerfelder(step1)
 
+        # Schritt 8: ZH/SEV = Mietverträge (alte EV-Entwürfe werden abgewiesen, nicht umgedeutet),
+        # WEG = Eigentumsverhältnisse (nur ein Mietvertrags-Format wird abgewiesen).
+        vertrag_fehler = ObjektAnlageValidator().validate_step(8, step8, sd)
+        if vertrag_fehler:
+            return Response({'errors': vertrag_fehler}, status=400)
+
         try:
             with transaction.atomic():
                 # Sub-Schritt 1: Objekt anlegen
@@ -668,14 +688,22 @@ class ProzessViewSet(viewsets.ModelViewSet):
                             },
                         )
 
-                # Sub-Schritt 9: Verträge + Hausgeld-Historien aus Wizard-Schritt 8
+                # Sub-Schritt 9: Verträge aus Wizard-Schritt 8.
+                # ZH/SEV: Mietverträge + Mieterkonten (keine EV, keine Hausgeld-Historie);
+                # WEG: Eigentumsverhältnisse + Hausgeld-Historien (unverändert).
                 from apps.personen.models import EigentumsVerhaeltnis as EV, HausgeldHistorie
                 from apps.konten.models import Abrechnungsart
                 from apps.konten.services import personenkonto_anlegen
 
                 einheit_by_nr = {e.einheit_nr: e for e, _ in einheit_objects}
 
-                for vdata in step8.get('vertraege', []):
+                if objekt.objekt_typ == 'WEG':
+                    ev_vertraege = step8.get('vertraege', [])
+                else:
+                    mietvertraege_aus_wizard_anlegen(einheit_by_nr, step8.get('vertraege', []))
+                    ev_vertraege = []
+
+                for vdata in ev_vertraege:
                     einheit_nr_v  = vdata.get('einheit_nr', '')
                     person_id_v   = vdata.get('person_id')
                     beginn_str_v  = vdata.get('beginn', '')
