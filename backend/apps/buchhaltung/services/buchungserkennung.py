@@ -239,7 +239,7 @@ Antworte NUR mit einem JSON-Objekt (kein Markdown) in diesem Format:
 
     try:
         client = anthropic.Anthropic(api_key=api_key)
-        model = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+        model = settings.ANTHROPIC_MODEL
         message = client.messages.create(
             model=model,
             max_tokens=512,
