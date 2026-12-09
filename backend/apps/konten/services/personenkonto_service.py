@@ -26,18 +26,72 @@ def sollstellungen_fuer(personenkonto):
     Zentrale Auflösung Personenkonto -> Sollstellungen (Nebenbuch).
 
     Eigentümerkonto: alle `HausgeldSollstellung` seines Eigentumsverhältnisses.
-    Mieterkonto (`vertrag_id` ist None): leeres QuerySet — Sollstellungen
-    hängen in Stufe 1 ausschließlich an Eigentumsverhältnissen; ein Filter
-    `eigentumsverhaeltnis=None` würde zu `IS NULL` und damit zu falschen
-    Treffern führen.
+    Mieterkonto (`vertrag_id` ist None): alle `MietSollstellung` seines Mietvertrags
+    (auch stornierte) — ein anderes Modell als beim Eigentümerkonto. Ein Filter
+    `eigentumsverhaeltnis=None` würde zu `IS NULL` und damit zu falschen Treffern
+    führen; deshalb gibt es nie Hausgeld-Zeilen für Mieterkonten.
     """
-    from apps.buchhaltung.models import HausgeldSollstellung
+    from apps.buchhaltung.models import HausgeldSollstellung, MietSollstellung
 
     if personenkonto.vertrag_id:
         return HausgeldSollstellung.objects.filter(
             eigentumsverhaeltnis_id=personenkonto.vertrag_id
         )
+    if personenkonto.mietvertrag_id:
+        return MietSollstellung.objects.filter(mietvertrag_id=personenkonto.mietvertrag_id)
     return HausgeldSollstellung.objects.none()
+
+
+def miet_sollstellung_detail(personenkonto, sollstellung_id) -> dict | None:
+    """
+    Detail einer Miet-Sollstellung eines Mieterkontos (Positionen netto/USt/brutto).
+
+    Gibt None zurück, wenn die Sollstellung nicht zu diesem Konto gehört (oder die ID
+    keine UUID ist) — die Ansicht macht daraus 404.
+    """
+    from apps.buchhaltung.models import MietSollstellung
+
+    if not personenkonto.mietvertrag_id:
+        return None
+    try:
+        ss_uuid = UUID(str(sollstellung_id))
+    except ValueError:
+        return None
+    ss = (
+        MietSollstellung.objects
+        .filter(mietvertrag_id=personenkonto.mietvertrag_id, pk=ss_uuid)
+        .prefetch_related('positionen__ba', 'positionen__erloeskonto')
+        .first()
+    )
+    if ss is None:
+        return None
+    positionen = [{
+        'id': str(p.id),
+        'ba': p.ba.kuerzel,
+        'ba_bezeichnung': p.ba.bezeichnung,
+        'erloeskonto': p.erloeskonto.kontonummer,
+        'erloeskonto_name': p.erloeskonto.kontoname,
+        'netto': float(p.netto),
+        'ust_satz': float(p.ust_satz) if p.ust_satz is not None else None,
+        'ust_betrag': float(p.ust_betrag),
+        'brutto': float(p.brutto),
+        'betrag': float(p.brutto),
+        'ist_betrag_split': float(p.ist_betrag_split),
+    } for p in sorted(ss.positionen.all(), key=lambda p: p.ba.nr)]
+    return {
+        'opos_nr': ss.opos_nr,
+        'periode': str(ss.periode),
+        'leistung_von': str(ss.leistung_von),
+        'leistung_bis': str(ss.leistung_bis),
+        'buchungsmethode': ss.buchungsmethode,
+        'summe_netto': float(ss.summe_netto),
+        'summe_ust': float(ss.summe_ust),
+        'summe_brutto': float(ss.summe_brutto),
+        'soll_betrag': float(ss.summe_brutto),
+        'ist_betrag': float(ss.ist_betrag),
+        'status': ss.status,
+        'positionen': positionen,
+    }
 
 
 def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = None) -> dict[UUID, dict]:
@@ -60,10 +114,11 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
     `soll_je_typ` ist `{sollstellungs_typ: Decimal}` — dieselbe Soll-Query,
     zusätzlich nach Typ gruppiert.
     """
-    from apps.buchhaltung.models import Buchung, HausgeldSollstellung
+    from apps.buchhaltung.models import Buchung, HausgeldSollstellung, MietSollstellung
 
     personenkonten = list(personenkonten)
     ev_ids = [pk.vertrag_id for pk in personenkonten if pk.vertrag_id]
+    mv_ids = [pk.mietvertrag_id for pk in personenkonten if pk.mietvertrag_id]
     pk_ids = [pk.id for pk in personenkonten]
 
     # Soll aus Nebenbuch: Summe der nicht-stornierten Sollstellungen je EV
@@ -94,10 +149,31 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
             zeile['sollstellungs_typ']
         ] = zeile['s']
 
-    # Haben aus Buchungen (Zahlungseingänge)
+    # Mieterkonten: Soll = Brutto der nicht stornierten Miet-Sollstellungen, Haben = ist_betrag.
+    soll_per_mv: dict = {}
+    haben_per_mv: dict = {}
+    soll_je_typ_per_mv: dict = {}
+    if mv_ids:
+        ms_qs = MietSollstellung.objects.filter(mietvertrag_id__in=mv_ids, storniert_am__isnull=True)
+        if wirtschaftsjahr_id:
+            from apps.objekte.models import Wirtschaftsjahr
+            try:
+                wj_ms = Wirtschaftsjahr.objects.get(pk=wirtschaftsjahr_id)
+                ms_qs = ms_qs.filter(periode__year=wj_ms.jahr)
+            except Wirtschaftsjahr.DoesNotExist:
+                pass
+        for zeile in ms_qs.values('mietvertrag_id', 'typ').annotate(s=Sum('summe_brutto'), i=Sum('ist_betrag')):
+            mv = zeile['mietvertrag_id']
+            soll_per_mv[mv] = soll_per_mv.get(mv, Decimal('0')) + zeile['s']
+            haben_per_mv[mv] = haben_per_mv.get(mv, Decimal('0')) + zeile['i']
+            soll_je_typ_per_mv.setdefault(mv, {})[zeile['typ']] = zeile['s']
+
+    # Haben aus Buchungen (Zahlungseingänge). Buchungen mit `miet_sollstellung` (Sachbuchungen
+    # und Storno-Gegenbuchungen einer Miet-Sollstellung) sind keine Zahlungen.
     haben_qs = (
         Buchung.objects
-        .filter(personenkonto_id__in=pk_ids, soll_konto__isnull=False, parent_buchung__isnull=True)
+        .filter(personenkonto_id__in=pk_ids, soll_konto__isnull=False, parent_buchung__isnull=True,
+                miet_sollstellung__isnull=True)
         .exclude(status='storniert')
     )
     if wirtschaftsjahr_id:
@@ -108,6 +184,16 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
 
     ergebnis: dict[UUID, dict] = {}
     for pk in personenkonten:
+        if pk.mietvertrag_id and not pk.vertrag_id:
+            soll = soll_per_mv.get(pk.mietvertrag_id) or Decimal('0')
+            haben = haben_per_mv.get(pk.mietvertrag_id) or Decimal('0')
+            ergebnis[pk.id] = {
+                'soll': soll,
+                'haben': haben,
+                'saldo': haben - soll,
+                'soll_je_typ': soll_je_typ_per_mv.get(pk.mietvertrag_id, {}),
+            }
+            continue
         soll  = soll_per_ev.get(pk.vertrag_id) or Decimal('0')
         haben = haben_per_pk.get(pk.id) or Decimal('0')
         ergebnis[pk.id] = {
@@ -117,6 +203,41 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
             'soll_je_typ': soll_je_typ_per_ev.get(pk.vertrag_id, {}),
         }
     return ergebnis
+
+
+def _miet_eintraege(ss_qs) -> list[dict]:
+    """Kontoauszug-Zeilen eines Mieterkontos: je Miet-Sollstellung eine Zeile (Brutto im Soll).
+
+    Die Zeile trägt zusätzlich Netto/USt/Brutto. `haben` ist der auf diesen Posten
+    zugeordnete `ist_betrag` (Nebenbuch) — bis Stufe 4 immer leer. Stornierte
+    Sollstellungen werden mit `storniert=True` ausgeliefert und wirken nicht auf den Saldo.
+    """
+    eintraege = []
+    for ss in ss_qs:
+        ist_storniert = ss.storniert_am is not None
+        eintraege.append({
+            '_datum': ss.periode,
+            '_sort2': ss.erstellt_am,
+            'id': str(ss.id),
+            'typ': 'sollstellung',
+            'opos_nr': ss.opos_nr,
+            'bu_nr': ss.opos_nr,
+            'buchungsdatum': str(ss.periode),
+            'buchungstext': f"Miete {ss.periode.strftime('%m/%Y')}",
+            'soll': float(ss.summe_brutto),
+            'haben': float(ss.ist_betrag) if ss.ist_betrag else None,
+            'netto': float(ss.summe_netto),
+            'ust': float(ss.summe_ust),
+            'brutto': float(ss.summe_brutto),
+            'buchungsmethode': ss.buchungsmethode,
+            'hat_detail': len(ss.positionen.all()) > 0,
+            'status': 'storniert' if ist_storniert else ss.status,
+            'ist_betrag': float(ss.ist_betrag),
+            'storniert': ist_storniert,
+            'storniert_am': ss.storniert_am.date().isoformat() if ist_storniert else None,
+            'storniert_grund': ss.storniert_grund or None,
+        })
+    return eintraege
 
 
 def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
@@ -133,6 +254,10 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     Vorzeichen aus Eigentümersicht: negativer Saldo = Rückstand,
     positiver Saldo = Guthaben.
 
+    Mieterkonten (Stufe 3c): je `MietSollstellung` eine Zeile mit Netto/USt/Brutto
+    (Soll = Brutto, Haben = `ist_betrag`); Zeilen und Saldo kommen aus dem Nebenbuch,
+    nicht aus den Sachbuchungen der Sollstellung (siehe Modul-Docstring).
+
     Extrahiert aus `PersonenkontoViewSet.kontoauszug` (reines Refactoring, keine
     Verhaltensänderung): die Ansicht liefert exakt dieses Dict, und der
     Mahnschreiben-Kontoauszug (`apps.korrespondenz`) nutzt dieselben Daten
@@ -141,14 +266,19 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     from apps.buchhaltung.models import Buchung
 
     wj_id = wirtschaftsjahr_id
+    ist_mieter = bool(pk_obj.mietvertrag_id) and not pk_obj.vertrag_id
 
     # --- Soll-Seite: Sollstellungen aus Nebenbuch (inkl. Storni) ---
-    ss_qs = (
-        sollstellungen_fuer(pk_obj)
-        .select_related('sollstellungslauf')
-        .prefetch_related('splits')
-        .order_by('periode', 'erstellt_am')
-    )
+    ss_qs = sollstellungen_fuer(pk_obj)
+    if ist_mieter:
+        ss_qs = ss_qs.prefetch_related('positionen').order_by('periode', 'erstellt_am')
+    else:
+        ss_qs = (
+            ss_qs
+            .select_related('sollstellungslauf')
+            .prefetch_related('splits')
+            .order_by('periode', 'erstellt_am')
+        )
     if wj_id:
         from apps.objekte.models import Wirtschaftsjahr
         try:
@@ -158,18 +288,26 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
             pass
 
     # --- Haben-Seite: Zahlungseingänge (Buchungen) ---
-    haben_qs = (
-        Buchung.objects
-        .filter(personenkonto=pk_obj, soll_konto__isnull=False, parent_buchung__isnull=True)
-        .exclude(status='storniert')
-    )
-    if wj_id:
-        haben_qs = haben_qs.filter(wirtschaftsjahr_id=wj_id)
-    haben_qs = haben_qs.order_by('buchungsdatum', 'erstellt_am')
+    # Buchungen mit `miet_sollstellung` (Sachbuchungen/Storno-Gegenbuchungen einer
+    # Miet-Sollstellung) sind keine Zahlungen. Mieterkonten: die Haben-Seite ist der
+    # `ist_betrag` je Sollstellung (Nebenbuch), nicht die Sachbuchung.
+    if ist_mieter:
+        haben_qs = Buchung.objects.none()
+    else:
+        haben_qs = (
+            Buchung.objects
+            .filter(personenkonto=pk_obj, soll_konto__isnull=False, parent_buchung__isnull=True,
+                    miet_sollstellung__isnull=True)
+            .exclude(status='storniert')
+        )
+        if wj_id:
+            haben_qs = haben_qs.filter(wirtschaftsjahr_id=wj_id)
+        haben_qs = haben_qs.order_by('buchungsdatum', 'erstellt_am')
 
     # Einträge zusammenführen und chronologisch sortieren
-    eintraege = []
-    for ss in ss_qs:
+    eintraege = _miet_eintraege(ss_qs) if ist_mieter else []
+    hausgeld_ss = [] if ist_mieter else ss_qs
+    for ss in hausgeld_ss:
         typ_label = {'hausgeld': 'Hausgeld', 'sonderumlage': 'Sonderumlage', 'abrechnungsergebnis': 'Abrechnung'}.get(ss.sollstellungs_typ, ss.sollstellungs_typ)
         ist_storniert = ss.storniert_am is not None
         eintraege.append({

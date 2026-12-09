@@ -107,7 +107,7 @@ class Objekt(models.Model):
         if not self._state.adding:
             gespeichert = (
                 Objekt.objects.filter(pk=self.pk)
-                .values('objekt_typ', 'umsatzsteuer_pflichtig').first()
+                .values('objekt_typ', 'umsatzsteuer_pflichtig', 'versteuerung').first()
             )
 
         if self.objekt_typ == 'WEG' and self.umsatzsteuer_pflichtig:
@@ -130,8 +130,34 @@ class Objekt(models.Model):
                     'Mietverträge oder Mieterkonten dieses Objekts existieren.'
                 )
 
+            # Sperre nach der ersten Miet-Sollstellung (Stufe 3, Design F): Die Methode
+            # (Soll/Ist) und das Steuer-Flag sind in den Sollstellungen eingefroren.
+            geaendert = [
+                feld for feld, neu in (
+                    ('umsatzsteuer_pflichtig', self.umsatzsteuer_pflichtig),
+                    ('versteuerung', self.versteuerung),
+                ) if neu != gespeichert[feld]
+            ]
+            if geaendert and self._hat_miet_sollstellungen():
+                meldung = (
+                    'Steuerpflicht und Versteuerungsart können nicht mehr geändert werden, '
+                    'weil in diesem Objekt bereits Miet-Sollstellungen existieren. Zum Ändern '
+                    'müssen zuerst alle Miet-Sollstellungen des Objekts storniert werden.'
+                )
+                for feld in geaendert:
+                    fehler.setdefault(feld, meldung)
+
         if fehler:
             raise ValidationError(fehler)
+
+    def _hat_miet_sollstellungen(self) -> bool:
+        """True, wenn im Objekt eine nicht stornierte Miet-Sollstellung existiert."""
+        if self._state.adding:
+            return False
+        from apps.buchhaltung.models import MietSollstellung
+        return MietSollstellung.objects.filter(
+            objekt=self, storniert_am__isnull=True,
+        ).exists()
 
     def _hat_steuerpflichtige_mietvertraege(self) -> bool:
         from apps.personen.models import Mietvertrag

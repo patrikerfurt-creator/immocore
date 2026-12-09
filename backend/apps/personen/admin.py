@@ -1,7 +1,9 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
+from django.forms.models import BaseInlineFormSet
 from .models import SEPAMandat, Person, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel
+from .services.miet_sperren import staffel_loeschsperre
 
 
 class PersonAdminForm(forms.ModelForm):
@@ -57,8 +59,26 @@ class HausgeldHistorieAdmin(admin.ModelAdmin):
     ordering = ['-gueltig_ab']
 
 
+class MietstaffelInlineFormSet(BaseInlineFormSet):
+    """Verhindert das Loeschen bereits gestellter Staffelstufen (Stufe 3, Design F).
+
+    Anlegen/Aendern faengt ``Mietstaffel.clean()`` ab; geloeschte Formulare werden von
+    ``clean()`` nicht validiert, deshalb die explizite Pruefung hier.
+    """
+
+    def clean(self):
+        super().clean()
+        for form in self.forms:
+            cleaned = getattr(form, 'cleaned_data', None)
+            if cleaned and cleaned.get('DELETE') and form.instance.pk and not form.instance._state.adding:
+                meldung = staffel_loeschsperre(form.instance)
+                if meldung:
+                    raise ValidationError(meldung)
+
+
 class MietstaffelInline(admin.TabularInline):
     model = Mietstaffel
+    formset = MietstaffelInlineFormSet
     extra = 0
     ordering = ['gueltig_ab']
 

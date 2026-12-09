@@ -10,6 +10,7 @@ from .models import (
     staffel_monatserster_fehler,
 )
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
+from .services.miet_sperren import staffel_aenderung_sperrfehler
 
 
 class SEPAMandatSerializer(serializers.ModelSerializer):
@@ -171,6 +172,7 @@ class MietvertragSerializer(serializers.ModelSerializer):
             fehler.setdefault('ende', ['Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.'])
 
         self._pruefe_staffeln(attrs, merged, fehler)
+        self._pruefe_staffel_sperre(attrs, fehler)
 
         if merged.ende is None and merged.einheit_id:
             andere = Mietvertrag.objects.filter(einheit_id=merged.einheit_id, ende__isnull=True)
@@ -224,6 +226,23 @@ class MietvertragSerializer(serializers.ModelSerializer):
                 )
         if meldungen:
             fehler['staffeln'] = meldungen
+
+    def _pruefe_staffel_sperre(self, attrs, fehler):
+        """Nach der ersten Miet-Sollstellung: gestellte Staffelstufen sind unveraenderlich.
+
+        Das Nested-Update ersetzt die komplette Staffelliste (loeschen + neu anlegen) —
+        deshalb wird hier die Menge der gesperrten Stufen vor/nach dem Update verglichen.
+        Kuenftige Stufen bleiben frei.
+        """
+        if self.instance is None or 'staffeln' not in attrs:
+            return
+        meldungen = staffel_aenderung_sperrfehler(
+            self.instance,
+            [(s.gueltig_ab, s.kaltmiete) for s in self.instance.staffeln.all()],
+            [(s['gueltig_ab'], s['kaltmiete']) for s in attrs['staffeln']],
+        )
+        if meldungen:
+            fehler['staffeln'] = list(fehler.get('staffeln', [])) + meldungen
 
     @staticmethod
     def _staffeln_ersetzen(vertrag, staffeln):

@@ -126,8 +126,10 @@ class BuchungViewSet(viewsets.ModelViewSet):
                 b.belegnr,
                 str(b.betrag).replace('.', ','),
                 ba,
-                f"{b.soll_konto.kontonummer} {b.soll_konto.kontoname}",
-                f"{b.haben_konto.kontonummer} {b.haben_konto.kontoname}",
+                # Einseitige Buchungen (Saldovortrag, Miet-Sollstellung: Personenkonto-Bein
+                # ohne Sachkonto) haben ein leeres Konto-Bein.
+                f"{b.soll_konto.kontonummer} {b.soll_konto.kontoname}" if b.soll_konto else '',
+                f"{b.haben_konto.kontonummer} {b.haben_konto.kontoname}" if b.haben_konto else '',
                 b.buchungstext or b.verwendungszweck,
                 b.status,
             ])
@@ -156,6 +158,12 @@ class BuchungViewSet(viewsets.ModelViewSet):
         if original.status == 'storniert':
             return Response(
                 {'error': 'Buchung ist bereits storniert'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if original.miet_sollstellung_id:
+            return Response(
+                {'error': 'Buchungen einer Miet-Sollstellung können nur über das Storno der '
+                          'Sollstellung storniert werden.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         ba_sto = Buchungsart.objects.filter(kuerzel='STO').first()

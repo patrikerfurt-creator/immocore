@@ -69,7 +69,8 @@ class BuchungSerializer(serializers.ModelSerializer):
     class Meta:
         model = Buchung
         fields = '__all__'
-        read_only_fields = ['id', 'erstellt_am']
+        # miet_sollstellung wird nur vom Miet-Sollstellungs-Service gesetzt.
+        read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung']
 
     def validate(self, attrs):
         """

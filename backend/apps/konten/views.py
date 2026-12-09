@@ -484,13 +484,19 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         der darauf bereits getilgte Ist-Betrag.
         Query-Parameter: sollstellung_id=<UUID der HausgeldSollstellung>
         """
-        from .services.personenkonto_service import sollstellungen_fuer
+        from .services.personenkonto_service import miet_sollstellung_detail, sollstellungen_fuer
 
         ss_id = request.query_params.get('sollstellung_id')
         if not ss_id:
             return Response({'error': 'sollstellung_id erforderlich'}, status=status.HTTP_400_BAD_REQUEST)
 
         pk_obj = self.get_object()
+        if pk_obj.vertrag_id is None:
+            # Mieterkonto: Detail einer MietSollstellung (Positionen netto/USt/brutto)
+            detail = miet_sollstellung_detail(pk_obj, ss_id)
+            if detail is None:
+                return Response({'error': 'Sollstellung nicht gefunden'}, status=status.HTTP_404_NOT_FOUND)
+            return Response(detail)
         try:
             ss = (
                 sollstellungen_fuer(pk_obj)

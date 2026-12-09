@@ -8,6 +8,9 @@ from django.db import models, transaction
 from django.db.models import Q
 from apps.objekte.models import Einheit, Objekt
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
+from .services.miet_sperren import (
+    staffel_loeschsperre, staffel_sperrfehler, vertrag_sperrfehler,
+)
 
 
 class SEPAMandat(models.Model):
@@ -642,6 +645,9 @@ class Mietvertrag(models.Model):
             fehler['kuendigungsverzicht_bis'] = (
                 'Das Ende des Kündigungsverzichts darf nicht vor dem Vertragsbeginn liegen.'
             )
+        # Sperren nach der ersten nicht stornierten Miet-Sollstellung (Stufe 3, Design F).
+        for feld, meldung in vertrag_sperrfehler(self).items():
+            fehler.setdefault(feld, meldung)
         if fehler:
             raise ValidationError(fehler)
 
@@ -755,6 +761,17 @@ class Mietstaffel(models.Model):
         meldung = staffel_monatserster_fehler(self.gueltig_ab)
         if meldung:
             raise ValidationError({'gueltig_ab': meldung})
+        # Sperre nach der ersten Miet-Sollstellung (Stufe 3, Design F).
+        meldung = staffel_sperrfehler(self)
+        if meldung:
+            raise ValidationError({'gueltig_ab': meldung})
+
+    def delete(self, *args, **kwargs):
+        """Eine bereits gestellte Stufe (``gueltig_ab <= letzte gestellte Leistung``) ist nicht loeschbar."""
+        meldung = staffel_loeschsperre(self)
+        if meldung:
+            raise ValidationError(meldung)
+        return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f"{self.mietvertrag_id} — {self.kaltmiete} € ab {self.gueltig_ab}"
