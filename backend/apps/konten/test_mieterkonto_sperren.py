@@ -27,7 +27,7 @@ from apps.objekte.models import Einheit, Objekt, Wirtschaftsjahr
 from apps.personen.models import EigentumsVerhaeltnis, Mietvertrag, Person
 
 D = Decimal
-MELDUNG = 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'
+MELDUNG = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
 
 
 def _objekt(nr, typ='SEV', **kw):

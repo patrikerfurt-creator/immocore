@@ -277,7 +277,7 @@ def _sepa_mandat_data(mandat):
     }
 
 
-MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'
+MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
 
 
 def _mieterkonto_sperre(pk_obj):

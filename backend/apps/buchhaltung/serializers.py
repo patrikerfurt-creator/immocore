@@ -13,6 +13,7 @@ from .models import (
     BankImport, Jahresabrechnung, EinzelAbrechnung,
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung, SollstellungSplit,
+    MietSollstellungslauf, MietSollstellung, MietSollstellungPosition,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -98,7 +99,7 @@ class BuchungSerializer(serializers.ModelSerializer):
         for feld, pk_obj in kandidaten:
             if pk_obj is not None and pk_obj.vertrag_id is None:
                 raise serializers.ValidationError({
-                    feld: 'Mieterkonten sind erst ab Stufe 3 bebuchbar.',
+                    feld: 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.',
                 })
 
         try:
@@ -683,3 +684,81 @@ class MahnEinstellungSerializer(serializers.ModelSerializer):
     class Meta:
         model = MahnEinstellung
         fields = ['mahngebuehr', 'anzahl_mahnstufen', 'zinsen_erheben']
+
+
+# ---------------------------------------------------------------------------
+# Miet-Sollstellung (ZH/SEV, Stufe 3d) — read-only
+# ---------------------------------------------------------------------------
+
+def _benutzer_name(user):
+    if user is None:
+        return None
+    return user.get_full_name() or user.get_username()
+
+
+class MietSollstellungPositionSerializer(serializers.ModelSerializer):
+    ba_nr = serializers.CharField(source='ba.nr', read_only=True)
+    ba_kuerzel = serializers.CharField(source='ba.kuerzel', read_only=True)
+    erloeskonto_nr = serializers.CharField(source='erloeskonto.kontonummer', read_only=True)
+
+    class Meta:
+        model = MietSollstellungPosition
+        fields = [
+            'id', 'ba_nr', 'ba_kuerzel', 'erloeskonto_nr',
+            'netto', 'ust_satz', 'ust_betrag', 'brutto', 'ist_betrag_split',
+        ]
+        read_only_fields = fields
+
+
+class MietSollstellungSerializer(serializers.ModelSerializer):
+    objekt_id = serializers.UUIDField(read_only=True)
+    mietvertrag_id = serializers.UUIDField(read_only=True)
+    personenkonto_id = serializers.UUIDField(read_only=True)
+    lauf_id = serializers.UUIDField(read_only=True)
+    vertragsnummer = serializers.CharField(source='mietvertrag.vertragsnummer', read_only=True)
+    mieter_name = serializers.CharField(source='mietvertrag.mieter.name', read_only=True)
+    einheit_nr = serializers.CharField(source='mietvertrag.einheit.einheit_nr', read_only=True)
+    einheit_bezeichnung = serializers.CharField(source='mietvertrag.einheit.lage', read_only=True)
+    status = serializers.CharField(read_only=True)
+    storniert_von_name = serializers.SerializerMethodField()
+    positionen = MietSollstellungPositionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = MietSollstellung
+        fields = [
+            'id', 'opos_nr', 'objekt_id', 'mietvertrag_id', 'vertragsnummer', 'mieter_name',
+            'einheit_nr', 'einheit_bezeichnung', 'personenkonto_id',
+            'typ', 'periode', 'leistung_von', 'leistung_bis', 'tage_anteil', 'tage_monat', 'faellig_am',
+            'umsatzsteuer_option', 'ust_satz', 'objekt_ust_pflichtig', 'versteuerung_objekt',
+            'buchungsmethode', 'kaltmiete_monat', 'nk_monat',
+            'summe_netto', 'summe_ust', 'summe_brutto', 'ist_betrag',
+            'status', 'storniert_am', 'storniert_von_name', 'storniert_grund',
+            'lauf_id', 'erstellt_am', 'positionen',
+        ]
+        read_only_fields = fields
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)
+
+
+class MietSollstellungslaufSerializer(serializers.ModelSerializer):
+    objekt_id = serializers.UUIDField(read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    erstellt_von_name = serializers.SerializerMethodField()
+    storniert_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MietSollstellungslauf
+        fields = [
+            'id', 'objekt_id', 'objekt_bezeichnung', 'periode', 'status',
+            'anzahl', 'summe_brutto', 'fehler_details',
+            'erstellt_am', 'erstellt_von_name',
+            'storniert_am', 'storniert_von_name', 'storniert_grund',
+        ]
+        read_only_fields = fields
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)

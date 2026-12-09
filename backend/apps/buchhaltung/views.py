@@ -22,6 +22,7 @@ from .models import (
     BankImport, Jahresabrechnung, EinzelAbrechnung,
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung,
+    MietSollstellungslauf, MietSollstellung,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -41,6 +42,7 @@ from .serializers import (
     HausgeldSollstellungslaufSerializer,
     HausgeldSollstellungSerializer, HausgeldSollstellungListSerializer,
     ManuelleSollstellungCreateSerializer,
+    MietSollstellungslaufSerializer, MietSollstellungSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
 )
@@ -109,6 +111,25 @@ class BuchungViewSet(viewsets.ModelViewSet):
         if self.action == 'list':
             return BuchungListSerializer
         return BuchungSerializer
+
+    def update(self, request, *args, **kwargs):
+        """PUT/PATCH: Buchungen einer Miet-Sollstellung sind gesperrt, alle anderen unveraendert."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        try:
+            pruefe_buchung_manuell_aenderbar(self.get_object())
+        except DjVE as e:
+            return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        try:
+            pruefe_buchung_manuell_aenderbar(self.get_object())
+        except DjVE as e:
+            return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['get'], url_path='export-csv')
     def export_csv(self, request):
@@ -1990,6 +2011,197 @@ class HausgeldSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
+# ---------------------------------------------------------------------------
+# Miet-Sollstellung (ZH/SEV, Stufe 3d) — duenne REST-Schicht ueber den Services
+# ---------------------------------------------------------------------------
+
+def _miet_periode(wert):
+    """'YYYY-MM' oder 'YYYY-MM-DD' -> Monatserster. Ungueltig/fehlend: DRF-ValidationError (400)."""
+    from datetime import datetime
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    if not isinstance(wert, str) or not wert.strip():
+        raise DRFValidationError({'error': 'periode fehlt (Format YYYY-MM oder YYYY-MM-DD).'})
+    text = wert.strip()
+    for fmt in ('%Y-%m', '%Y-%m-%d'):
+        try:
+            tag = datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+        return tag.replace(day=1)
+    raise DRFValidationError({'error': f'Ungültige Periode „{wert}“ (Format YYYY-MM oder YYYY-MM-DD).'})
+
+
+def _miet_uuid(wert, name):
+    import uuid
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    try:
+        return uuid.UUID(str(wert))
+    except (ValueError, AttributeError, TypeError):
+        raise DRFValidationError({'error': f'{name}: ungültige ID.'})
+
+
+def _miet_objekt(data):
+    """Objekt aus dem Request-Body ('objekt' oder 'objekt_id'); fehlt/unbekannt: 400."""
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    from apps.objekte.models import Objekt
+    roh = data.get('objekt') or data.get('objekt_id')
+    if not roh:
+        raise DRFValidationError({'error': 'objekt erforderlich.'})
+    objekt = Objekt.objects.filter(pk=_miet_uuid(roh, 'objekt')).first()
+    if objekt is None:
+        raise DRFValidationError({'error': 'Objekt nicht gefunden.'})
+    return objekt
+
+
+def _miet_grund(data):
+    """Storno-Begruendung (Pflicht, nicht leer)."""
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    grund = data.get('grund')
+    grund = grund.strip() if isinstance(grund, str) else ''
+    if not grund:
+        raise DRFValidationError({'error': 'Für das Storno ist eine Begründung (grund) erforderlich.'})
+    return grund
+
+
+def _dezimal_als_text(wert):
+    """Decimal -> String (wie die Serializer-Felder), rekursiv; der DRF-Encoder wuerde Floats liefern."""
+    from decimal import Decimal
+    if isinstance(wert, Decimal):
+        return str(wert)
+    if isinstance(wert, dict):
+        return {k: _dezimal_als_text(v) for k, v in wert.items()}
+    if isinstance(wert, (list, tuple)):
+        return [_dezimal_als_text(v) for v in wert]
+    return wert
+
+
+def _miet_fehlertext(exc):
+    return '\n'.join(exc.messages)
+
+
+_MIET_SS_STATUS = ('offen', 'teilbezahlt', 'ausgeglichen', 'ueberzahlt', 'storniert')
+
+
+def _miet_ss_status_filter(qs, status_wert):
+    """Filtert nach dem abgeleiteten Status (siehe MietSollstellung.status), nicht nach status_cached."""
+    from django.db.models import F
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    if status_wert not in _MIET_SS_STATUS:
+        raise DRFValidationError({'error': f'status muss einer von {", ".join(_MIET_SS_STATUS)} sein.'})
+    if status_wert == 'storniert':
+        return qs.filter(storniert_am__isnull=False)
+    aktiv = qs.filter(storniert_am__isnull=True)
+    if status_wert == 'offen':
+        return aktiv.filter(ist_betrag=0)
+    if status_wert == 'ausgeglichen':
+        return aktiv.filter(ist_betrag=F('summe_brutto')).exclude(ist_betrag=0)
+    if status_wert == 'teilbezahlt':
+        return aktiv.filter(ist_betrag__gt=0, ist_betrag__lt=F('summe_brutto'))
+    return aktiv.filter(ist_betrag__gt=F('summe_brutto'))
+
+
+class MietSollstellungslaufViewSet(viewsets.ReadOnlyModelViewSet):
+    """Miet-Sollstellungslauf (ZH/SEV): Liste/Detail, Vorschau, Ausfuehrung, Storno."""
+    serializer_class   = MietSollstellungslaufSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        qs = MietSollstellungslauf.objects.select_related('objekt', 'erstellt_von', 'storniert_von')
+        p = self.request.query_params
+        if objekt_id := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(objekt_id, 'objekt'))
+        if periode := p.get('periode'):
+            qs = qs.filter(periode=_miet_periode(periode))
+        if s := p.get('status'):
+            if s not in dict(MietSollstellungslauf.STATUS_CHOICES):
+                raise DRFValidationError({'error': 'status muss commited oder storniert sein.'})
+            qs = qs.filter(status=s)
+        return qs.order_by('-periode', '-erstellt_am')
+
+    @action(detail=False, methods=['post'], url_path='simulieren')
+    def simulieren(self, request):
+        """Vorschau ohne Schreiben. Body: {objekt, periode}. Antwort: Dict des Services."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellungslauf_service import simuliere
+        objekt = _miet_objekt(request.data)
+        periode = _miet_periode(request.data.get('periode'))
+        try:
+            return Response(_dezimal_als_text(simuliere(objekt, periode)))
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='ausfuehren')
+    def ausfuehren(self, request):
+        """Lauf ausfuehren. Body: {objekt, periode}. 200 auch bei Teilfehlern (Fehler in der Antwort)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellungslauf_service import fuehre_aus
+        objekt = _miet_objekt(request.data)
+        periode = _miet_periode(request.data.get('periode'))
+        try:
+            ergebnis = fuehre_aus(objekt, periode, request.user)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        lauf = ergebnis['lauf']
+        return Response({
+            'lauf': MietSollstellungslaufSerializer(lauf).data if lauf is not None else None,
+            'erzeugt': len(ergebnis['erzeugt']),
+            'fehler': ergebnis['fehler'],
+            'hinweise': ergebnis['hinweise'],
+        })
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Lauf samt Sollstellungen stornieren. Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellungslauf_service import storniere_lauf
+        lauf = self.get_object()
+        grund = _miet_grund(request.data)
+        try:
+            storniere_lauf(lauf, request.user, grund)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(MietSollstellungslaufSerializer(self.get_queryset().get(pk=lauf.pk)).data)
+
+
+class MietSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
+    """Lese-Zugriff + Storno fuer einzelne Miet-Sollstellungen."""
+    serializer_class   = MietSollstellungSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = MietSollstellung.objects.select_related(
+            'mietvertrag__einheit', 'mietvertrag__mieter', 'storniert_von',
+        ).prefetch_related('positionen__ba', 'positionen__erloeskonto')
+        p = self.request.query_params
+        if v := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := p.get('mietvertrag'):
+            qs = qs.filter(mietvertrag_id=_miet_uuid(v, 'mietvertrag'))
+        if v := p.get('personenkonto'):
+            qs = qs.filter(personenkonto_id=_miet_uuid(v, 'personenkonto'))
+        if v := p.get('lauf'):
+            qs = qs.filter(lauf_id=_miet_uuid(v, 'lauf'))
+        if v := p.get('periode'):
+            qs = qs.filter(periode=_miet_periode(v))
+        if v := p.get('status'):
+            qs = _miet_ss_status_filter(qs, v)
+        return qs.order_by('-periode', 'mietvertrag__vertragsnummer')
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Sollstellung stornieren. Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellung_service import storniere_miet_sollstellung
+        ss = self.get_object()
+        grund = _miet_grund(request.data)
+        try:
+            storniere_miet_sollstellung(ss, request.user, grund)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(MietSollstellungSerializer(self.get_queryset().get(pk=ss.pk)).data)
+
+
 class AutoLaufProtokollViewSet(viewsets.ReadOnlyModelViewSet):
     """Auto-Pipeline-Protokolle — read-only + Einstellungen + Datei-Download."""
     serializer_class   = AutoLaufProtokollSerializer
@@ -2156,7 +2368,7 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             # Stufe 1: Mieterkonten sind reine Stammdaten — vor jeder Datenänderung abweisen.
             if personenkonto.vertrag_id is None:
                 return Response(
-                    {'error': 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'},
+                    {'error': 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 

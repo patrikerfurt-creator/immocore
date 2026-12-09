@@ -572,3 +572,16 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
     for feld in ('storniert_am', 'storniert_von', 'storniert_grund', 'status_cached'):
         setattr(sollstellung, feld, getattr(ss, feld))
     return ss
+
+
+def pruefe_buchung_manuell_aenderbar(buchung) -> None:
+    """Buchungen einer Miet-Sollstellung duerfen nicht manuell geaendert/geloescht werden.
+
+    Sie entstehen und verschwinden nur mit der Sollstellung (Storno erzeugt Gegenbuchungen).
+    Wirft ``ValidationError``; alle anderen Buchungen bleiben unberuehrt.
+    """
+    if getattr(buchung, 'miet_sollstellung_id', None):
+        raise ValidationError(
+            'Buchungen einer Miet-Sollstellung können nicht geändert oder gelöscht werden — '
+            'nur über das Storno der Sollstellung.'
+        )

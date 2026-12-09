@@ -16,6 +16,7 @@ from .views import (
     LastschriftLaufViewSet,
     WirtschaftsjahrViewSet,
     HausgeldSollstellungslaufViewSet, HausgeldSollstellungViewSet,
+    MietSollstellungslaufViewSet, MietSollstellungViewSet,
     AutoLaufProtokollViewSet,
     SepaZahlungslaufViewSet,
 )
@@ -52,6 +53,8 @@ router.register(r'lastschrift-laeufe', LastschriftLaufViewSet, basename='lastsch
 router.register(r'wirtschaftsjahre',        WirtschaftsjahrViewSet,            basename='wirtschaftsjahre')
 router.register(r'hg-laeufe',               HausgeldSollstellungslaufViewSet,  basename='hg-laeufe')
 router.register(r'hg-sollstellungen',       HausgeldSollstellungViewSet,       basename='hg-sollstellungen')
+router.register(r'miet-laeufe',             MietSollstellungslaufViewSet,      basename='miet-laeufe')
+router.register(r'miet-sollstellungen',     MietSollstellungViewSet,           basename='miet-sollstellungen')
 router.register(r'auto-lauf-protokolle',    AutoLaufProtokollViewSet,           basename='auto-lauf-protokolle')
 router.register(r'sepa-zahlungslaeufe',     SepaZahlungslaufViewSet,            basename='sepa-zahlungslaeufe')
 
