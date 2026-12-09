@@ -2,7 +2,7 @@
 
 **Projekt:** IMMOCORE
 **Stand:** 2026-12-08
-**Status:** Spezifikationsentwurf v0.4 (Stufe 1 gebaut; Nachtrag 1D: Mietvertrag-Maske, Staffelmiete, Kündigungsverzicht, Wizard-Umstellung)
+**Status:** Spezifikationsentwurf v0.5 (Stufe 1–3 gebaut; Stufe 2: Kontenrahmen Miete; Stufe 3: Miet-Sollstellung, Festlegungen in § 7.6)
 **Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
@@ -192,7 +192,7 @@ Heute: `objekt = FK(Objekt)`, `vertrag = OneToOneField(EigentumsVerhaeltnis)` (P
 - `eigentuemer` wird **nicht umbenannt** (bleibt Pflicht; beim Mieterkonto = `mietvertrag.mieter`); Property `kontoinhaber`; weitere Properties `vertragsanker`, `einheit`, `ist_mieterkonto`. Anzeige im UI „Kontoinhaber". Eine Umbenennung ist höchstens ein späterer reiner Refactoring-PR.
 - Kontonummern: gemeinsamer Nummernraum je Objekt, getrennte Bereiche — Eigentümerkonten 0001–4999, Mieterkonten 5000–9999; die bestehenden EV-Vergaben werden auf `kontonummer < '5000'` eingeschränkt; Mieter-Vergabe mit Zeilensperre auf dem Objekt.
 - Anlage per Service `personenkonto_fuer_mietvertrag_anlegen(mv)` (idempotent, nur ZH/SEV), nicht per Signal; **keine Unterkonten** für Mieter in Stufe 1; Abrechnungsart-Signal wird auf Konten mit `vertrag` begrenzt.
-- **Stufe-1-Grundsatz:** Mieterkonten sind Stammdaten; jede Buchungsaktion darauf (Zahlungszuordnung, Abgang, Saldovortrag) wird bis Stufe 3 hart abgewiesen. Hintergrund: Ohne Sperre würde `verrechne_eingang_manuell` bei fehlendem EV ersatzweise auf BA 900 Hausgeld buchen.
+- **Stufe-1-Grundsatz:** Mieterkonten sind Stammdaten; jede Buchungsaktion darauf (Zahlungszuordnung, Abgang, Saldovortrag) wird bis Stufe 4 hart abgewiesen (Sollstellungen entstehen ab Stufe 3 ausschließlich über die Engine, § 7.6). Hintergrund: Ohne Sperre würde `verrechne_eingang_manuell` bei fehlendem EV ersatzweise auf BA 900 Hausgeld buchen.
 - Soll-Seite: zentrale Hilfsfunktion `sollstellungen_fuer(personenkonto)`; Abfragen mit `eigentumsverhaeltnis=None` würden zu `IS NULL`.
 - Löschverhalten: Einheit –CASCADE→ Mietvertrag –PROTECT→ Personenkonto.
 
@@ -238,7 +238,7 @@ Freigegeben: 41500 Erlöse Miete, 41600 Erlöse NK-Vorauszahlung, 1776 Umsatzste
 - **Neu:** 41500, 41600, 1776, 1576, 1780, 1650 (alle `direktes_buchen=nein`, werden von der Engine gebucht).
 - **Nicht übernommen (WEG-spezifisch):** 09911, 18911, 41900, 41911, 41930, 49500, 49911, 57911 (Hausgeld, Rücklage, Sonderumlage, Hausgeldklagen, Rücklage-Entnahme).
 - Bestandsobjekte: nur **additive** Nachführung der fehlenden Konten in das neueste offene Wirtschaftsjahr (Management-Command mit `--dry-run`, kein stilles Schreiben beim Deploy); bereits vorhandene Konten, auch die über den alten Wizard angelegten WEG-Konten, werden nicht verändert oder gelöscht. Folgejahre erben per `_kopiere_konten`.
-- Offen für Stufe 3/5: `ust_satz` ist je Vertrag frei (0–100); 1776 trägt nur den Regelsatz. Entscheidung (Konto je Satz oder Steuerschlüssel) fällt vor der ersten USt-Buchung. `Buchungsart.erloeskonto_default_nr` für BA 015/016 (→ 41500/41600) wird in Stufe 3 gesetzt, zusammen mit dem fehlenden BA-Seed 010–024.
+- Entschieden in Stufe 3 (§ 7.6): ein Konto 1776 für alle Sätze plus Steuerschlüssel an der Buchung (`ust_satz`, `steuer_kz`). `Buchungsart.erloeskonto_default_nr` für BA 015/016 (→ 41500/41600) und der BA-Seed 010–024/098 kommen per Datenmigration 0064.
 
 > Steuerfreie Miete bucht **ohne** USt-Konto (Brutto = Netto).
 > Erlös-/USt-Konten werden über `Buchungsart.erloeskonto_default_nr` bzw. den
@@ -332,6 +332,24 @@ Soll  1776 Umsatzsteuer             228,00
   Haben  1576 Vorsteuer                     190,00
   Haben  1780 USt-Zahllast                   38,00   (an Finanzamt)
 ```
+
+### 7.6 Festlegungen Stufe 3 (HALT-C, vom Nutzer freigegeben 2026-12-09)
+
+**Nebenbuch und Modelle.** Eigene Modelle `MietSollstellungslauf`, `MietSollstellung` (Kopf, eine je Vertrag und Monat) und `MietSollstellungPosition` (je BA 015/016). `HausgeldSollstellung` bleibt unberührt (F8). `OffenerPosten` wird nicht genutzt; Anbindung an Mahnwesen/OP-Liste ist Stufe 4. Die Sollstellung trägt unveränderliche Snapshots (`umsatzsteuer_option`, `ust_satz`, `objekt_ust_pflichtig`, `versteuerung_objekt`, `buchungsmethode`, `kaltmiete_monat`, `nk_monat`).
+
+**Buchungszeitpunkt.** `buchungsmethode = 'soll'`, wenn das Objekt USt-pflichtig ist und `versteuerung = 'soll'`, sonst `'ist'`. Sie gilt für alle Verträge des Objekts, **auch steuerfreie** (§ 10 Nr. 7). Soll: je Position eine Buchung (Personenkonto-Bein ohne Sachkonto an 41500/41600 netto, USt an 1776; steuerfrei nur Erlös). Ist: keine Sachbuchung, nur Nebenbuch. Die Zahlungsseite 7.3/7.3a gehört zu Stufe 4.
+
+**Steuerschlüssel.** Ein Konto 1776 für alle Sätze; `Buchung.ust_satz` und `Buchung.steuer_kz` (`ust_pflichtig` / `ust_frei_4_12`) tragen den Satz. Phase 5 aggregiert danach, kein Konto je Satz.
+
+**Rechnen.** Vertragsbeträge gelten bei `umsatzsteuer_option = True` als netto; steuerfrei netto = brutto. Teilmonat kalendertaggenau, USt je Position auf Cent (ROUND_HALF_UP), Kopf = Summe der Positionen. Option an und `ust_satz = 0` → Vertrag wird abgewiesen. Staffeln gelten nur zum Monatsersten. Fälligkeit am Monatsersten (Karenz bis 3. Werktag im Mahnwesen, Stufe 4).
+
+**Sperren** nach der ersten nicht stornierten Sollstellung: `beginn`, `umsatzsteuer_option`, `ust_satz`, `kaltmiete` (Anfangsmiete), Staffeln bis zur letzten gestellten Periode, `Objekt.versteuerung` und `Objekt.umsatzsteuer_pflichtig`. Frei bleiben künftige Staffeln und `nebenkosten_vorauszahlung` (wirkt ab der nächsten ungestellten Periode).
+
+**Lauf/Storno.** Eigener Service `miet_sollstellungslauf_service` (`simuliere`, `fuehre_aus`, `storniere_lauf`), Savepoint je Vertrag, rückwirkende Läufe erlaubt, nicht in abgeschlossene Wirtschaftsjahre. Storno nur ohne Zahlung; bei Soll mit Gegenbuchungen (BA 098), die im Saldo nicht als Zahlung zählen. REST: `/api/v1/miet-laeufe/`, `/api/v1/miet-sollstellungen/`.
+
+**Zahlungssperren (Stufe 1B)** bleiben unverändert (400, Text „Zahlungsverkehr ist erst ab Stufe 4 verfügbar").
+
+**Deploy-Hinweis:** Stufe 3 erst zusammen mit Stufe 4 auf Prod (sonst unzahlbare Mieter-OPs) oder Mietlauf per Flag sperren — **noch nicht entschieden**.
 
 ---
 
