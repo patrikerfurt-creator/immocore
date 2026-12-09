@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from .models import (
     Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel,
+    staffel_monatserster_fehler,
 )
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
 
@@ -209,6 +210,9 @@ class MietvertragSerializer(serializers.ModelSerializer):
                     f'Staffel ab {gueltig_ab.isoformat()}: Die Stufe muss nach dem '
                     'Vertragsbeginn liegen.'
                 )
+            monatserster_fehler = staffel_monatserster_fehler(gueltig_ab)
+            if monatserster_fehler:
+                meldungen.append(monatserster_fehler)
             if gueltig_ab in gesehen:
                 meldungen.append(
                     f'Staffel ab {gueltig_ab.isoformat()}: Das Datum ist mehrfach vergeben.'

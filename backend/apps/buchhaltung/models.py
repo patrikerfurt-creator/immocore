@@ -163,6 +163,22 @@ class Buchung(models.Model):
         'Buchungsstapel', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='buchungen'
     )
+    # Miet-Sollstellung (Stufe 3, ZH/SEV): additiv und nullable. Die WEG-Engine
+    # schreibt diese Felder nie; sie bleiben dort None bzw. ''.
+    miet_sollstellung = models.ForeignKey(
+        'MietSollstellung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='buchungen',
+        help_text='Gesetzt bei Buchungen, die aus einer Miet-Sollstellung entstehen '
+                  '(inkl. Storno-Gegenbuchung).',
+    )
+    ust_satz = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        help_text='Umsatzsteuersatz der Buchung in Prozent; leer = keine USt-Relevanz erfasst.',
+    )
+    steuer_kz = models.CharField(
+        max_length=20, blank=True, default='',
+        help_text="Steuerschlüssel: '' (keiner), 'ust_pflichtig', 'ust_frei_4_12'.",
+    )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='buchungen'
@@ -1696,6 +1712,186 @@ class SollstellungZahlung(models.Model):
 
     def __str__(self):
         return f"Zahlung {self.betrag} € für {self.sollstellung.opos_nr}"
+
+
+# ---------------------------------------------------------------------------
+# Miet-Sollstellung (ZH/SEV, Stufe 3) — eigene Modelle, HausgeldSollstellung
+# bleibt unberührt. Die Buchungslogik liegt im Service, nicht hier.
+# ---------------------------------------------------------------------------
+
+class MietSollstellungslauf(models.Model):
+    """Header eines Miet-Sollstellungslaufs (ein Objekt, ein Monat)."""
+    STATUS_CHOICES = [
+        ('commited',  'Ausgeführt'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt         = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_sollstellungslaeufe')
+    periode        = models.DateField(help_text='Monatserster der abgerechneten Periode.')
+    status         = models.CharField(max_length=20, choices=STATUS_CHOICES, default='commited')
+    anzahl         = models.IntegerField(default=0)
+    summe_brutto   = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    fehler_details = models.JSONField(default=list, blank=True)
+    erstellt_am    = models.DateTimeField(auto_now_add=True)
+    erstellt_von   = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    storniert_am   = models.DateTimeField(null=True, blank=True)
+    storniert_von  = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storniert_grund = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name        = 'Miet-Sollstellungslauf'
+        verbose_name_plural = 'Miet-Sollstellungsläufe'
+        ordering            = ['-periode', 'objekt']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['objekt', 'periode'],
+                condition=Q(status='commited'),
+                name='uniq_miet_lauf_commited_objekt_periode',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.objekt.bezeichnung} — Mietlauf {self.periode} [{self.status}]"
+
+
+class MietSollstellung(models.Model):
+    """Kopf einer Miet-Sollstellung: ein Mietvertrag, ein Monat (Brutto-OP gegen den Mieter).
+
+    Die Snapshot-Felder (USt-Option/-Satz, Versteuerungsmethode, Monatsbeträge)
+    werden bei der Anlage eingefroren und danach nicht mehr verändert.
+    """
+    TYP_CHOICES = [
+        ('miete', 'Miete'),
+    ]
+    BUCHUNGSMETHODE_CHOICES = [
+        ('soll', 'Soll-Versteuerung (Sachbuchung bei Sollstellung)'),
+        ('ist',  'Ist-Versteuerung bzw. ohne Sachbuchung (nur Nebenbuch)'),
+    ]
+
+    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt        = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_sollstellungen')
+    mietvertrag   = models.ForeignKey('personen.Mietvertrag', on_delete=models.PROTECT, related_name='miet_sollstellungen')
+    personenkonto = models.ForeignKey(Personenkonto, on_delete=models.PROTECT, related_name='miet_sollstellungen')
+    lauf          = models.ForeignKey(
+        MietSollstellungslauf, on_delete=models.PROTECT, null=True, blank=True, related_name='sollstellungen',
+    )
+    typ           = models.CharField(max_length=20, choices=TYP_CHOICES, default='miete')
+    periode       = models.DateField(help_text='Monatserster.')
+    leistung_von  = models.DateField()
+    leistung_bis  = models.DateField()
+    tage_anteil   = models.PositiveSmallIntegerField(help_text='Anspruchstage im Monat (kalendertaggenau).')
+    tage_monat    = models.PositiveSmallIntegerField(help_text='Kalendertage des Monats.')
+    faellig_am    = models.DateField()
+    opos_nr       = models.CharField(max_length=15, unique=True, db_index=True)
+
+    # Snapshots (unveränderlich)
+    umsatzsteuer_option  = models.BooleanField()
+    ust_satz             = models.DecimalField(max_digits=5, decimal_places=2)
+    objekt_ust_pflichtig = models.BooleanField()
+    versteuerung_objekt  = models.CharField(max_length=10, blank=True, help_text='Rohwert Objekt.versteuerung zum Zeitpunkt der Anlage.')
+    buchungsmethode      = models.CharField(max_length=10, choices=BUCHUNGSMETHODE_CHOICES)
+    kaltmiete_monat      = models.DecimalField(max_digits=12, decimal_places=2, help_text='Voller Monatswert (vor Teilmonatskürzung).')
+    nk_monat             = models.DecimalField(max_digits=12, decimal_places=2, help_text='Voller Monatswert (vor Teilmonatskürzung).')
+
+    # Summen
+    summe_netto   = models.DecimalField(max_digits=12, decimal_places=2)
+    summe_ust     = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    summe_brutto  = models.DecimalField(max_digits=12, decimal_places=2, help_text='= Soll des Offenen Postens.')
+    ist_betrag    = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    status_cached = models.CharField(max_length=20, default='offen', db_index=True)
+
+    storniert_am    = models.DateTimeField(null=True, blank=True)
+    storniert_von   = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storniert_grund = models.TextField(blank=True)
+    erstellt_am     = models.DateTimeField(auto_now_add=True)
+    erstellt_von    = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+
+    @property
+    def status(self) -> str:
+        if self.storniert_am is not None:
+            return 'storniert'
+        if self.ist_betrag == 0:
+            return 'offen'
+        if self.ist_betrag == self.summe_brutto:
+            return 'ausgeglichen'
+        if self.ist_betrag < self.summe_brutto:
+            return 'teilbezahlt'
+        return 'ueberzahlt'
+
+    class Meta:
+        verbose_name        = 'Miet-Sollstellung'
+        verbose_name_plural = 'Miet-Sollstellungen'
+        ordering            = ['-periode', 'mietvertrag']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['mietvertrag', 'periode'],
+                condition=Q(storniert_am__isnull=True),
+                name='uniq_miet_ss_vertrag_periode_aktiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(summe_brutto=models.F('summe_netto') + models.F('summe_ust')),
+                name='ck_miet_ss_brutto_netto_ust',
+            ),
+            models.CheckConstraint(
+                condition=Q(summe_brutto__gt=0),
+                name='ck_miet_ss_brutto_positiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(umsatzsteuer_option=True) | Q(summe_ust=0),
+                name='ck_miet_ss_ohne_option_keine_ust',
+            ),
+            models.CheckConstraint(
+                condition=Q(buchungsmethode__in=['soll', 'ist']),
+                name='ck_miet_ss_buchungsmethode',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'periode'], name='idx_miet_ss_objekt_periode'),
+            models.Index(fields=['personenkonto'],     name='idx_miet_ss_personenkonto'),
+        ]
+
+    def __str__(self):
+        return f"MSS-{self.opos_nr} | {self.mietvertrag_id} | {self.periode} | {self.summe_brutto} €"
+
+
+class MietSollstellungPosition(models.Model):
+    """Position einer Miet-Sollstellung (Miete 015 bzw. Nebenkostenvorauszahlung 016)."""
+    id               = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    sollstellung     = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, related_name='positionen')
+    ba               = models.ForeignKey(Buchungsart, on_delete=models.PROTECT, related_name='+')
+    erloeskonto      = models.ForeignKey(Konto, on_delete=models.PROTECT, related_name='+',
+                                         help_text='Erlöskonto im Wirtschaftsjahr der Periode (Pflicht).')
+    ust_konto        = models.ForeignKey(Konto, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+                                         help_text='USt-Konto (1776); leer bei steuerfreier Position.')
+    netto            = models.DecimalField(max_digits=12, decimal_places=2)
+    ust_satz         = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True,
+                                           help_text='Leer bei steuerfreier Position.')
+    ust_betrag       = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    brutto           = models.DecimalField(max_digits=12, decimal_places=2)
+    ist_betrag_split = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    class Meta:
+        verbose_name        = 'Miet-Sollstellungsposition'
+        verbose_name_plural = 'Miet-Sollstellungspositionen'
+        constraints = [
+            models.UniqueConstraint(fields=['sollstellung', 'ba'], name='uniq_miet_pos_sollstellung_ba'),
+            models.CheckConstraint(
+                condition=Q(brutto=models.F('netto') + models.F('ust_betrag')),
+                name='ck_miet_pos_brutto_netto_ust',
+            ),
+            models.CheckConstraint(
+                condition=Q(netto__gte=0),
+                name='ck_miet_pos_netto_nicht_negativ',
+            ),
+        ]
+
+    def __str__(self):
+        return f"Position {self.ba} — {self.brutto} €"
 
 
 class WirtschaftsplanRuecklage(models.Model):

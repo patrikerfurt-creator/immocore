@@ -1,5 +1,5 @@
 """
-Seed-Command: Legt die 27 Buchungsarten (BA-Katalog) gemäß MODUL_BUCHHALTUNG.md an.
+Seed-Command: Legt die Buchungsarten (BA-Katalog, aktuell 36 Einträge) gemäß MODUL_BUCHHALTUNG.md an.
 Idempotent — vorhandene BAs werden übersprungen.
 """
 from django.core.management.base import BaseCommand
@@ -46,6 +46,13 @@ BA_KATALOG = [
     ('098', 'STO',    'Storno (spiegelt Original-BA)',                'nein', False, False, 'gesperrt', True,  False, False, '', '',      None),
     ('099', 'KOR',    'Korrekturbuchung (spiegelt Original-BA)',      'nein', False, False, 'gesperrt', True,  False, False, '', '',      None),
 ]
+
+# Standard-Erlöskonto je BA (Miet-Sollstellung ZH/SEV). Wird nur gesetzt, wenn
+# das Feld an der BA noch leer ist — ein bereits konfigurierter Wert bleibt.
+ERLOESKONTO_DEFAULTS = {
+    '015': '41500',   # MIETE
+    '016': '41600',   # NKVZ
+}
 
 VIER_AUGEN_SCHWELLEN = {
     '012': 5000,
@@ -96,6 +103,11 @@ class Command(BaseCommand):
                     aktiv=True,
                 ),
             )
+
+            default_nr = ERLOESKONTO_DEFAULTS.get(nr)
+            if default_nr and not obj.erloeskonto_default_nr:
+                obj.erloeskonto_default_nr = default_nr
+                obj.save(update_fields=['erloeskonto_default_nr'])
 
             if was_created:
                 created += 1

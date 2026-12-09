@@ -645,6 +645,19 @@ class Mietvertrag(models.Model):
         if fehler:
             raise ValidationError(fehler)
 
+    def hat_miet_sollstellungen(self) -> bool:
+        """True, wenn für diesen Vertrag eine nicht stornierte Miet-Sollstellung existiert.
+
+        Reine Abfrage ohne Sperrlogik; die Sperren der Vertragsfelder setzen
+        Aufrufer (clean/Serializer/Admin) auf diese Methode auf.
+        """
+        if self._state.adding:
+            return False
+        from apps.buchhaltung.models import MietSollstellung
+        return MietSollstellung.objects.filter(
+            mietvertrag=self, storniert_am__isnull=True,
+        ).exists()
+
     def kaltmiete_am(self, stichtag: date) -> Decimal:
         """Gültige Kaltmiete zum Stichtag.
 
@@ -695,6 +708,20 @@ class Mietvertrag(models.Model):
         return warnungen
 
 
+def staffel_monatserster_fehler(gueltig_ab) -> str:
+    """Fehlermeldung, wenn ein Staffelbeginn kein Monatserster ist; sonst leerer String.
+
+    Staffelwechsel mitten im Monat werden von der Miet-Sollstellung nicht
+    abgebildet (kein tagesgenaues Splitten einer Periode).
+    """
+    if gueltig_ab is not None and gueltig_ab.day != 1:
+        return (
+            f'Staffel ab {gueltig_ab.isoformat()}: Der Stufenbeginn muss ein '
+            'Monatserster sein (Staffelwechsel mitten im Monat werden nicht unterstützt).'
+        )
+    return ''
+
+
 class Mietstaffel(models.Model):
     """Erhöhungsstufe einer Staffelmiete (§ 557a BGB); `Mietvertrag.kaltmiete` bleibt die Anfangsmiete."""
 
@@ -722,6 +749,12 @@ class Mietstaffel(models.Model):
                 name='uniq_mietstaffel_je_vertrag_datum',
             ),
         ]
+
+    def clean(self):
+        super().clean()
+        meldung = staffel_monatserster_fehler(self.gueltig_ab)
+        if meldung:
+            raise ValidationError({'gueltig_ab': meldung})
 
     def __str__(self):
         return f"{self.mietvertrag_id} — {self.kaltmiete} € ab {self.gueltig_ab}"

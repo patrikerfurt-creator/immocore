@@ -126,6 +126,7 @@ def _pruefe_staffeln_eintrag(vdata: dict, beginn, praefix: str) -> list:
         return []
     if not isinstance(staffeln, list):
         return [f'{praefix}Staffeln müssen als Liste übergeben werden.']
+    from apps.personen.models import staffel_monatserster_fehler
     errors = []
     gesehen = set()
     for stufe in staffeln:
@@ -138,6 +139,9 @@ def _pruefe_staffeln_eintrag(vdata: dict, beginn, praefix: str) -> list:
             continue
         if beginn is not None and ab <= beginn:
             errors.append(f'{praefix}Staffel ab {ab.isoformat()}: Die Stufe muss nach dem Vertragsbeginn liegen.')
+        monatserster_fehler = staffel_monatserster_fehler(ab)
+        if monatserster_fehler:
+            errors.append(f'{praefix}{monatserster_fehler}')
         if ab in gesehen:
             errors.append(f'{praefix}Staffel ab {ab.isoformat()}: Das Datum ist mehrfach vergeben.')
         gesehen.add(ab)

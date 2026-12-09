@@ -1,5 +1,8 @@
 from django.contrib import admin
-from .models import Buchung, BankImport, Jahresabrechnung, EinzelAbrechnung
+from .models import (
+    Buchung, BankImport, Jahresabrechnung, EinzelAbrechnung,
+    MietSollstellung, MietSollstellungPosition, MietSollstellungslauf,
+)
 
 
 @admin.register(Buchung)
@@ -39,3 +42,50 @@ class EinzelAbrechnungAdmin(admin.ModelAdmin):
     list_filter = ['jahresabrechnung__objekt', 'jahresabrechnung__wirtschaftsjahr']
     search_fields = ['einheit__einheit_nr']
     ordering = ['jahresabrechnung__wirtschaftsjahr', 'einheit__einheit_nr']
+
+
+class _NurLesenAdmin(admin.ModelAdmin):
+    """Read-only-Admin: Miet-Sollstellungen entstehen und ändern sich ausschließlich über den Service."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class MietSollstellungPositionInline(admin.TabularInline):
+    model = MietSollstellungPosition
+    extra = 0
+    can_delete = False
+    readonly_fields = [
+        'ba', 'erloeskonto', 'ust_konto', 'netto', 'ust_satz', 'ust_betrag', 'brutto', 'ist_betrag_split',
+    ]
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MietSollstellungslauf)
+class MietSollstellungslaufAdmin(_NurLesenAdmin):
+    list_display = ['objekt', 'periode', 'status', 'anzahl', 'summe_brutto', 'erstellt_am', 'erstellt_von']
+    list_filter = ['status', 'objekt']
+    ordering = ['-periode']
+
+
+@admin.register(MietSollstellung)
+class MietSollstellungAdmin(_NurLesenAdmin):
+    list_display = [
+        'opos_nr', 'objekt', 'mietvertrag', 'periode', 'summe_netto', 'summe_ust',
+        'summe_brutto', 'ist_betrag', 'status_cached', 'storniert_am',
+    ]
+    list_filter = ['objekt', 'buchungsmethode', 'status_cached']
+    search_fields = ['opos_nr', 'mietvertrag__vertragsnummer']
+    ordering = ['-periode']
+    inlines = [MietSollstellungPositionInline]
