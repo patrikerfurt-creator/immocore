@@ -5,7 +5,10 @@ aufgerufen (expliziter Service-Aufruf, keine Signals). Die Eingaben sind zuvor
 von ``validators.pruefe_schritt8_mietvertraege`` geprueft; ``Mietvertrag.clean()``
 (Gate F2) laeuft hier zusaetzlich als zweite Absicherung.
 """
+from datetime import date
 from decimal import Decimal
+
+from django.utils import timezone
 
 from apps.konten.services import personenkonto_fuer_mietvertrag_anlegen
 from apps.personen.models import Mietstaffel, Mietvertrag
@@ -20,14 +23,26 @@ def _betrag(wert, standard=Decimal('0')) -> Decimal:
     return standard if zahl is None else zahl
 
 
+def _status_fuer_ende(ende: date | None) -> str:
+    """'beendet', wenn das Vertragsende vor dem heutigen (lokalen) Datum liegt, sonst 'aktiv'."""
+    if ende is not None and ende < timezone.localdate():
+        return 'beendet'
+    return 'aktiv'
+
+
 def _mietvertrag_anlegen(einheit, vdata: dict) -> Mietvertrag:
-    """Legt einen Mietvertrag an (Nummernvergabe in ``save()``, Gate F2 ueber ``clean()``)."""
+    """Legt einen Mietvertrag an (Nummernvergabe in ``save()``, Gate F2 ueber ``clean()``).
+
+    Liegt ``ende`` in der Vergangenheit, wird der Vertrag direkt als 'beendet' angelegt.
+    """
     option = vdata.get('umsatzsteuer_option', False) is True
+    ende = lese_datum(vdata.get('ende'))
     vertrag = Mietvertrag(
         einheit=einheit,
         mieter_id=vdata['person_id'],
         beginn=lese_datum(vdata.get('beginn')),
-        ende=lese_datum(vdata.get('ende')),
+        ende=ende,
+        status=_status_fuer_ende(ende),
         kaltmiete=_betrag(vdata.get('kaltmiete')),
         nebenkosten_vorauszahlung=_betrag(vdata.get('nebenkosten_vorauszahlung')),
         kaution=_betrag(vdata.get('kaution')),

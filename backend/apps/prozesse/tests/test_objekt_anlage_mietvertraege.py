@@ -4,12 +4,13 @@ Schritt 8 erfasst fuer ZH/SEV Mietvertraege statt Eigentumsverhaeltnisse.
 
 WEG bleibt unveraendert (Gegenprobe: EV + HausgeldHistorie + Personenkonto < 5000).
 """
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.konten.models import Personenkonto
@@ -176,6 +177,35 @@ class MietvertraegeAbschliessenTest(_WizardBasis):
         mv = Mietvertrag.objects.get(einheit__objekt_id=response.data['objekt_id'])
         self.assertFalse(mv.umsatzsteuer_option)
         self.assertEqual(mv.ust_satz, Decimal('19.00'))
+
+    # -- Status aus Vertragsende (beendet, wenn ende < heute) ----------------
+
+    def _status_fuer_ende(self, nummer, ende_delta):
+        """Legt per Wizard einen Vertrag mit ende = heute + ende_delta Tage (None = ohne Ende) an."""
+        heute = timezone.localdate()
+        ende = None if ende_delta is None else (heute + timedelta(days=ende_delta)).isoformat()
+        beginn = (heute - timedelta(days=400)).isoformat()
+        p = self._prozess('ZH', nummer, [_vertrag(self.person, beginn=beginn, ende=ende)],
+                          umsatzsteuer_pflichtig=False)
+        response = self._abschliessen(p)
+        self.assertEqual(response.status_code, 200, response.data)
+        mv = Mietvertrag.objects.get(einheit__objekt_id=response.data['objekt_id'])
+        self.assertTrue(Personenkonto.objects.filter(mietvertrag=mv).exists())
+        return mv
+
+    def test_ende_gestern_wird_beendet_mit_mieterkonto(self):
+        mv = self._status_fuer_ende('990206', -1)
+        self.assertEqual(mv.status, 'beendet')
+        self.assertEqual(mv.ende, timezone.localdate() - timedelta(days=1))
+
+    def test_ende_heute_bleibt_aktiv(self):
+        self.assertEqual(self._status_fuer_ende('990207', 0).status, 'aktiv')
+
+    def test_ende_morgen_bleibt_aktiv(self):
+        self.assertEqual(self._status_fuer_ende('990208', 1).status, 'aktiv')
+
+    def test_ohne_ende_bleibt_aktiv(self):
+        self.assertEqual(self._status_fuer_ende('990209', None).status, 'aktiv')
 
     # -- Abweisungen ---------------------------------------------------------
 
