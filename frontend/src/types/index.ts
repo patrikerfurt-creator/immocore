@@ -414,6 +414,11 @@ export interface KontoauszugPosition {
   storniert?: boolean
   storniert_am?: string | null
   storniert_grund?: string | null
+  /** Nur Mieterkonten (Miet-Sollstellung): Netto/USt/Brutto und Buchungsmethode. */
+  netto?: number | null
+  ust?: number | null
+  brutto?: number | null
+  buchungsmethode?: 'soll' | 'ist' | null
 }
 
 export interface BuchungDetailPosition {
@@ -444,6 +449,11 @@ export interface SollstellungDetailPosition {
   erloeskonto_name: string
   betrag: number             // Soll je Abrechnungsart
   ist_betrag_split: number   // davon bereits getilgt
+  /** Nur Mieterkonten (Miet-Sollstellung). */
+  netto?: number
+  ust_satz?: number | null
+  ust_betrag?: number
+  brutto?: number
 }
 
 export interface SollstellungDetail {
@@ -452,6 +462,11 @@ export interface SollstellungDetail {
   soll_betrag: number
   ist_betrag: number
   status: string | null
+  /** Nur Mieterkonten. */
+  buchungsmethode?: 'soll' | 'ist'
+  summe_netto?: number
+  summe_ust?: number
+  summe_brutto?: number
   positionen: SollstellungDetailPosition[]
 }
 

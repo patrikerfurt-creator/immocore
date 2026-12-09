@@ -350,6 +350,11 @@ export function PersonenkontoListe({
 // Ebene 2: Kontoauszug (Gesamt-Buchungen)
 // ---------------------------------------------------------------------------
 
+const MIET_METHODE_TITEL = {
+  soll: 'Soll-Versteuerung: wird sofort gebucht',
+  ist: 'Ist-Versteuerung: nur Nebenbuch',
+}
+
 export function KontoauszugView({
   konto,
   objektId,
@@ -449,6 +454,13 @@ export function KontoauszugView({
                 <th className="text-left px-4 py-3 text-gray-600 font-medium w-40">OPOS-Nr.</th>
                 <th className="text-left px-4 py-3 text-gray-600 font-medium w-32">Datum</th>
                 <th className="text-left px-4 py-3 text-gray-600 font-medium">Text</th>
+                {mieterkonto && (
+                  <>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Netto</th>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-24">USt</th>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Brutto</th>
+                  </>
+                )}
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Soll</th>
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Haben</th>
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Saldo</th>
@@ -458,7 +470,7 @@ export function KontoauszugView({
             <tbody>
               {(data?.positionen ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-8 text-gray-400">
+                  <td colSpan={7 + (mieterkonto ? 3 : 0)} className="text-center py-8 text-gray-400">
                     Keine Buchungen vorhanden
                   </td>
                 </tr>
@@ -482,6 +494,14 @@ export function KontoauszugView({
                   </td>
                   <td className={`px-4 py-2.5 max-w-xs truncate ${pos.storniert ? 'text-gray-400' : 'text-gray-800'}`}>
                     <span className={pos.storniert ? 'line-through' : undefined}>{pos.buchungstext || '—'}</span>
+                    {mieterkonto && pos.buchungsmethode && (
+                      <span
+                        className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600"
+                        title={pos.buchungsmethode === 'soll' ? MIET_METHODE_TITEL.soll : MIET_METHODE_TITEL.ist}
+                      >
+                        {pos.buchungsmethode === 'soll' ? 'Soll-Vers.' : 'Ist-Vers.'}
+                      </span>
+                    )}
                     {pos.storniert && (
                       <span
                         className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700 no-underline"
@@ -491,6 +511,19 @@ export function KontoauszugView({
                       </span>
                     )}
                   </td>
+                  {mieterkonto && (
+                    <>
+                      <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-700'}`}>
+                        {pos.netto != null ? EUR(pos.netto) : ''}
+                      </td>
+                      <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-700'}`}>
+                        {pos.ust != null ? EUR(pos.ust) : ''}
+                      </td>
+                      <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
+                        {pos.brutto != null ? EUR(pos.brutto) : ''}
+                      </td>
+                    </>
+                  )}
                   <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
                     {pos.soll != null ? EUR(pos.soll) : ''}
                   </td>
@@ -513,7 +546,7 @@ export function KontoauszugView({
             {(data?.positionen ?? []).length > 0 && (
               <tfoot className="bg-gray-50 border-t-2 border-gray-300">
                 <tr>
-                  <td colSpan={5} className="px-4 py-3 text-right font-semibold text-gray-700">
+                  <td colSpan={5 + (mieterkonto ? 3 : 0)} className="px-4 py-3 text-right font-semibold text-gray-700">
                     Gesamtsaldo
                   </td>
                   <td className={`px-4 py-3 text-right tabular-nums font-bold text-base ${
@@ -874,6 +907,8 @@ function SollstellungDetailView({
   })
 
   const offen = (data?.soll_betrag ?? 0) - (data?.ist_betrag ?? 0)
+  // Miet-Sollstellung (Mieterkonto): Positionen tragen zusätzlich Netto/USt/Brutto.
+  const mietPositionen = (data?.positionen ?? []).some(p => p.netto !== undefined)
 
   return (
     <div>
@@ -913,14 +948,20 @@ function SollstellungDetailView({
                 <th className="text-left px-4 py-3 text-gray-600 font-medium w-24">AA</th>
                 <th className="text-left px-4 py-3 text-gray-600 font-medium">Bezeichnung</th>
                 <th className="text-left px-4 py-3 text-gray-600 font-medium">Erlöskonto</th>
-                <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Soll</th>
+                {mietPositionen && (
+                  <>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Netto</th>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-24">USt</th>
+                  </>
+                )}
+                <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">{mietPositionen ? 'Brutto' : 'Soll'}</th>
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">getilgt</th>
               </tr>
             </thead>
             <tbody>
               {(data?.positionen ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="text-center py-8 text-gray-400">
+                  <td colSpan={5 + (mietPositionen ? 2 : 0)} className="text-center py-8 text-gray-400">
                     Keine Abrechnungsarten-Aufteilung vorhanden
                   </td>
                 </tr>
@@ -938,6 +979,15 @@ function SollstellungDetailView({
                       <span className="font-sans text-gray-400"> — {p.erloeskonto_name}</span>
                     )}
                   </td>
+                  {mietPositionen && (
+                    <>
+                      <td className="px-4 py-2.5 text-right tabular-nums text-gray-700">{EUR(p.netto ?? 0)}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums text-gray-700">
+                        {EUR(p.ust_betrag ?? 0)}
+                        {p.ust_satz != null && <span className="text-xs text-gray-400 ml-1">({p.ust_satz} %)</span>}
+                      </td>
+                    </>
+                  )}
                   <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-gray-800">
                     {EUR(p.betrag)}
                   </td>
@@ -951,6 +1001,12 @@ function SollstellungDetailView({
               <tfoot className="bg-gray-50 border-t-2 border-gray-300">
                 <tr>
                   <td colSpan={3} className="px-4 py-3 text-right font-semibold text-gray-700">Gesamt</td>
+                  {mietPositionen && (
+                    <>
+                      <td className="px-4 py-3 text-right tabular-nums font-bold">{EUR(data?.summe_netto ?? 0)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums font-bold">{EUR(data?.summe_ust ?? 0)}</td>
+                    </>
+                  )}
                   <td className="px-4 py-3 text-right tabular-nums font-bold">
                     {EUR((data?.positionen ?? []).reduce((s, p) => s + p.betrag, 0))}
                   </td>

@@ -1,7 +1,7 @@
 import type { PersonenkontoSaldo } from '../../types'
 
 /** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten gesperrt sind. */
-export const MIETERKONTO_HINWEIS = 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'
+export const MIETERKONTO_HINWEIS = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
 
 export type DebitorenartFilter = 'alle' | 'eigentuemer' | 'mieter'
 export type MieterUstFilter = 'alle' | 'steuerfrei' | 'steuerpflichtig'

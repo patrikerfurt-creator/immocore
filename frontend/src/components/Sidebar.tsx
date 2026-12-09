@@ -17,11 +17,12 @@ const stammdatenItems: NavItemDef[] = [
   { to: '/stammdaten/kontenplan',          label: 'Kontenplan',         icon: '📈', objektAware: true },
 ]
 
-const buchhaltungItems: NavItemDef[] = [
+export const buchhaltungItems: NavItemDef[] = [
   { to: '/kreditoren',                 label: 'Kreditoren',        icon: '🏭' },
   { to: '/buchhaltung/debitoren',      label: 'Debitoren',         icon: '👥', objektAware: true },
   { to: '/buchhaltung/dialog',         label: 'Dialogbuchhaltung', icon: '✏️', objektAware: true },
   { to: '/buchhaltung/sollstellungen', label: 'Sollstellung',      icon: '📬', objektAware: true },
+  { to: '/buchhaltung/mietlauf',       label: 'Mietlauf',          icon: '🏘️', objektAware: true },
   { to: '/buchhaltung/auto-pipeline', label: 'Auto-Pipeline',     icon: '🤖' },
   { to: '/buchhaltung/kontoauszug',    label: 'Kontoauszug',       icon: '📋', objektAware: true },
   { to: '/buchhaltung/ebanking',       label: 'E-Banking',         icon: '🏦', objektAware: true },

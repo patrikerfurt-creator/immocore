@@ -229,7 +229,7 @@ export function Dialogbuchhaltung() {
     queryKey: ['personenkonten-saldo', objektId],
     queryFn: () => buchhaltungApi.personenkontenMitSaldo(objektId!),
     enabled: !!objektId,
-    // Mieterkonten sind erst ab Stufe 3 bebuchbar -> in den buchenden Masken nicht wählbar.
+    // Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar -> in den buchenden Masken nicht wählbar.
     select: (data: PersonenkontoSaldo[]) => data.filter(p => p.status === 'aktiv' && !istMieterkonto(p)),
   })
 

@@ -15,6 +15,7 @@ import { VertragsmanagementPage } from './pages/vertragsmanagement/Vertragsmanag
 import { Buchungsjournal } from './pages/buchhaltung/Buchungsjournal'
 import { BankImport } from './pages/buchhaltung/BankImport'
 import { Sollstellungen } from './pages/buchhaltung/Sollstellungen'
+import { Mietlauf } from './pages/buchhaltung/Mietlauf'
 import { AutoPipeline } from './pages/buchhaltung/AutoPipeline'
 import { AutoPipelineProtokollDetail } from './pages/buchhaltung/AutoPipelineProtokollDetail'
 import { EBanking } from './pages/buchhaltung/EBanking'
@@ -139,6 +140,7 @@ export default function App() {
             <Route path="buchhaltung/debitoren" element={<Debitoren />} />
             <Route path="buchhaltung/kontoauszug" element={<Kontoauszug />} />
             <Route path="buchhaltung/sollstellungen" element={<Sollstellungen />} />
+            <Route path="buchhaltung/mietlauf" element={<Mietlauf />} />
             <Route path="buchhaltung/auto-pipeline" element={<AutoPipeline />} />
             <Route path="buchhaltung/auto-pipeline/protokoll/:id" element={<AutoPipelineProtokollDetail />} />
             <Route path="buchhaltung/ebanking" element={<EBanking />} />

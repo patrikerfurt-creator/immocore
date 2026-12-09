@@ -110,7 +110,7 @@ export function ManuelleSollstellungDialog({
                 onChange={e => setSelectedEv(e.target.value)}
               >
                 <option value="">— wählen —</option>
-                {/* Mieterkonten sind erst ab Stufe 3 bebuchbar -> nicht wählbar. */}
+                {/* Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar -> nicht wählbar. */}
                 {personenkonten.filter(pk => !istMieterkonto(pk) && pk.vertrag_id).map(pk => (
                   <option key={pk.id} value={pk.vertrag_id as string}>
                     {pk.einheit_nr} — {pk.eigentuemer_name} ({pk.kontonummer})

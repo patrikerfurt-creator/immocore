@@ -21,7 +21,7 @@ const mockListe = vi.mocked(buchhaltungApi.personenkontenMitSaldo)
 const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mockBA = vi.mocked(buchhaltungApi.verfuegbareForderungsarten)
 
-const HINWEIS = 'Mieterkonten sind erst ab Stufe 3 bebuchbar.'
+const HINWEIS = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
 
 function konto(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
   return {
@@ -120,5 +120,60 @@ describe('ManuelleSollstellungDialog — Personenkonto-Auswahl', () => {
     mitQuery(<ManuelleSollstellungDialog objektId="o1" onClose={() => {}} />)
     expect(await screen.findByRole('option', { name: /Name 0001|0001/ })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /5000/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Debitoren — Kontoauszug: Miet-Sollstellungszeilen', () => {
+  const MIET_ZEILE = {
+    id: 'ms1', typ: 'sollstellung', opos_nr: 'OPOS-M-0001', bu_nr: 'OPOS-M-0001',
+    buchungsdatum: '2026-12-01', buchungstext: 'Miete 12/2026',
+    soll: 1190, haben: null, netto: 1000, ust: 190, brutto: 1190, buchungsmethode: 'ist',
+    hat_detail: true, status: 'offen', ist_betrag: 0, storniert: false, storniert_am: null,
+    storniert_grund: null, saldo: -1190,
+  }
+  const EIG_ZEILE = {
+    id: 'hs1', typ: 'sollstellung', opos_nr: 'OPOS-H-0001', bu_nr: 'OPOS-H-0001',
+    buchungsdatum: '2026-12-01', buchungstext: 'Hausgeld 12/2026',
+    soll: 300, haben: null, hat_detail: true, status: 'offen', ist_betrag: 0, storniert: false,
+    storniert_am: null, storniert_grund: null, saldo: -300,
+  }
+
+  it('Mieterkonto: Spalten Netto/USt/Brutto, OPOS-Nr. und Buchungsmethode; Saldo negativ = Rückstand', async () => {
+    mockAuszug.mockResolvedValue({ saldo_gesamt: -1190, positionen: [MIET_ZEILE] } as never)
+    mitQuery(
+      <KontoauszugView konto={M_UST} objektId="o1" wjId="" wjSelector={null} onBack={() => {}} onBuchungClick={() => {}} />,
+    )
+    expect(await screen.findByText('OPOS-M-0001')).toBeInTheDocument()
+    for (const name of ['Netto', 'USt', 'Brutto', 'OPOS-Nr.']) {
+      expect(screen.getByRole('columnheader', { name })).toBeInTheDocument()
+    }
+    const zeile = screen.getByText('OPOS-M-0001').closest('tr') as HTMLElement
+    expect(zeile).toHaveTextContent(/1\.000,00/)
+    expect(zeile).toHaveTextContent(/190,00/)
+    expect(zeile).toHaveTextContent(/1\.190,00/)
+    expect(screen.getByText('Ist-Vers.')).toBeInTheDocument()
+    expect(zeile.querySelector('.text-red-600')).not.toBeNull() // negativer Saldo = Rückstand (rot)
+  })
+
+  it('Eigentümerkonto: keine zusätzlichen Spalten (Ansicht unverändert)', async () => {
+    mockAuszug.mockResolvedValue({ saldo_gesamt: -300, positionen: [EIG_ZEILE] } as never)
+    mitQuery(
+      <KontoauszugView konto={EIG} objektId="o1" wjId="" wjSelector={null} onBack={() => {}} onBuchungClick={() => {}} />,
+    )
+    expect(await screen.findByText('OPOS-H-0001')).toBeInTheDocument()
+    for (const name of ['Netto', 'USt', 'Brutto']) {
+      expect(screen.queryByRole('columnheader', { name })).not.toBeInTheDocument()
+    }
+    expect(screen.queryByText('Soll-Vers.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Ist-Vers.')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('columnheader')).toHaveLength(7)
+  })
+
+  it('Mieterkonto: leerer Kontoauszug füllt alle Spalten (colSpan)', async () => {
+    mitQuery(
+      <KontoauszugView konto={M_FREI} objektId="o1" wjId="" wjSelector={null} onBack={() => {}} onBuchungClick={() => {}} />,
+    )
+    const zelle = await screen.findByText('Keine Buchungen vorhanden')
+    expect(zelle).toHaveAttribute('colspan', '10')
   })
 })

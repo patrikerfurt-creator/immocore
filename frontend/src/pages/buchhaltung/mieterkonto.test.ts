@@ -27,8 +27,8 @@ describe('istMieterkonto', () => {
     expect(istMieterkonto({})).toBe(false)
   })
 
-  it('Hinweistext nennt Stufe 3', () => {
-    expect(MIETERKONTO_HINWEIS).toBe('Mieterkonten sind erst ab Stufe 3 bebuchbar.')
+  it('Hinweistext nennt Stufe 4 (Zahlungsverkehr)', () => {
+    expect(MIETERKONTO_HINWEIS).toBe('Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.')
   })
 })
 
