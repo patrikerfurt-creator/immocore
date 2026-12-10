@@ -2,6 +2,7 @@ from django.contrib import admin
 from .models import (
     Buchung, BankImport, Jahresabrechnung, EinzelAbrechnung,
     MietSollstellung, MietSollstellungPosition, MietSollstellungslauf,
+    MietZahlung, MietZahlungZuordnung,
 )
 
 
@@ -89,3 +90,36 @@ class MietSollstellungAdmin(_NurLesenAdmin):
     search_fields = ['opos_nr', 'mietvertrag__vertragsnummer']
     ordering = ['-periode']
     inlines = [MietSollstellungPositionInline]
+
+
+class MietZahlungZuordnungInline(admin.TabularInline):
+    model = MietZahlungZuordnung
+    extra = 0
+    can_delete = False
+    readonly_fields = [
+        'sollstellung', 'position', 'betrag', 'netto_teil', 'ust_teil', 'tilgungsstufe',
+        'verrechnet_am', 'buchung_netto', 'buchung_ust', 'storniert_am', 'storniert_von', 'storno_grund',
+    ]
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MietZahlung)
+class MietZahlungAdmin(_NurLesenAdmin):
+    list_display = [
+        'zahlungsdatum', 'objekt', 'mietvertrag', 'betrag', 'betrag_zugeordnet',
+        'quelle', 'status', 'erstellt_am',
+    ]
+    list_filter = ['status', 'quelle', 'objekt']
+    ordering = ['-zahlungsdatum']
+    inlines = [MietZahlungZuordnungInline]
+
+
+@admin.register(MietZahlungZuordnung)
+class MietZahlungZuordnungAdmin(_NurLesenAdmin):
+    list_display = ['zahlung', 'sollstellung', 'position', 'betrag', 'netto_teil', 'ust_teil', 'tilgungsstufe', 'storniert_am']
+    list_filter = ['tilgungsstufe']

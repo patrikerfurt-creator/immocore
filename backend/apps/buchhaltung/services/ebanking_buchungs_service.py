@@ -16,6 +16,39 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+# Erloes-/USt-Konten der Mietbuchhaltung: Eingaenge duerfen dort nie direkt ueber den
+# E-Banking-Sachkonto-Zweig landen (OP bliebe offen / doppelter Erloes), sondern nur ueber
+# die Mietzahlung am Mieterkonto. Zusaetzlich gelten alle Konten, die in einer
+# MietSollstellungPosition als erloeskonto/ust_konto vorkommen.
+MIET_ERLOES_KONTONUMMERN = ('41500', '41600', '1776')
+MSG_EINGANG_NUR_UEBER_MIETERKONTO = 'Mietzahlungen nur über das Mieterkonto buchen.'
+MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO = 'Mietzahlungen werden am Mieterkonto storniert.'
+
+
+def ist_miet_erloes_konto(konto, objekt_id=None) -> bool:
+    """True, wenn ``konto`` ein Mieterloes-/USt-Konto ist (Vergleich ueber Kontonummer im Objekt)."""
+    if konto is None:
+        return False
+    if konto.kontonummer in MIET_ERLOES_KONTONUMMERN:
+        return True
+    if konto.wirtschaftsjahr_id is not None:
+        objekt_id = konto.wirtschaftsjahr.objekt_id
+    if objekt_id is None:
+        return False
+    from django.db.models import Q
+    from apps.buchhaltung.models import MietSollstellungPosition
+    return MietSollstellungPosition.objects.filter(
+        sollstellung__objekt_id=objekt_id,
+    ).filter(
+        Q(erloeskonto__kontonummer=konto.kontonummer) | Q(ust_konto__kontonummer=konto.kontonummer)
+    ).exists()
+
+
+def pruefe_eingang_nicht_auf_miet_erloes(gegenkonto, objekt_id=None) -> None:
+    """Riegel fuer Bankeingaenge: Gegenkonto darf kein Mieterloes-/USt-Konto sein."""
+    if ist_miet_erloes_konto(gegenkonto, objekt_id):
+        raise ValidationError(MSG_EINGANG_NUR_UEBER_MIETERKONTO)
+
 
 def _buchungstext(ku, gk, ev, kr) -> str:
     parts = []
@@ -133,6 +166,12 @@ def verbuche(ku, verbucht_von,
         raise ValidationError(
             f"Konto {gk.kontonummer} ist ein Summierungskonto — nicht direkt buchbar."
         )
+    # Riegel (unabhängig von direktes_buchen, gilt für alle Aufrufer inkl. Auto-Booking):
+    # Eingänge auf Mieterlös-/USt-Konten nur über die Mietzahlung am Mieterkonto.
+    # Ausgänge (Korrekturen) bleiben unberührt.
+    if ku.betrag > 0:
+        pruefe_eingang_nicht_auf_miet_erloes(gk, ku.objekt_id)
+
     # Kreditorkonten (70xxx) sind über den OP-Ausgleich buchbar (siehe unten,
     # _versuche_op_ausgleich) — auch wenn direktes_buchen=False. Daher zulassen.
     # Ebenso buchbar: Aufwandskonten 50000–55999 (gleiche Konvention wie im
@@ -312,6 +351,11 @@ def _versuche_op_ausgleich(ku, buchung, kreditorkonto, explizit_op_id=None):
             )
 
 
+def _storniere_miet_zahlung_hook(ku, begruendung: str, storniert_von):
+    """Platzhalter (4a-1): lehnt ab. Wird in 4a-3 durch den Aufruf von storniere_miet_zahlung ersetzt."""
+    raise ValidationError(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO)
+
+
 @transaction.atomic
 def storniere(ku, begruendung: str, storniert_von):
     """
@@ -326,6 +370,10 @@ def storniere(ku, begruendung: str, storniert_von):
     original = ku.buchung
     if not original:
         raise ValidationError("Keine Buchung zum Stornieren gefunden.")
+
+    # Mietzahlungen: Storno nur am Mieterkonto (Hook, wird in 4a-3 auf storniere_miet_zahlung umgeleitet).
+    if original.miet_zahlung_id or hasattr(ku, 'miet_zahlung'):
+        return _storniere_miet_zahlung_hook(ku, begruendung, storniert_von)
 
     storno_datum = timezone.now().date()
     storno_wj = _ermittle_wirtschaftsjahr_fuer_datum(ku.objekt, storno_datum)

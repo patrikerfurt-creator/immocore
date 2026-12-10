@@ -60,7 +60,7 @@ def verrechne_eingang_manuell(
     # Stufe 1: Mieterkonten sind reine Stammdaten. Ohne diese Sperre würde ein
     # Zahlungseingang mangels EV ersatzweise auf BA 900 (Hausgeld) gebucht.
     if personenkonto.vertrag_id is None:
-        raise ValidationError('Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.')
+        raise ValidationError('Mieterkonten werden über die Mietzahlung gebucht.')
 
     ev = personenkonto.vertrag
 

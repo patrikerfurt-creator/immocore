@@ -511,6 +511,13 @@ def _gegenbuchungen(ss, user, storno_datum_heute: date) -> list:
     )
     if not originale:
         return []
+    # Guard (N2): Zahlungsbuchungen duerfen nie an einer Sollstellung haengen. Traegt eine
+    # Buchung beide FKs, ist der Bestand inkonsistent -> hart abbrechen statt mitdrehen.
+    if any(orig.miet_zahlung_id for orig in originale):
+        raise ValidationError(
+            'Inkonsistente Buchung: eine Buchung trägt Miet-Sollstellung und Mietzahlung zugleich — '
+            'das Storno der Sollstellung wird abgebrochen.'
+        )
     ba_sto = Buchungsart.objects.filter(nr=BA_STORNO).first()
     if ba_sto is None:
         raise ValidationError(f'Buchungsart {BA_STORNO} (Storno) fehlt (Datenmigration Stufe 3a nicht gelaufen?).')
@@ -575,13 +582,26 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
 
 
 def pruefe_buchung_manuell_aenderbar(buchung) -> None:
-    """Buchungen einer Miet-Sollstellung duerfen nicht manuell geaendert/geloescht werden.
+    """Buchungen einer Miet-Sollstellung bzw. Mietzahlung duerfen nicht manuell geaendert/geloescht werden.
 
-    Sie entstehen und verschwinden nur mit der Sollstellung (Storno erzeugt Gegenbuchungen).
-    Wirft ``ValidationError``; alle anderen Buchungen bleiben unberuehrt.
+    Sollstellungsbuchungen entstehen und verschwinden nur mit der Sollstellung (Storno erzeugt
+    Gegenbuchungen), Zahlungsbuchungen nur ueber das Storno der Zahlung am Mieterkonto.
+    Wirft ``ValidationError``; alle anderen Buchungen (WEG) bleiben unberuehrt.
     """
     if getattr(buchung, 'miet_sollstellung_id', None):
         raise ValidationError(
             'Buchungen einer Miet-Sollstellung können nicht geändert oder gelöscht werden — '
             'nur über das Storno der Sollstellung.'
         )
+    pruefe_buchung_nicht_miet_zahlung(buchung)
+
+
+MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT = (
+    'Buchungen einer Mietzahlung können nur über das Storno der Zahlung am Mieterkonto geändert werden.'
+)
+
+
+def pruefe_buchung_nicht_miet_zahlung(buchung) -> None:
+    """Lehnt Buchungen mit ``miet_zahlung`` ab (generischer Storno, neu_buchen, PUT/PATCH/DELETE)."""
+    if getattr(buchung, 'miet_zahlung_id', None):
+        raise ValidationError(MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT)

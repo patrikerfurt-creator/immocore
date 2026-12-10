@@ -1,3 +1,4 @@
+from decimal import Decimal
 from uuid import uuid4
 from django.conf import settings
 from django.db import models
@@ -170,6 +171,15 @@ class Buchung(models.Model):
         null=True, blank=True, related_name='buchungen',
         help_text='Gesetzt bei Buchungen, die aus einer Miet-Sollstellung entstehen '
                   '(inkl. Storno-Gegenbuchung).',
+    )
+    # Miet-Zahlung (Stufe 4): Kopf-, Teil-, Verrechnungs- und Stornobuchungen einer
+    # MietZahlung. Bleibt von miet_sollstellung getrennt, damit der Storno einer
+    # Sollstellung nie Zahlungsbuchungen mitdreht.
+    miet_zahlung = models.ForeignKey(
+        'MietZahlung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='buchungen',
+        help_text='Gesetzt bei Buchungen, die aus einer Mietzahlung entstehen '
+                  '(Kopf, Teilbuchungen, Verrechnung, Storno).',
     )
     ust_satz = models.DecimalField(
         max_digits=5, decimal_places=2, null=True, blank=True,
@@ -1849,6 +1859,10 @@ class MietSollstellung(models.Model):
                 condition=Q(buchungsmethode__in=['soll', 'ist']),
                 name='ck_miet_ss_buchungsmethode',
             ),
+            models.CheckConstraint(
+                condition=Q(ist_betrag__gte=0) & Q(ist_betrag__lte=models.F('summe_brutto')),
+                name='ck_miet_ss_ist_betrag_grenzen',
+            ),
         ]
         indexes = [
             models.Index(fields=['objekt', 'periode'], name='idx_miet_ss_objekt_periode'),
@@ -1888,10 +1902,164 @@ class MietSollstellungPosition(models.Model):
                 condition=Q(netto__gte=0),
                 name='ck_miet_pos_netto_nicht_negativ',
             ),
+            models.CheckConstraint(
+                condition=Q(ist_betrag_split__gte=0) & Q(ist_betrag_split__lte=models.F('brutto')),
+                name='ck_miet_pos_ist_split_grenzen',
+            ),
         ]
 
     def __str__(self):
         return f"Position {self.ba} — {self.brutto} €"
+
+
+# ---------------------------------------------------------------------------
+# Miet-Zahlung (ZH/SEV, Stufe 4) — Kopf je Geldeingang + Zuordnungszeilen.
+# SollstellungZahlung (WEG) wird bewusst NICHT verallgemeinert. Die Buchungs-
+# und Tilgungslogik liegt im Service, nicht hier.
+# ---------------------------------------------------------------------------
+
+class MietZahlung(models.Model):
+    """Ein Geldeingang eines Mieters (Kopf). Nicht Zugeordnetes ist Guthaben."""
+    QUELLE_CHOICES = [
+        ('manuell',     'Manuell erfasst'),
+        ('ebanking',    'E-Banking (Kontoumsatz)'),
+        ('lastschrift', 'Lastschrift'),
+    ]
+    STATUS_CHOICES = [
+        ('aktiv',          'Aktiv'),
+        ('storniert',      'Storniert'),
+        ('zurueckgegeben', 'Zurückgegeben (Rücklastschrift)'),
+    ]
+
+    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt        = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_zahlungen')
+    personenkonto = models.ForeignKey(Personenkonto, on_delete=models.PROTECT, related_name='miet_zahlungen')
+    mietvertrag   = models.ForeignKey('personen.Mietvertrag', on_delete=models.PROTECT, related_name='miet_zahlungen')
+    buchung       = models.OneToOneField(
+        Buchung, on_delete=models.PROTECT, related_name='miet_zahlung_kopf',
+        help_text='Kopfbuchung (Bank an Mieterkonto) über den gesamten Eingang.',
+    )
+    betrag        = models.DecimalField(max_digits=12, decimal_places=2)
+    zahlungsdatum = models.DateField()
+    quelle        = models.CharField(max_length=12, choices=QUELLE_CHOICES, default='manuell')
+    kontoumsatz   = models.OneToOneField(
+        Kontoumsatz, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_zahlung',
+    )
+    lastschrift_lauf = models.ForeignKey(
+        LastschriftLauf, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_zahlungen',
+    )
+    idempotenz_schluessel = models.UUIDField(null=True, blank=True, unique=True)
+    betrag_zugeordnet = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        help_text='Cache: Summe der aktiven Zuordnungen. Rest = Guthaben.',
+    )
+    status        = models.CharField(max_length=15, choices=STATUS_CHOICES, default='aktiv')
+    storniert_am  = models.DateTimeField(null=True, blank=True)
+    storniert_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storniert_grund = models.TextField(blank=True)
+    storno_buchung  = models.ForeignKey(
+        Buchung, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Gegenbuchung der Kopfbuchung beim Storno.',
+    )
+    erstellt_am   = models.DateTimeField(auto_now_add=True)
+    erstellt_von  = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+
+    @property
+    def guthaben(self):
+        """Nicht zugeordneter Rest; nur bei aktiver Zahlung, sonst 0."""
+        if self.status != 'aktiv':
+            return Decimal('0.00')
+        return self.betrag - self.betrag_zugeordnet
+
+    class Meta:
+        verbose_name        = 'Mietzahlung'
+        verbose_name_plural = 'Mietzahlungen'
+        ordering            = ['-zahlungsdatum', '-erstellt_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(betrag__gt=0),
+                name='ck_miet_zahlung_betrag_positiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(betrag_zugeordnet__gte=0) & Q(betrag_zugeordnet__lte=models.F('betrag')),
+                name='ck_miet_zahlung_zugeordnet_grenzen',
+            ),
+            models.UniqueConstraint(
+                fields=['lastschrift_lauf', 'mietvertrag'],
+                condition=Q(lastschrift_lauf__isnull=False),
+                name='uniq_miet_zahlung_lauf_vertrag',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['personenkonto', 'zahlungsdatum'], name='idx_miet_zahlung_pk_datum'),
+            models.Index(fields=['mietvertrag', 'status'],          name='idx_miet_zahlung_mv_status'),
+        ]
+
+    def __str__(self):
+        return f"MietZahlung {self.zahlungsdatum} | {self.betrag} € [{self.status}]"
+
+
+class MietZahlungZuordnung(models.Model):
+    """Zuordnung (Teil einer) Mietzahlung zu einer Sollstellungsposition. Zeilen werden nie gelöscht."""
+    TILGUNGSSTUFE_CHOICES = [
+        ('kosten',         'Kosten'),
+        ('zinsen',         'Zinsen'),
+        ('hauptforderung', 'Hauptforderung'),
+    ]
+
+    id           = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zahlung      = models.ForeignKey(MietZahlung, on_delete=models.PROTECT, related_name='zuordnungen')
+    sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, related_name='zuordnungen')
+    position     = models.ForeignKey(MietSollstellungPosition, on_delete=models.PROTECT, related_name='zuordnungen')
+    betrag       = models.DecimalField(max_digits=12, decimal_places=2, help_text='Brutto = netto_teil + ust_teil.')
+    netto_teil   = models.DecimalField(max_digits=12, decimal_places=2)
+    ust_teil     = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    tilgungsstufe = models.CharField(max_length=20, choices=TILGUNGSSTUFE_CHOICES, default='hauptforderung')
+    verrechnet_am = models.DateField(
+        null=True, blank=True,
+        help_text='Gesetzt, wenn Guthaben nachträglich verrechnet wurde (Verrechnungsdatum).',
+    )
+    buchung_netto = models.ForeignKey(
+        Buchung, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Erlösbuchung (nur Ist-Versteuerung).',
+    )
+    buchung_ust = models.ForeignKey(
+        Buchung, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='USt-Buchung (nur Ist-Versteuerung).',
+    )
+    storniert_am  = models.DateTimeField(null=True, blank=True)
+    storniert_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storno_grund  = models.TextField(blank=True)
+    erstellt_am   = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Mietzahlungs-Zuordnung'
+        verbose_name_plural = 'Mietzahlungs-Zuordnungen'
+        ordering            = ['erstellt_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(betrag__gt=0),
+                name='ck_miet_zuordnung_betrag_positiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(netto_teil__gte=0) & Q(ust_teil__gte=0),
+                name='ck_miet_zuordnung_teile_nicht_negativ',
+            ),
+            models.CheckConstraint(
+                condition=Q(betrag=models.F('netto_teil') + models.F('ust_teil')),
+                name='ck_miet_zuordnung_betrag_netto_ust',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['sollstellung'], name='idx_miet_zuord_sollstellung'),
+        ]
+
+    def __str__(self):
+        return f"Zuordnung {self.betrag} € → {self.sollstellung_id}"
 
 
 class WirtschaftsplanRuecklage(models.Model):

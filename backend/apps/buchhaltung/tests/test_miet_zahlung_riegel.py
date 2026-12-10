@@ -1,0 +1,425 @@
+"""Stufe 4a-1: Schutzriegel um Buchungen/Konten der Mietbuchhaltung.
+
+(a) generischer Buchungs-Storno / neu_buchen / PUT / PATCH / DELETE auf Zahlungsbuchungen,
+(b) E-Banking-Storno, (c) verbuche()-Riegel fuer Eingaenge auf Mieterloes-/USt-Konten
+(inkl. Auto-Booking und BankMatchRegel-Lernen), (d) Sollstellungs-Storno dreht keine Zahlungsbuchungen.
+"""
+from datetime import date
+
+from django.core.exceptions import ValidationError
+from rest_framework.test import APIClient
+
+from apps.buchhaltung.models import (
+    BankErkennungsLog, BankMatchRegel, Buchung, Kontoumsatz, MietSollstellungPosition,
+)
+from apps.buchhaltung.services.ebanking_buchungs_service import (
+    MSG_EINGANG_NUR_UEBER_MIETERKONTO, MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO,
+    ist_miet_erloes_konto, storniere, verbuche,
+)
+from apps.buchhaltung.services.ebanking_erkennungs_service import (
+    fuehre_erkennung_aus, regel_anlegen_oder_aktualisieren, verwendungszweck_hash,
+)
+from apps.buchhaltung.services.miet_sollstellung_service import (
+    MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT, legt_miet_sollstellung_an, pruefe_buchung_manuell_aenderbar,
+    storniere_miet_sollstellung,
+)
+from apps.buchhaltung.tests.miet_basis import D, MietZahlungBasis, lege_objekt, lege_wj
+from apps.konten.models import Konto
+
+FEB = date(2027, 2, 1)
+BUCHUNGEN = '/api/v1/buchungen/'
+EBANKING = '/api/v1/e-banking/bank-buchungen/'
+MSG_GESPERRT = 'Buchungen einer Mietzahlung können nur über das Storno der Zahlung am Mieterkonto geändert werden.'
+
+
+class ApiBasis(MietZahlungBasis):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+
+# ---------------------------------------------------------------------------
+# (a) generischer Buchungs-Storno & Co.
+# ---------------------------------------------------------------------------
+
+class BuchungsSchutzApiTest(ApiBasis):
+
+    def setUp(self):
+        super().setUp()
+        self.zahlung = self.neue_zahlung()
+        self.kopf = self.zahlung.buchung
+
+    def test_text_konstante(self):
+        self.assertEqual(MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT, MSG_GESPERRT)
+
+    def test_stornieren_400_und_nichts_veraendert(self):
+        vorher = Buchung.objects.count()
+        resp = self.client.post(f'{BUCHUNGEN}{self.kopf.pk}/stornieren/', {}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data['error'], MSG_GESPERRT)
+        self.kopf.refresh_from_db()
+        self.assertEqual(self.kopf.status, 'festgeschrieben')
+        self.assertEqual(Buchung.objects.count(), vorher)
+
+    def test_neu_buchen_400_auch_bei_status_storniert(self):
+        Buchung.objects.filter(pk=self.kopf.pk).update(status='storniert')
+        vorher = Buchung.objects.count()
+        resp = self.client.post(f'{BUCHUNGEN}{self.kopf.pk}/neu-buchen/', {}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data['error'], MSG_GESPERRT)
+        self.assertEqual(Buchung.objects.count(), vorher)
+
+    def test_put_patch_delete_400(self):
+        for methode in ('put', 'patch'):
+            resp = getattr(self.client, methode)(
+                f'{BUCHUNGEN}{self.kopf.pk}/', {'buchungstext': 'manipuliert'}, format='json',
+            )
+            self.assertEqual(resp.status_code, 400, (methode, resp.data))
+            self.assertEqual(resp.data['error'], MSG_GESPERRT)
+        resp = self.client.delete(f'{BUCHUNGEN}{self.kopf.pk}/')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data['error'], MSG_GESPERRT)
+        self.kopf.refresh_from_db()
+        self.assertNotEqual(self.kopf.buchungstext, 'manipuliert')
+
+    def test_teilbuchung_mit_miet_zahlung_ebenfalls_gesperrt(self):
+        teil = Buchung.objects.create(
+            objekt=self.objekt, betrag=D('10.00'), soll_konto=None, haben_konto=self.konto('41500'),
+            personenkonto=self.mv.personenkonto, buchungsdatum=FEB, wirtschaftsjahr=self.wj,
+            status='festgeschrieben', parent_buchung=self.kopf, miet_zahlung=self.zahlung,
+            erstellt_von=self.user,
+        )
+        self.assertEqual(self.client.post(f'{BUCHUNGEN}{teil.pk}/stornieren/', {}, format='json').status_code, 400)
+        self.assertEqual(self.client.delete(f'{BUCHUNGEN}{teil.pk}/').status_code, 400)
+
+    def test_miet_zahlung_ueber_api_nicht_setzbar(self):
+        """POST darf miet_zahlung nicht uebernehmen (read-only wie miet_sollstellung)."""
+        resp = self.client.post(BUCHUNGEN, {
+            'objekt': str(self.objekt.pk), 'betrag': '10.00', 'buchungsdatum': '2027-02-01',
+            'soll_konto': str(self.konto('41500').pk), 'haben_konto': str(self.konto('41600').pk),
+            'miet_zahlung': str(self.zahlung.pk),
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertIsNone(Buchung.objects.get(pk=resp.data['id']).miet_zahlung_id)
+
+    def test_helper_prueft_beide_fks(self):
+        with self.assertRaises(ValidationError) as ctx:
+            pruefe_buchung_manuell_aenderbar(self.kopf)
+        self.assertEqual(ctx.exception.messages, [MSG_GESPERRT])
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        b_ss = Buchung.objects.filter(miet_sollstellung=ss).first()
+        with self.assertRaises(ValidationError) as ctx:
+            pruefe_buchung_manuell_aenderbar(b_ss)
+        self.assertIn('Storno der Sollstellung', ctx.exception.messages[0])
+
+
+class WegBuchungUnveraendertTest(ApiBasis):
+    """Buchungen ohne Miet-FKs (WEG und alle anderen) bleiben aenderbar, stornierbar, loeschbar."""
+
+    def setUp(self):
+        super().setUp()
+        self.weg = lege_objekt('990412', typ='WEG', pflichtig=False)
+        wj = lege_wj(self.weg, mit_ust=False)
+        self.k1 = Konto.objects.get(wirtschaftsjahr=wj, kontonummer='41500')
+        self.k2 = Konto.objects.get(wirtschaftsjahr=wj, kontonummer='41600')
+        self.wj_weg = wj
+
+    def neue_weg_buchung(self, status='festgeschrieben'):
+        return Buchung.objects.create(
+            objekt=self.weg, betrag=D('10.00'), soll_konto=self.k1, haben_konto=self.k2,
+            buchungsdatum=FEB, buchungstext='alt', wirtschaftsjahr=self.wj_weg, status=status,
+            erstellt_von=self.user,
+        )
+
+    def test_stornieren_ok(self):
+        b = self.neue_weg_buchung()
+        resp = self.client.post(f'{BUCHUNGEN}{b.pk}/stornieren/', {}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        b.refresh_from_db()
+        self.assertEqual(b.status, 'storniert')
+        self.assertTrue(Buchung.objects.filter(storno_von=b).exists())
+
+    def test_neu_buchen_ok(self):
+        b = self.neue_weg_buchung(status='storniert')
+        resp = self.client.post(f'{BUCHUNGEN}{b.pk}/neu-buchen/', {}, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+    def test_patch_und_delete_ok(self):
+        b = self.neue_weg_buchung(status='entwurf')
+        resp = self.client.patch(f'{BUCHUNGEN}{b.pk}/', {'buchungstext': 'neu'}, format='json')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        b.refresh_from_db()
+        self.assertEqual(b.buchungstext, 'neu')
+        self.assertEqual(self.client.delete(f'{BUCHUNGEN}{b.pk}/').status_code, 204)
+
+
+# ---------------------------------------------------------------------------
+# (b) E-Banking-Storno
+# ---------------------------------------------------------------------------
+
+class EbankingStornoRiegelTest(ApiBasis):
+
+    def verbuchter_umsatz(self, ueber_fk=True):
+        ku = self.neuer_kontoumsatz()
+        z = self.neue_zahlung(kontoumsatz=ku, quelle='ebanking', verknuepfe=ueber_fk)
+        ku.buchung = z.buchung
+        ku.status = 'verbucht'
+        ku.save(update_fields=['buchung', 'status'])
+        return ku, z
+
+    def test_service_lehnt_ab_ueber_buchung_fk(self):
+        ku, z = self.verbuchter_umsatz()
+        vorher = Buchung.objects.count()
+        with self.assertRaises(ValidationError) as ctx:
+            storniere(ku, 'Fehler', self.user)
+        self.assertEqual(ctx.exception.messages, ['Mietzahlungen werden am Mieterkonto storniert.'])
+        self.assertEqual(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO, 'Mietzahlungen werden am Mieterkonto storniert.')
+        ku.refresh_from_db()
+        z.buchung.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+        self.assertEqual(z.buchung.status, 'festgeschrieben')
+        self.assertEqual(Buchung.objects.count(), vorher)
+
+    def test_service_lehnt_ab_ueber_kontoumsatz_verknuepfung(self):
+        """Auch wenn Buchung.miet_zahlung (noch) fehlt: die Verknuepfung Kontoumsatz -> MietZahlung genuegt."""
+        ku, z = self.verbuchter_umsatz(ueber_fk=False)
+        self.assertIsNone(z.buchung.miet_zahlung_id)
+        with self.assertRaises(ValidationError):
+            storniere(ku, 'Fehler', self.user)
+
+    def test_view_400(self):
+        ku, _ = self.verbuchter_umsatz()
+        resp = self.client.post(f'{EBANKING}{ku.pk}/storno/', {'begruendung': 'Irrtum'}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data['error'], 'Mietzahlungen werden am Mieterkonto storniert.')
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+
+    def test_normaler_umsatz_storno_unveraendert(self):
+        ku = self.neuer_kontoumsatz('-50.00')
+        b = verbuche(ku, self.user, gegenkonto=self.neues_konto('55400'))
+        storno = storniere(ku, 'Irrtum', self.user)
+        self.assertEqual(storno.storno_von_id, b.id)
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'storniert')
+
+    def neues_konto(self, nr, wj=None, name='Testkonto', **kw):
+        return Konto.objects.create(wirtschaftsjahr=wj or self.wj, kontonummer=nr, kontoname=name, **kw)
+
+
+# ---------------------------------------------------------------------------
+# (c) verbuche()-Riegel
+# ---------------------------------------------------------------------------
+
+class VerbucheRiegelTest(ApiBasis):
+
+    def eingang(self, betrag='100.00'):
+        return self.neuer_kontoumsatz(betrag)
+
+    def test_eingang_auf_erloes_und_ust_konten_abgelehnt(self):
+        for nr in ('41500', '41600', '1776'):
+            ku = self.eingang()
+            vorher = Buchung.objects.count()
+            with self.assertRaises(ValidationError) as ctx:
+                verbuche(ku, self.user, gegenkonto=self.konto(nr))
+            self.assertEqual(ctx.exception.messages, ['Mietzahlungen nur über das Mieterkonto buchen.'], nr)
+            ku.refresh_from_db()
+            self.assertNotEqual(ku.status, 'verbucht')
+            self.assertEqual(Buchung.objects.count(), vorher)
+
+    def test_unabhaengig_von_direktes_buchen(self):
+        for nr in ('41500', '41600', '1776'):
+            for flag in (True, False):
+                Konto.objects.filter(wirtschaftsjahr=self.wj, kontonummer=nr).update(direktes_buchen=flag)
+                with self.assertRaises(ValidationError) as ctx:
+                    verbuche(self.eingang(), self.user, gegenkonto=self.konto(nr))
+                self.assertEqual(ctx.exception.messages, [MSG_EINGANG_NUR_UEBER_MIETERKONTO], (nr, flag))
+
+    def test_gegenkonto_aus_erkennung_wird_ebenfalls_geprueft(self):
+        ku = self.eingang()
+        ku.erkannt_gegenkonto = self.konto('41500')
+        ku.save(update_fields=['erkannt_gegenkonto'])
+        with self.assertRaises(ValidationError):
+            verbuche(ku, self.user)
+
+    def test_konto_aus_sollstellungsposition_wird_abgelehnt(self):
+        """Erloes-/USt-Konto aus einer Position gilt auch bei abweichender Nummer; jahresuebergreifend ueber Nummer+Objekt."""
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        eigenes = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41510', kontoname='Sondererloes')
+        eigenes_ust = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='17760', kontoname='USt Sonder')
+        MietSollstellungPosition.objects.filter(sollstellung=ss, ba__nr='015').update(erloeskonto=eigenes)
+        MietSollstellungPosition.objects.filter(sollstellung=ss, ba__nr='016').update(ust_konto=eigenes_ust)
+        for konto in (eigenes, eigenes_ust):
+            with self.assertRaises(ValidationError) as ctx:
+                verbuche(self.eingang(), self.user, gegenkonto=konto)
+            self.assertEqual(ctx.exception.messages, [MSG_EINGANG_NUR_UEBER_MIETERKONTO])
+
+        # gleiche Nummer im Folgejahr desselben Objekts: ebenfalls gesperrt
+        wj28 = lege_wj(self.objekt, jahr=2028, mit_konten=False)
+        konto28 = Konto.objects.create(wirtschaftsjahr=wj28, kontonummer='41510', kontoname='Sondererloes')
+        Konto.objects.create(wirtschaftsjahr=wj28, kontonummer='18000', kontoname='Bank')
+        ku28 = self.neuer_kontoumsatz('50.00', date(2028, 1, 10))
+        with self.assertRaises(ValidationError):
+            verbuche(ku28, self.user, gegenkonto=konto28)
+
+    def test_gleiche_nummer_in_anderem_objekt_nicht_gesperrt(self):
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        eigenes = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41510', kontoname='Sondererloes')
+        MietSollstellungPosition.objects.filter(sollstellung=ss, ba__nr='015').update(erloeskonto=eigenes)
+        anderes = lege_objekt('990413', typ='WEG', pflichtig=False)
+        wj_a = lege_wj(anderes, mit_konten=False)
+        fremd = Konto.objects.create(wirtschaftsjahr=wj_a, kontonummer='41510', kontoname='Erloes')
+        self.assertTrue(ist_miet_erloes_konto(eigenes))
+        self.assertFalse(ist_miet_erloes_konto(fremd))
+
+    def test_eingang_auf_erlaubtes_sachkonto_unveraendert(self):
+        erlaubt = Konto.objects.create(
+            wirtschaftsjahr=self.wj, kontonummer='41900', kontoname='Sonstige Erloese', direktes_buchen=True,
+        )
+        ku = self.eingang('75.00')
+        b = verbuche(ku, self.user, gegenkonto=erlaubt)
+        self.assertEqual((b.soll_konto.kontonummer, b.haben_konto.kontonummer, b.betrag),
+                         ('18000', '41900', D('75.00')))
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+        self.assertIsNone(b.miet_zahlung_id)
+
+    def test_ausgang_auf_erloes_und_ust_konten_nicht_gesperrt(self):
+        """Ausgaenge (Erloesminderung, USt-Zahlung ans Finanzamt) sind nicht Teil des Riegels."""
+        for nr in ('41500', '1776'):
+            ku = self.neuer_kontoumsatz('-40.00')
+            b = verbuche(ku, self.user, gegenkonto=self.konto(nr))
+            self.assertEqual((b.soll_konto.kontonummer, b.haben_konto.kontonummer), (nr, '18000'))
+
+    def test_api_verbuchen_400_und_keine_regel_gelernt(self):
+        ku = self.eingang()
+        resp = self.client.post(
+            f'{EBANKING}{ku.pk}/verbuchen/',
+            {'buchungs_typ': 'sachkonto', 'gegenkonto_id': str(self.konto('41500').pk)}, format='json',
+        )
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data['error'], MSG_EINGANG_NUR_UEBER_MIETERKONTO)
+        self.assertEqual(BankMatchRegel.objects.count(), 0)
+
+
+class AutoBookingRiegelTest(ApiBasis):
+    """BankMatchRegel-Auto-Booking: gelernte Regel auf ein Mieterloeskonto bucht nie automatisch."""
+
+    def setUp(self):
+        super().setUp()
+        self.objekt.auto_verbuchen_aktiv = True
+        self.objekt.save(update_fields=['auto_verbuchen_aktiv'])
+
+    def regel(self, konto, ku):
+        return BankMatchRegel.objects.create(
+            bankkonto=self.bankkonto, kontrahent_iban=ku.auftraggeber_iban,
+            verwendungszweck_hash=verwendungszweck_hash(ku.verwendungszweck),
+            gegenkonto=konto, status='aktiv', erstellt_aus='manuell', trefferzahl=1, erstellt_von=self.user,
+        )
+
+    def test_regel_auf_41500_bucht_nicht_automatisch(self):
+        ku = self.neuer_kontoumsatz('100.00')
+        self.regel(self.konto('41500'), ku)
+        vorher = Buchung.objects.count()
+        fuehre_erkennung_aus(ku)
+        ku.refresh_from_db()
+        self.assertNotEqual(ku.status, 'verbucht')
+        self.assertIsNone(ku.buchung_id)
+        self.assertEqual(Buchung.objects.count(), vorher)
+        log = BankErkennungsLog.objects.filter(kontoumsatz=ku).first()
+        self.assertFalse(log.auto_verbucht)
+
+    def test_regel_auf_erlaubtes_konto_bucht_weiter_automatisch(self):
+        erlaubt = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41900', kontoname='Sonstige Erloese')
+        ku = self.neuer_kontoumsatz('100.00')
+        self.regel(erlaubt, ku)
+        fuehre_erkennung_aus(ku)
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+
+    def test_regel_ausgang_auf_41500_unveraendert(self):
+        ku = self.neuer_kontoumsatz('-100.00')
+        self.regel(self.konto('41500'), ku)
+        fuehre_erkennung_aus(ku)
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+
+
+class RegelLernenRiegelTest(ApiBasis):
+
+    def test_eingang_auf_gesperrte_konten_wird_nicht_gelernt(self):
+        for nr in ('41500', '41600', '1776'):
+            ku = self.neuer_kontoumsatz('100.00')
+            self.assertIsNone(regel_anlegen_oder_aktualisieren(ku, self.konto(nr), 'bestaetigung', self.user))
+        self.assertEqual(BankMatchRegel.objects.count(), 0)
+
+    def test_eingang_auf_erlaubtes_konto_wird_gelernt(self):
+        erlaubt = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41900', kontoname='Sonstige Erloese')
+        ku = self.neuer_kontoumsatz('100.00')
+        regel = regel_anlegen_oder_aktualisieren(ku, erlaubt, 'bestaetigung', self.user)
+        self.assertIsNotNone(regel)
+        self.assertEqual(BankMatchRegel.objects.count(), 1)
+
+    def test_ausgang_auf_41500_wird_gelernt(self):
+        ku = self.neuer_kontoumsatz('-100.00')
+        self.assertIsNotNone(regel_anlegen_oder_aktualisieren(ku, self.konto('41500'), 'bestaetigung', self.user))
+
+
+# ---------------------------------------------------------------------------
+# (d) Sperrtext Zahlungszuordnung
+# ---------------------------------------------------------------------------
+
+class SperrtextZuordnungTest(ApiBasis):
+    def test_verrechne_eingang_manuell_mieterkonto_neuer_text(self):
+        from apps.buchhaltung.services.zahlungs_zuordnung_service import verrechne_eingang_manuell
+        with self.assertRaises(ValidationError) as ctx:
+            verrechne_eingang_manuell(
+                self.mv.personenkonto, self.bank_konto, D('100'), FEB, 'Miete', self.wj, self.user,
+            )
+        self.assertEqual(ctx.exception.messages, ['Mieterkonten werden über die Mietzahlung gebucht.'])
+
+
+# ---------------------------------------------------------------------------
+# (e) N2: Sollstellungs-Storno dreht keine Zahlungsbuchungen
+# ---------------------------------------------------------------------------
+
+class SollstellungStornoLaesstZahlungenUnangetastetTest(ApiBasis):
+
+    def test_zahlungsbuchungen_bleiben_unangetastet(self):
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        z = self.neue_zahlung('1428.00')
+        teil = Buchung.objects.create(
+            objekt=self.objekt, betrag=D('1000.00'), soll_konto=None, haben_konto=self.konto('41500'),
+            personenkonto=self.mv.personenkonto, buchungsdatum=FEB, wirtschaftsjahr=self.wj,
+            status='festgeschrieben', parent_buchung=z.buchung, miet_zahlung=z, erstellt_von=self.user,
+        )
+        self.assertIsNone(teil.miet_sollstellung_id)
+        zahlungs_ids = {z.buchung_id, teil.id}
+        zahl_vorher = list(Buchung.objects.filter(pk__in=zahlungs_ids).values_list('pk', 'status', 'betrag'))
+
+        storniere_miet_sollstellung(ss, self.user, 'Test')
+
+        ss.refresh_from_db()
+        self.assertEqual(ss.status, 'storniert')
+        # Es entstanden genau die 4 Gegenbuchungen der Sollstellung, keine zur Zahlung.
+        gegen = Buchung.objects.filter(storno_von__isnull=False)
+        self.assertEqual(gegen.count(), 4)
+        self.assertTrue(all(g.miet_sollstellung_id == ss.id and g.miet_zahlung_id is None for g in gegen))
+        self.assertFalse(Buchung.objects.filter(storno_von__in=zahlungs_ids).exists())
+        self.assertEqual(
+            list(Buchung.objects.filter(pk__in=zahlungs_ids).values_list('pk', 'status', 'betrag')), zahl_vorher,
+        )
+
+    def test_guard_bei_buchung_mit_beiden_fks_bricht_hart_ab(self):
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        z = self.neue_zahlung('1428.00')
+        original = Buchung.objects.filter(miet_sollstellung=ss).first()
+        Buchung.objects.filter(pk=original.pk).update(miet_zahlung=z)   # inkonsistenter Bestand
+        vorher = Buchung.objects.count()
+        with self.assertRaises(ValidationError) as ctx:
+            storniere_miet_sollstellung(ss, self.user, 'Test')
+        self.assertIn('Inkonsistente Buchung', ctx.exception.messages[0])
+        ss.refresh_from_db()
+        self.assertIsNone(ss.storniert_am)
+        self.assertEqual(Buchung.objects.count(), vorher)

@@ -28,6 +28,7 @@ from apps.personen.models import EigentumsVerhaeltnis, Mietvertrag, Person
 
 D = Decimal
 MELDUNG = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
+MELDUNG_ZUORDNUNG = 'Mieterkonten werden über die Mietzahlung gebucht.'   # zahlungs_zuordnung_service (Sperre bleibt dauerhaft)
 
 
 def _objekt(nr, typ='SEV', **kw):
@@ -107,7 +108,7 @@ class ZahlungszuordnungSperreTest(_Basis):
             verrechne_eingang_manuell(
                 self.m_pk, self.bank, D('100'), date(2026, 3, 1), 'Miete', self.wj, self.user,
             )
-        self.assertIn(MELDUNG, ctx.exception.messages)
+        self.assertIn(MELDUNG_ZUORDNUNG, ctx.exception.messages)
         self.assertEqual(self._buchungen(), vorher)
 
     def test_ev_konto_ohne_sollstellung_bucht_weiter_auf_ba_900(self):

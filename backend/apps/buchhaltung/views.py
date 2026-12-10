@@ -113,7 +113,7 @@ class BuchungViewSet(viewsets.ModelViewSet):
         return BuchungSerializer
 
     def update(self, request, *args, **kwargs):
-        """PUT/PATCH: Buchungen einer Miet-Sollstellung sind gesperrt, alle anderen unveraendert."""
+        """PUT/PATCH: Buchungen einer Miet-Sollstellung/Mietzahlung sind gesperrt, alle anderen unveraendert."""
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
         try:
@@ -187,6 +187,12 @@ class BuchungViewSet(viewsets.ModelViewSet):
                           'Sollstellung storniert werden.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellung_service import pruefe_buchung_nicht_miet_zahlung
+        try:
+            pruefe_buchung_nicht_miet_zahlung(original)
+        except DjVE as e:
+            return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         ba_sto = Buchungsart.objects.filter(kuerzel='STO').first()
         storno = Buchung.objects.create(
             objekt=original.objekt,
@@ -217,6 +223,12 @@ class BuchungViewSet(viewsets.ModelViewSet):
         Status der neuen Buchung: 'entwurf'.
         """
         original = self.get_object()
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        try:
+            pruefe_buchung_manuell_aenderbar(original)
+        except DjVE as e:
+            return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         if original.status != 'storniert':
             return Response(
                 {'error': 'Nur stornierte Buchungen können neu gebucht werden.'},

@@ -420,8 +420,15 @@ def regel_anlegen_oder_aktualisieren(ku, gegenkonto, erstellt_aus: str, user):
     """
     Legt eine neue BankMatchRegel an oder aktualisiert die bestehende (Idempotenz).
     Bei abweichendem Gegenkonto: alte Regel → 'veraltet', neue anlegen.
+
+    Eingänge auf Mieterlös-/USt-Konten (41500/41600/1776 u. ä.) werden nie gelernt
+    (Riegel, siehe ebanking_buchungs_service); Rückgabe dann None.
     """
     from apps.buchhaltung.models import BankMatchRegel
+    from apps.buchhaltung.services.ebanking_buchungs_service import ist_miet_erloes_konto
+
+    if ku.betrag > 0 and ist_miet_erloes_konto(gegenkonto, ku.objekt_id):
+        return None
 
     iban_key = (ku.auftraggeber_iban or '').strip().replace(' ', '') or 'NO_IBAN'
     vz_hash  = verwendungszweck_hash(ku.verwendungszweck or '')

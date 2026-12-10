@@ -320,8 +320,8 @@ class LeseApiTest(ApiBasis):
         teil, voll, ueber = s[self.mv1.pk], s[self.mv2.pk], None
         MietSollstellung.objects.filter(pk=teil.pk).update(ist_betrag=D('100.00'))
         MietSollstellung.objects.filter(pk=voll.pk).update(ist_betrag=voll.summe_brutto)
-        mrz = MietSollstellung.objects.get(mietvertrag=self.mv2, periode=date(2027, 3, 1))
-        MietSollstellung.objects.filter(pk=mrz.pk).update(ist_betrag=mrz.summe_brutto + D('1.00'))
+        # Stufe 4a-1: ist_betrag > summe_brutto ist per CheckConstraint unmoeglich (Ueberzahlung wird Guthaben).
+        mrz = MietSollstellung.objects.get(mietvertrag=self.mv2, periode=date(2027, 3, 1))   # bleibt offen
         stornieren = MietSollstellung.objects.get(mietvertrag=self.mv1, periode=date(2027, 3, 1))
         self.client.post(f'{SOLLSTELLUNGEN}{stornieren.pk}/stornieren/', {'grund': 'x'}, format='json')
 
@@ -332,9 +332,9 @@ class LeseApiTest(ApiBasis):
 
         self.assertEqual(ids('teilbezahlt'), {str(teil.pk)})
         self.assertEqual(ids('ausgeglichen'), {str(voll.pk)})
-        self.assertEqual(ids('ueberzahlt'), {str(mrz.pk)})
+        self.assertEqual(ids('ueberzahlt'), set())
         self.assertEqual(ids('storniert'), {str(stornieren.pk)})
-        self.assertEqual(ids('offen'), set())
+        self.assertEqual(ids('offen'), {str(mrz.pk)})
         self.assertEqual(self.client.get(f'{SOLLSTELLUNGEN}?status=unsinn').status_code, 400)
 
     def test_sollstellung_detail_form(self):
