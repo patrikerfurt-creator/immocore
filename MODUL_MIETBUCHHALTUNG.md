@@ -371,6 +371,18 @@ Soll  1776 Umsatzsteuer             228,00
 
 **REST.** `/api/v1/miet-zahlungen/` (Liste, stornieren, zuordnung-aufheben, verrechnen, guthaben-uebersicht), `personenkonten/<id>/zahlungseingang/` (Mieter), `miet-sollstellungen/offene-posten/` (+ `-export`).
 
+### 7.8 Festlegungen Stufe 4c (SEPA-Lastschrift Mieter, freigegeben 2026-12-10)
+
+**Mandat.** `SEPAMandat.mietvertrag` (Migration personen 0031): höchstens ein aktives Mandat je Vertrag, nicht zugleich EV und Mietvertrag, Mandatsgeber = Mieter. Mieter-Mandate werden bei der EV-/Sammelmandat-Auflösung **nie** berücksichtigt (Fix `sepa_mandat.py`, `ist_sammelmandat`); für Mieter gilt nur das vertragsgebundene Mandat (J6), kein Sammel- und kein Legacy-Mandat. API: vorhandenes `/api/v1/sepa-mandate/` (`?mietvertrag=`), Mietvertrag-Serializer mit `sepa_mandat_aktiv`/`sepa_mandat`.
+
+**Lauf.** `LastschriftLauf.quelle` (`hausgeld`/`miete`, Migration buchhaltung 0067), Miet-Läufe über `miet-lastschriftlaeufe` (`kandidaten`, `erstellen`, `<id>/xml`); WEG-Endpunkte filtern auf `quelle='hausgeld'`. Eine Position je Mietvertrag; Betrag = Summe der offenen **Restbeträge** der fälligen Sollstellungen, E2E-ID = `opos_nr` der ältesten, Sequenz RCUR. Ausgeschlossen werden: kein/inaktives Mandat, Mandatsgeber nicht mehr Mieter, keine IBAN, Mandat-Typ FRST (wie der WEG-Autopfad; Erstlastschrift folgt), Vertrag `beendet`, kein Mieterkonto.
+
+**Verbuchung bei Erzeugung** (Datum = Fälligkeit, wie WEG): je Position `erfasse_miet_zahlung` mit Bank-Sachkonto 13650, `quelle='lastschrift'`: Kopf Soll 13650 / Personenkonto; Ist-Methode zusätzlich Erlös-/USt-Teilbuchungen zum Fälligkeitsdatum, Soll-Methode nur Nebenbuch. Die XML enthält nur verbuchte Positionen; ohne einziehbare Position entsteht kein Lauf. Ein zweiter Lauf zieht nicht doppelt ein (Rest 0). Die Sammelgutschrift der Bank (Bank an 13650) läuft über den bestehenden E-Banking-Sachkonto-Zweig und die Summenerkennung 1b2.
+
+**Rücklastschrift** (manuell, `miet-zahlungen/<id>/ruecklastschrift/`): nur `quelle='lastschrift'`, Status aktiv; Gegenbuchungen wie Storno, aber Kopf Soll Personenkonto / Haben **Bank** (nicht 13650); Zahlung `zurueckgegeben`, Sollstellungen wieder offen, erneuter Einzug möglich. Bankgebühr (BA 941) wird nicht gebucht; Weiterbelastung folgt in 4d. camt.054/R-Codes, FRST und Pre-Notification folgen (4f).
+
+**Offen.** Der Rückbuchungs-Kontoumsatz wird nicht an die Zahlung gehängt (OneToOne gehört dem positiven Umsatz); ein E-Banking-Storno darauf bleibt abgelehnt.
+
 ---
 
 ## 8. Vorsteuer-Aufteilung (§ 15 Abs. 4 UStG) — der Knackpunkt
