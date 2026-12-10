@@ -7,6 +7,9 @@ Legt nur NEUE Datensätze an und ist idempotent:
 * Mustervorlagen - je ``code`` (global, ``objekt`` leer) nur, wenn es die Vorlage noch nicht
   gibt. Eine vorhandene Vorlage samt Versionen bleibt unberührt.
 
+* Miet-Mahnvorlagen (``seed_daten.MIET_VORLAGEN``) - getrennt und nur auf Anweisung (``seede_miet_vorlagen``,
+  ``seed_korrespondenz --miet-vorlagen``); gleiche Regeln wie die Mustervorlagen.
+
 Alle Vorlagen entstehen als Version 1 im Status ``entwurf``; es wird NIE freigegeben und
 NIE ``aktive_version`` gesetzt (juristische Prüfung durch Patrik steht aus).
 """
@@ -87,9 +90,9 @@ def _lege_vorlage_an(daten: dict) -> Vorlage:
     return vorlage
 
 
-def lege_vorlagen_an(ergebnis: SeedErgebnis) -> None:
-    """Jede Mustervorlage nur anlegen, wenn es den ``code`` global noch nicht gibt."""
-    for daten in seed_daten.VORLAGEN:
+def _lege_vorlagen_an(vorlagen, ergebnis: SeedErgebnis) -> None:
+    """Jede Vorlage nur anlegen, wenn es den ``code`` global noch nicht gibt."""
+    for daten in vorlagen:
         fehler = pruefe_vorlagen_daten(daten)
         if fehler:
             raise ValueError(f"Seed-Vorlage {daten['code']} ungültig: {'; '.join(fehler)}")
@@ -100,10 +103,28 @@ def lege_vorlagen_an(ergebnis: SeedErgebnis) -> None:
         ergebnis.vorlagen_angelegt.append(daten['code'])
 
 
+def lege_vorlagen_an(ergebnis: SeedErgebnis) -> None:
+    """Jede Mustervorlage nur anlegen, wenn es den ``code`` global noch nicht gibt."""
+    _lege_vorlagen_an(seed_daten.VORLAGEN, ergebnis)
+
+
+def lege_miet_vorlagen_an(ergebnis: SeedErgebnis) -> None:
+    """Die Miet-Mahnvorlagen (Entwurf) nur anlegen, wenn es den ``code`` global noch nicht gibt."""
+    _lege_vorlagen_an(seed_daten.MIET_VORLAGEN, ergebnis)
+
+
 @transaction.atomic
 def seede(user) -> SeedErgebnis:
     """Führt den gesamten Seed aus. ``user`` = Uploader des Logo-Dokuments."""
     ergebnis = SeedErgebnis()
     lege_briefbogen_an(user, ergebnis)
     lege_vorlagen_an(ergebnis)
+    return ergebnis
+
+
+@transaction.atomic
+def seede_miet_vorlagen() -> SeedErgebnis:
+    """Legt NUR die Miet-Mahnvorlagen an (idempotent, additiv, Entwurf; nie freigegeben)."""
+    ergebnis = SeedErgebnis()
+    lege_miet_vorlagen_an(ergebnis)
     return ergebnis

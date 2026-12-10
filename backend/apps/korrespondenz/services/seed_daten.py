@@ -250,3 +250,104 @@ VORLAGEN = (
     ETV_EINLADUNG,
     EIGENTUEMER_ALLGEMEIN,
 )
+
+
+# --- Miet-Mahnungen (Stufe 4d-5; Mieter, nicht Eigentümer) ------------------------
+#
+# NICHT in ``VORLAGEN``: die Miet-Vorlagen werden nur auf ausdrückliche Anweisung angelegt
+# (``seed_korrespondenz --miet-vorlagen``), damit der Seed der Eigentümer-Vorlagen unverändert bleibt.
+# Wie alle Seed-Vorlagen sind sie Entwürfe: Prüfung und Freigabe durch Patrik/[RA] stehen aus; ohne freigegebene
+# Version blockiert der Miet-Mahnlauf (``MahnBlockade``). Texte: sachlich, Zahlungsaufforderung mit Frist,
+# Aufstellung der offenen Posten, Mahngebühr und Verzugszinsen (Satz, Basiszins und Aufschlag aus der Mahnung),
+# KEINE Kündigungsandrohung und keine Rechtsfolgenbelehrung über das Gesetz hinaus. Anlass wie die Eigentümer-
+# Mahnungen (``mahnung_stufe_2`` = frühere Stufe, ``mahnung_stufe_3`` = letzte Stufe, Brief-Pflicht); Mietvertragsnummer
+# und Zinsaufschlag kommen als Eingabefelder (vom Mahnlauf befüllt, im Schreiben eingefroren).
+
+_MIET_EINGABEFELDER = [
+    {'name': 'mietvertragsnummer', 'label': 'Mietvertragsnummer', 'typ': 'text', 'pflicht': True},
+    {'name': 'zins_aufschlag', 'label': 'Aufschlag auf den Basiszinssatz in Prozentpunkten', 'typ': 'text',
+     'pflicht': True},
+]
+_MIET_EINLEITUNG = (
+    'zu Ihrem Mietverhältnis {{ eingabe.mietvertragsnummer }} (Einheit {{ einheit.einheit_nr }}, '
+    '{{ objekt.bezeichnung }}, {{ objekt.anschrift }}) konnten wir bislang keinen vollständigen '
+    'Zahlungseingang für die folgenden offenen Posten feststellen:'
+)
+_MIET_SUMME = 'Die offenen Posten betragen insgesamt <strong>{{ mahnung.summe_hauptforderung | euro }}</strong>.'
+_MIET_GEBUEHR = (
+    'Zusätzlich berechnen wir für diese Mahnung eine Mahngebühr von {{ mahnung.gebuehr | euro }} '
+    '(Ersatz unseres tatsächlichen Mahnaufwands).'
+)
+_MIET_ZINSEN = (
+    'Für die Zeit des Zahlungsverzugs berechnen wir Verzugszinsen in Höhe von {{ mahnung.zinsen | euro }}. '
+    'Der Zinssatz beträgt {{ eingabe.zins_aufschlag }} Prozentpunkte über dem Basiszinssatz '
+    '(derzeit {{ mahnung.basiszinssatz }}), also {{ mahnung.zinssatz }} pro Jahr.'
+)
+_MIET_FORDERUNG = (
+    'Der Gesamtbetrag beträgt <strong>{{ mahnung.gesamtbetrag | euro }}</strong>. Wir bitten Sie, diesen '
+    'Betrag bis zum <strong>{{ mahnung.frist | datum }}</strong> auf das folgende Konto zu überweisen: '
+    'IBAN {{ bank.iban | iban }}.'
+)
+_MIET_ABSCHLUSS = (
+    'Eine Aufstellung Ihres Mieterkontos finden Sie in der Anlage. Sollten Sie die Zahlung bereits veranlasst '
+    'haben, betrachten Sie dieses Schreiben bitte als gegenstandslos. Wenn Sie in Zahlungsschwierigkeiten '
+    'sind, sprechen Sie uns bitte an.'
+)
+_MIET_LETZTE = (
+    'Dies ist unsere letzte Mahnung. Sollte der Gesamtbetrag nicht bis zum Ablauf der genannten Frist bei uns '
+    'eingegangen sein, behalten wir uns vor, weitere Maßnahmen zur Durchsetzung der Forderung zu prüfen.'
+)
+
+
+def _miet_mahn_inhalt(letzte: bool) -> list:
+    bloecke = [
+        {'typ': 'text', 'inhalt': _MIET_EINLEITUNG},
+        {'typ': 'tabelle', 'quelle': 'mahnung.offene_posten'},
+        {'typ': 'text', 'inhalt': _MIET_SUMME},
+        {'typ': 'bedingt', 'bedingung': 'mahnung.gebuehr > 0', 'inhalt': _MIET_GEBUEHR},
+        {'typ': 'bedingt', 'bedingung': 'mahnung.zinsen > 0', 'inhalt': _MIET_ZINSEN},
+        {'typ': 'text', 'inhalt': _MIET_FORDERUNG},
+    ]
+    if letzte:
+        bloecke.append({'typ': 'text', 'inhalt': _MIET_LETZTE})
+    bloecke += [
+        {'typ': 'text', 'inhalt': _MIET_ABSCHLUSS},
+        {'typ': 'text', 'inhalt': _RUECKFRAGEN},
+    ]
+    return bloecke
+
+
+# E-Mail nur mit Zustimmung des Mieters (kanal_service), sonst Brief; letzte Stufe: Brief-Pflicht. ``parameter`` leer:
+# die Frist kommt aus der Miet-Staffel (miet_mahnwesen.MIET_MAHNSTUFEN, Mahndatum + Frist, nächster Werktag).
+MIET_MAHNUNG_STUFE_1 = dict(
+    code='miet_mahnung_stufe_1',
+    bezeichnung='1. Mahnung Miete',
+    anlass='mahnung_stufe_2',
+    kanal_standard='email',
+    einzeln_bearbeitbar=False,
+    betreff='Mahnung Mietzahlung - Mietvertrag {{ eingabe.mietvertragsnummer }}',
+    email_begleittext='anbei erhalten Sie unsere Mahnung als PDF.',
+    eingabefelder=_MIET_EINGABEFELDER,
+    pflicht_platzhalter=['mahnung.gesamtbetrag', 'mahnung.frist', 'bank.iban'],
+    parameter={},
+    inhalt=_miet_mahn_inhalt(letzte=False),
+)
+
+MIET_MAHNUNG_LETZTE = dict(
+    code='miet_mahnung_letzte',
+    bezeichnung='Letzte Mahnung Miete',
+    anlass='mahnung_stufe_3',
+    kanal_standard='email',
+    einzeln_bearbeitbar=False,
+    betreff='Letzte Mahnung Mietzahlung - Mietvertrag {{ eingabe.mietvertragsnummer }}',
+    email_begleittext='anbei erhalten Sie unsere letzte Mahnung als PDF. Sie erhalten sie zusätzlich per Post.',
+    eingabefelder=_MIET_EINGABEFELDER,
+    pflicht_platzhalter=['mahnung.gesamtbetrag', 'mahnung.frist', 'bank.iban'],
+    parameter={},
+    inhalt=_miet_mahn_inhalt(letzte=True),
+)
+
+MIET_VORLAGEN = (
+    MIET_MAHNUNG_STUFE_1,
+    MIET_MAHNUNG_LETZTE,
+)

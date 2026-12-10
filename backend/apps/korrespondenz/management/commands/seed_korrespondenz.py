@@ -3,6 +3,7 @@
 Idempotent und rein additiv - siehe ``services/seed_service.py``. Aufruf::
 
     python manage.py seed_korrespondenz [--user <username>]
+    python manage.py seed_korrespondenz --miet-vorlagen      # zusätzlich die Miet-Mahnvorlagen (Entwurf)
 
 Das Logo-``Dokument`` braucht einen Uploader (``hochgeladen_von`` ist Pflicht); Vorgabe ist
 der erste aktive Superuser.
@@ -31,6 +32,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--user', help='Benutzername des Uploaders für das Logo-Dokument.')
+        parser.add_argument(
+            '--miet-vorlagen', action='store_true',
+            help='Zusätzlich die Miet-Mahnvorlagen (miet_mahnung_stufe_1, miet_mahnung_letzte) als Entwurf anlegen.',
+        )
 
     def handle(self, *args, **options):
         ergebnis = seed_service.seede(_finde_user(options['user']))
@@ -42,3 +47,9 @@ class Command(BaseCommand):
             self.stdout.write(f'Vorlage {code}: angelegt (Version 1, entwurf).')
         for code in ergebnis.vorlagen_vorhanden:
             self.stdout.write(f'Vorlage {code}: vorhanden, unverändert.')
+        if options['miet_vorlagen']:
+            miet = seed_service.seede_miet_vorlagen()
+            for code in miet.vorlagen_angelegt:
+                self.stdout.write(f'Vorlage {code}: angelegt (Version 1, entwurf).')
+            for code in miet.vorlagen_vorhanden:
+                self.stdout.write(f'Vorlage {code}: vorhanden, unverändert.')

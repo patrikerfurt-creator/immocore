@@ -31,7 +31,13 @@ Stufenlogik (Design M8), je Vertrag, auf Basis der Hauptforderungen (typ 'miete'
 Die Fristende-Berechnung nutzt ``werktage`` (Feiertage je Jahr, harter Fehler ohne Bundesland), NICHT
 ``fristen_service.berechne_frist`` (``sepa_fristen_service``: Feiertage nur um *heute*, Design D7).
 
-Keine Django-Signals; der Korrespondenz-Aufruf ist der Erweiterungspunkt ``_erzeuge_schreiben`` (4d-5).
+Korrespondenz (Stufe 4d-5): ``fuehre_aus`` verlangt die Korrespondenz-Anbindung (``mahn_anbindung_service``,
+Quelle 'miete'), unabhaengig von ``KORRESPONDENZ_MAHNWESEN_AKTIV``: vor jeder Buchung ``pruefe_vorlagen``,
+je Mahnung ``_erzeuge_schreiben`` (in der Vertrags-Transaktion; ``MahnBlockade`` rollt den ganzen Lauf zurueck)
+und Freigabe/Versandstoss erst on_commit (``plane_freigabe``). ``_storniere_schreiben`` regelt das Schreiben beim
+Storno (nicht versendet -> verworfen; sonst bleibt es + FrontofficeAufgabe "Korrekturschreiben").
+
+Keine Django-Signals; der Korrespondenz-Aufruf ist ein expliziter Service-Aufruf im Ausfuehrungspfad.
 """
 from __future__ import annotations
 
@@ -312,6 +318,40 @@ def _bezeichnung(ss) -> str:
     if ss.typ == 'mahngebuehr' and ss.mahnung is not None:
         return f'Mahngebühr {ss.mahnung.mahnstufe}. Mahnung {ss.faellig_am:%d.%m.%Y}'
     return ss_service.nebenforderung_text(ss.typ, ss.faellig_am)
+
+
+def _zeile_aus(faellig_ab: date, bezeichnung: str, betrag_ursprung: Decimal, betrag_offen: Decimal) -> dict:
+    """Zeilenform der Mahn-Korrespondenz (wie ``kontext_service._offene_posten_zeilen`` fuer WEG)."""
+    return {
+        'faellig_ab': faellig_ab, 'bezeichnung': bezeichnung,
+        'betrag_ursprung': betrag_ursprung, 'betrag_offen': betrag_offen,
+    }
+
+
+def posten_zeilen(posten) -> list:
+    """Zeilen (``faellig_ab``, ``bezeichnung``, ``betrag_ursprung``, ``betrag_offen``) der Mahnposten, nach Faelligkeit.
+
+    Grundlage des eingefrorenen OP-Snapshots im Mahnschreiben: ihre Summe ist ``Mahnung.offene_posten_summe``.
+    """
+    return [
+        _zeile_aus(p.faellig_am, p.bezeichnung, p.betrag_ursprung, p.betrag_offen)
+        for p in sorted(posten, key=lambda p: (p.faellig_am, p.opos_nr))
+    ]
+
+
+def offene_posten_zeilen(personenkonto, stichtag: date) -> list:
+    """LIVE-Stand: offene Sollstellungen (alle Typen) des Mieterkontos mit Faelligkeit bis ``stichtag``.
+
+    Gleiche Zeilenform wie ``posten_zeilen``. Fuer den Mahnlauf selbst gilt nicht dieser Live-Stand, sondern
+    ``posten_zeilen`` des Kandidaten (Verzug, Abwahl) - hier nur fuer die generische Korrespondenz-Anbindung.
+    """
+    from apps.buchhaltung.models import MietSollstellung
+
+    qs = MietSollstellung.objects.filter(
+        mietvertrag_id=personenkonto.mietvertrag_id, storniert_am__isnull=True, ist_betrag__lt=F('summe_brutto'),
+        faellig_am__lte=stichtag,
+    ).select_related('mahnung').order_by('faellig_am', 'periode', 'opos_nr', 'id')
+    return [_zeile_aus(ss.faellig_am, _bezeichnung(ss), ss.summe_brutto, ss.summe_brutto - ss.ist_betrag) for ss in qs]
 
 
 def _ohne_ausgeschlossene(ergebnis: VerzugszinsErgebnis, ausgeschlossen) -> VerzugszinsErgebnis:
@@ -696,22 +736,42 @@ def verwirf(lauf, user, grund: str = ''):
 # Ausfuehrung
 # ---------------------------------------------------------------------------
 
-def _erzeuge_schreiben(mahnung, user) -> None:
-    """Erweiterungspunkt Korrespondenz (4d-5): Mahnschreiben zur Mahnung erzeugen.
+def _pruefe_korrespondenz(lauf, konfig) -> None:
+    """Vor jeder Buchung: gibt es fuer alle vorkommenden Stufen eine aktive Miet-Vorlage mit freigegebener Version?
 
-    TODO 4d-5: Miet-Zweig in ``mahn_anbindung_service``/``kontext_service`` (Vorlage ``miet_mahnung_*``). Der Aufruf
-    steht INNERHALB der Vertrags-Transaktion: eine Blockade (``MahnBlockade``, ein ``ValueError``) rollt den ganzen
-    Lauf zurueck. In 4d-4 bewusst ohne Wirkung - der Lauf funktioniert ohne Schreiben.
+    ``MahnBlockade`` (ein ``ValueError``) -> HTTP 400, nichts ist gebucht. Unabhaengig von
+    ``KORRESPONDENZ_MAHNWESEN_AKTIV``: der Miet-Lauf verlangt die Korrespondenz-Anbindung immer.
     """
-    return None
+    from apps.korrespondenz.services import mahn_anbindung_service as anbindung
+
+    stufen = {e['mahnstufe'] for e in lauf.vorschlag.get('vertraege', []) if not e.get('abgewaehlt')}
+    if stufen:
+        anbindung.pruefe_vorlagen(stufen, lauf.objekt, konfig.anzahl_mahnstufen, quelle=anbindung.QUELLE_MIETE)
+
+
+def _erzeuge_schreiben(mahnung, user, posten) -> None:
+    """Korrespondenz: Mahnschreiben zur Mahnung anlegen (``zur_pruefung``) und die Freigabe nach dem Commit planen.
+
+    Steht INNERHALB der Vertrags-Transaktion: eine Blockade (``MahnBlockade``, ein ``ValueError``) rollt den ganzen
+    Lauf zurueck (keine Mahnung, Sollstellung oder Buchung bleibt). ``posten`` = die ``MahnPosten`` des Kandidaten
+    (Snapshot der offenen Posten im Brief). Es wird nichts versendet; PDF-Freigabe und Versandstoss laufen
+    ``transaction.on_commit`` (wie im WEG-Pfad) und werden bei einem Rollback verworfen.
+    """
+    from apps.korrespondenz.services import mahn_anbindung_service as anbindung
+
+    schreiben_id = anbindung.erstelle_miet_schreiben(mahnung, posten, user)
+    anbindung.plane_freigabe([schreiben_id], user)
 
 
 def _storniere_schreiben(mahnung, user) -> None:
-    """Erweiterungspunkt Korrespondenz (4d-5): Schreiben zur stornierten Mahnung verwerfen bzw. Korrekturaufgabe.
+    """Korrespondenz: Schreiben der stornierten Mahnung verwerfen bzw. Korrekturaufgabe anlegen.
 
-    TODO 4d-5: nicht versendet -> verwerfen; versendet -> bleibt (GoBD) + FrontofficeAufgabe "Korrekturschreiben".
+    Nicht versendet (``entwurf``/``zur_pruefung``) -> verworfen. Freigegeben oder versendet -> bleibt (GoBD) und
+    es entsteht eine ``FrontofficeAufgabe`` "Korrekturschreiben". Ohne Schreiben (Altbestand aus 4d-4): nichts.
     """
-    return None
+    from apps.korrespondenz.services import mahn_anbindung_service as anbindung
+
+    anbindung.behandle_storno(mahnung, user)
 
 
 def _protokoll(status: str, eintrag: dict, text: str, **extra) -> dict:
@@ -759,7 +819,7 @@ def _fuehre_vertrag_aus(lauf, eintrag: dict, konfig, user) -> dict:
     if k.zinsen > 0:
         vz_service.schreibe_verzugszinsen(mahnung, bewertung.zins_ergebnis, user)
     _aktualisiere_caches(p.ref_id for p in haupt)
-    _erzeuge_schreiben(mahnung, user)
+    _erzeuge_schreiben(mahnung, user, k.posten)
     return _protokoll(
         'gemahnt', eintrag, f'{k.naechste_stufe}. Mahnung angelegt.', mahnung_id=str(mahnung.id),
         mahnstufe=k.naechste_stufe, gebuehr=str(k.gebuehr), zinsen=str(k.zinsen), op_summe=str(k.op_summe),
@@ -773,7 +833,7 @@ def fuehre_aus(lauf, user) -> dict:
     Je Vertrag ein Savepoint: ein ``ValidationError`` (fehlendes Bundesland/Basiszins/Schuldnertyp, Konto, WJ ...)
     macht diesen Vertrag zum Fehlerprotokoll ohne Teilzustand, der Rest laeuft weiter. Neuberechnung unter Sperre;
     weicht Pruefsumme, Stufe, Gebuehr oder Zins von der Freigabe ab, wird der Vertrag uebersprungen. Andere
-    Ausnahmen (z. B. ``MahnBlockade`` aus 4d-5, DB-Constraints) rollen den ganzen Lauf zurueck.
+    Ausnahmen (``MahnBlockade``: fehlende Miet-Vorlage bzw. nicht erzeugbares Schreiben, DB-Constraints) rollen den ganzen Lauf zurueck.
     Rueckgabe: {'ok', 'uebersprungen', 'fehler', 'abgewaehlt', 'protokoll'}.
     """
     pruefe_gate()
@@ -785,6 +845,7 @@ def fuehre_aus(lauf, user) -> dict:
             f'Der Mahnlauf hat den Status „{lauf.get_status_display()}“ – ausgeführt werden nur freigegebene Läufe.'
         )
     konfig = konfig_fuer(lauf.objekt)
+    _pruefe_korrespondenz(lauf, konfig)
 
     protokoll, zaehler = [], {'gemahnt': 0, 'uebersprungen': 0, 'fehler': 0, 'abgewaehlt': 0}
     gebuehren, zinsen = _NULL, _NULL

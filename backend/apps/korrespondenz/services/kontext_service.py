@@ -18,12 +18,15 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from . import fristen_service, registry
 from .anschrift_service import anschrift_zeilen
+from .render_service import RenderFehler
 
 VERZUGSZINS_AUFSCHLAG = Decimal('5')  # Verbraucher, wie zinsen.berechne_verzugszinsen
+_MIETOBJEKT_TYPEN = ('ZH', 'SEV')     # Objekte mit Mieterkonten (Miet-Mahnwesen)
 
 
 @dataclass
@@ -127,13 +130,16 @@ def _ermittle_briefbogen(briefbogen):
     return Briefbogen.objects.filter(ist_standard=True, aktiv=True).first()
 
 
-def _ermittle_bankkonto(objekt):
+def _ermittle_bankkonto(objekt, miet=False):
     """Zahlungsverkehrskonto des WEG-Objekts; ``None`` bei 0 oder >1 Treffern.
 
     Regel gemäß Bestandsaufnahme E1 (Patrik 2026-09-29): ``zahlungsverkehr=True``
     und ``aktiv=True`` ersetzt die Sachkonto-18000-Verknüpfung aus Spec 5.4.
+    ``miet=True`` (Miet-Mahnschreiben, Stufe 4d-5): dieselbe Regel auch für Zinshaus-/SEV-Objekte -
+    der Mieter braucht die Zahlungsverbindung im Brief.
     """
-    if objekt is None or objekt.objekt_typ != 'WEG':
+    erlaubt = ('WEG', *_MIETOBJEKT_TYPEN) if miet else ('WEG',)
+    if objekt is None or objekt.objekt_typ not in erlaubt:
         return None
     from apps.objekte.models import Bankkonto
     konten = list(Bankkonto.objects.filter(
@@ -235,7 +241,7 @@ def _gruppe_verwaltung(r: _Refs) -> dict:
 
 
 def _gruppe_bank(r: _Refs) -> dict:
-    konto = _ermittle_bankkonto(r.objekt)
+    konto = _ermittle_bankkonto(r.objekt, miet=_ist_miet_mahnung(r.mahnung))
     if konto is None:
         return {}
     return {
@@ -345,8 +351,20 @@ def _gruppe_wechsel(r: _Refs) -> dict:
     }
 
 
+def _ist_miet_mahnung(mahnung) -> bool:
+    """Mahnung eines Mieterkontos (Stufe 4d-5); alles andere ist eine WEG-Mahnung (Altverhalten)."""
+    return mahnung is not None and mahnung.personenkonto.mietvertrag_id is not None
+
+
 def _offene_posten_zeilen(personenkonto, stichtag: date) -> list:
-    """Offene Posten wie in ``mahnwesen.simuliere_mahnlauf`` (Quelle: ``OffenerPosten``)."""
+    """Offene Posten wie in ``mahnwesen.simuliere_mahnlauf`` (Quelle: ``OffenerPosten``).
+
+    Mieterkonten (``mietvertrag`` gesetzt) haben keine ``OffenerPosten``: ihre Zeilen kommen mit
+    derselben Zeilenform aus ``miet_mahnwesen.offene_posten_zeilen`` (``MietSollstellung``).
+    """
+    if personenkonto.mietvertrag_id is not None:
+        from apps.buchhaltung.services import miet_mahnwesen
+        return miet_mahnwesen.offene_posten_zeilen(personenkonto, stichtag)
     ops = personenkonto.offene_posten.filter(
         status__in=['offen', 'teilverrechnet'], faellig_ab__lte=stichtag,
     ).select_related('buchung').order_by('faellig_ab')
@@ -367,11 +385,10 @@ def _offene_posten_zeilen(personenkonto, stichtag: date) -> list:
 MAHNUNG_OP_SNAPSHOT = '_mahnung_op_snapshot'
 
 
-def friere_offene_posten_ein(personenkonto, stichtag: date) -> list:
-    """JSON-sichere Momentaufnahme der offenen Posten (Mahnlauf-Zeitpunkt).
+def friere_zeilen_ein(zeilen: list) -> list:
+    """JSON-sichere Form von Posten-Zeilen (``faellig_ab``, ``bezeichnung``, ``betrag_ursprung``, ``betrag_offen``).
 
-    Gleiche Auswahl und Zeilenform wie ``_offene_posten_zeilen``; Datum und Beträge
-    als Text, damit die Liste in ``Schreiben.eingabewerte`` gespeichert werden kann.
+    Datum und Beträge als Text, damit die Liste in ``Schreiben.eingabewerte`` gespeichert werden kann.
     """
     return [
         {
@@ -380,8 +397,16 @@ def friere_offene_posten_ein(personenkonto, stichtag: date) -> list:
             'betrag_ursprung': str(z['betrag_ursprung']),
             'betrag_offen': str(z['betrag_offen']),
         }
-        for z in _offene_posten_zeilen(personenkonto, stichtag)
+        for z in zeilen
     ]
+
+
+def friere_offene_posten_ein(personenkonto, stichtag: date) -> list:
+    """JSON-sichere Momentaufnahme der offenen Posten (Mahnlauf-Zeitpunkt).
+
+    Gleiche Auswahl und Zeilenform wie ``_offene_posten_zeilen``.
+    """
+    return friere_zeilen_ein(_offene_posten_zeilen(personenkonto, stichtag))
 
 
 def _offene_posten_aus_snapshot(snapshot: list) -> list:
@@ -410,6 +435,8 @@ def _mahnfrist(r: _Refs):
     Die Frist kommt aus ``mahnwesen.MAHNSTUFEN``; nur für eine Stufe außerhalb der Staffel
     (Altbestand) gilt ersatzweise ``frist_tage`` aus den Vorlagen-Parametern.
     """
+    if _ist_miet_mahnung(r.mahnung):
+        return _mahnfrist_miete(r)
     from apps.buchhaltung.services.mahnwesen import zahlungsfrist_tage
     frist_tage = zahlungsfrist_tage(r.mahnung.mahnstufe) if r.mahnung is not None else None
     if frist_tage is None:
@@ -419,11 +446,72 @@ def _mahnfrist(r: _Refs):
     return fristen_service.berechne_frist(r.heute, frist_tage, r.objekt.bundesland)
 
 
+def _mahnfrist_miete(r: _Refs):
+    """Zahlungsfrist einer Miet-Mahnung: ``Mahnung.mahndatum`` + Frist der Stufe, nächster Werktag.
+
+    Bezugsdatum ist das Mahndatum (Stichtag des Laufs, ggf. rückwirkend), nicht ``heute``. Die Werktagsrechnung
+    ist ``miet_mahnwesen.fristende`` (Feiertage je Jahr, Bundesland des Objekts, kein Rückfall) - nicht
+    ``fristen_service``/``sepa_fristen_service``, dessen Feiertage nur um *heute* geladen werden.
+    Fehlendes Bundesland -> ``RenderFehler`` (Schreiben nicht erzeugbar).
+    """
+    from apps.buchhaltung.services import miet_mahnwesen
+    m = r.mahnung
+    stufe = miet_mahnwesen.MIET_MAHNSTUFEN.get(m.mahnstufe)
+    frist_tage = stufe['frist'] if stufe else (r.parameter or {}).get('frist_tage')
+    if frist_tage is None or r.objekt is None or m.mahndatum is None:
+        return None
+    try:
+        return miet_mahnwesen.fristende(m.mahndatum, frist_tage, r.objekt.bundesland)
+    except ValidationError as exc:
+        raise RenderFehler(f'Zahlungsfrist nicht bestimmbar: {exc.messages[0]}') from exc
+
+
+def _verzugszinssatz_miete(m):
+    """``(basiszins, gesamtsatz)`` der Miet-Mahnung: Basiszins des Halbjahres des Mahndatums STRIKT + Aufschlag.
+
+    Aufschlag aus dem Snapshot an der Mahnung (``zins_aufschlag``; 9 Pp. nur Unternehmer/Unternehmer), ohne
+    Snapshot 5 Pp. Kein stiller Rückfall auf einen älteren Satz: fehlt der Basiszins des Halbjahres,
+    ``RenderFehler`` (Schreiben nicht erzeugbar -> Blockade des Mahnlaufs).
+    """
+    from apps.buchhaltung.services import basiszins_service
+    try:
+        basis = basiszins_service.basiszins_fuer_halbjahr(m.mahndatum)
+    except ValidationError as exc:
+        raise RenderFehler(f'Verzugszinssatz nicht bestimmbar: {exc.messages[0]}') from exc
+    aufschlag = m.zins_aufschlag if m.zins_aufschlag is not None else VERZUGSZINS_AUFSCHLAG
+    return basis, basis + aufschlag
+
+
+def _gruppe_mahnung_miete(r: _Refs) -> dict:
+    """Gruppe ``mahnung`` einer Miet-Mahnung (Stufe 4d-5); der WEG-Zweig bleibt unverändert.
+
+    Zinssatz/Basiszins nur, wenn Zinsen erhoben werden (``zinsen > 0``): ohne Zinsforderung nennt der Brief
+    keinen Satz und braucht daher keinen gepflegten Basiszins.
+    """
+    m = r.mahnung
+    werte = {
+        'stufe': m.mahnstufe,
+        'offene_posten': _mahnung_offene_posten(r),
+        'summe_hauptforderung': m.offene_posten_summe,
+        'gebuehr': m.gebuehr,
+        'zinsen': m.zinsen,
+        'gesamtbetrag': m.offene_posten_summe + m.gebuehr + m.zinsen,
+        'frist': _mahnfrist(r),
+    }
+    if m.zinsen > 0:
+        basis, satz = _verzugszinssatz_miete(m)
+        werte['zinssatz'] = _prozent(satz)
+        werte['basiszinssatz'] = _prozent(basis)
+    return werte
+
+
 def _gruppe_mahnung(r: _Refs) -> dict:
     from apps.buchhaltung.services.zinsen import get_basiszinssatz
     m = r.mahnung
     if m is None:
         return {}
+    if _ist_miet_mahnung(m):
+        return _gruppe_mahnung_miete(r)
     basis = get_basiszinssatz(r.heute)
     return {
         'stufe': m.mahnstufe,

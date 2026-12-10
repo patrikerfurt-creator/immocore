@@ -43,13 +43,24 @@ def z(betrag, satz, tage) -> Decimal:
 
 
 class MlMixin:
-    """BY, Vermieter + Mieter Unternehmer, fiktive Basiszinsen, MahnEinstellung 2,50 mit Zinsen, Gate EIN."""
+    """BY, Vermieter + Mieter Unternehmer, fiktive Basiszinsen, MahnEinstellung 2,50 mit Zinsen, Gate EIN.
+
+    ``schreiben_entkoppeln`` (Default True): die Tests der Buchungslogik (4d-4) laufen ohne Korrespondenz - der
+    Aufruf des Schreibens (``_erzeuge_schreiben``/``_storniere_schreiben``, 4d-5) ist abgeklemmt. Die Korrespondenz
+    wird in ``korrespondenz/tests/test_miet_mahnung_schreiben.py`` mit ``schreiben_entkoppeln = False`` geprueft.
+    """
+    schreiben_entkoppeln = True
 
     def setUp(self):
         super().setUp()
         gate = override_settings(MIET_MAHNWESEN_AKTIV=True)
         gate.enable()
         self.addCleanup(gate.disable)
+        if self.schreiben_entkoppeln:
+            for name in ('_erzeuge_schreiben', '_storniere_schreiben', '_pruefe_korrespondenz'):
+                patcher = mock.patch.object(miet_mahnwesen, name)
+                patcher.start()
+                self.addCleanup(patcher.stop)
         self.objekt.bundesland = 'BY'
         self.objekt.vermieter_unternehmer = True
         self.objekt.save(update_fields=['bundesland', 'vermieter_unternehmer'])
@@ -803,7 +814,7 @@ class FehlerJeVertragTest(MlMixin, NfSollBasis):
 
 
 # ---------------------------------------------------------------------------
-# Erweiterungspunkt Korrespondenz (4d-5)
+# Aufruf der Korrespondenz (4d-5; Inhalt: korrespondenz/tests/test_miet_mahnung_schreiben.py)
 # ---------------------------------------------------------------------------
 
 class SchreibenHookTest(MlMixin, NfSollBasis):
@@ -813,8 +824,9 @@ class SchreibenHookTest(MlMixin, NfSollBasis):
         with mock.patch.object(miet_mahnwesen, '_erzeuge_schreiben') as hook:
             self.mahne(MAHNDATUM)
         hook.assert_called_once()
-        self.assertEqual(hook.call_args.args[0], Mahnung.objects.get())
-        self.assertIsNone(miet_mahnwesen._erzeuge_schreiben(Mahnung.objects.get(), self.user))
+        mahnung, user, posten = hook.call_args.args
+        self.assertEqual((mahnung, user), (Mahnung.objects.get(), self.user))
+        self.assertEqual(sum(p.betrag_offen for p in posten), mahnung.offene_posten_summe)
 
     def test_blockade_im_hook_rollt_den_ganzen_lauf_zurueck(self):
         self.sollstellung(JUNI)

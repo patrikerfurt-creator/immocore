@@ -20,6 +20,13 @@ Dass Rendern und Layoutprüfung schon in der Transaktion laufen, ist die Blockad
 nach dem Commit gibt es nur noch das (dateibasierte) PDF, dessen Fehler den Lauf nicht
 mehr zurückrollen können - sie werden als Frontoffice-Aufgabe gemeldet.
 
+Miet-Mahnlauf (Stufe 4d-5): ``buchhaltung.services.miet_mahnwesen.fuehre_aus`` ruft ``pruefe_vorlagen`` (``quelle='miete'``,
+vor jeder Buchung) und je Mahnung ``erstelle_miet_schreiben`` + ``plane_freigabe`` auf - UNABHÄNGIG von
+``KORRESPONDENZ_MAHNWESEN_AKTIV`` (der Miet-Lauf hat ein eigenes Gate, ``MIET_MAHNWESEN_AKTIV``). Eigene
+Vorlagen (``miet_mahnung_stufe_1``/``miet_mahnung_letzte``), Empfänger = Mieter, Einheit aus dem Mietvertrag,
+kein Eigentumsverhältnis. Ohne Vorlage oder bei nicht erzeugbarem Schreiben ``MahnBlockade`` -> der Lauf
+rollt komplett zurück. ``behandle_storno`` regelt das Schreiben einer stornierten Miet-Mahnung.
+
 Offene-Posten-Konsistenz: Die Tabelle ``mahnung.offene_posten`` liest den zum Mahnlauf
 eingefrorenen Stand aus ``Schreiben.eingabewerte`` (siehe ``kontext_service``), nicht
 den Live-Stand. Ein Schreiben, das später neu gerendert wird, zeigt daher dieselben
@@ -51,6 +58,19 @@ KONTOAUSZUG_SNAPSHOT = '_mahnung_kontoauszug'
 VORLAGE_LETZTE_STUFE = 'mahnung_stufe_3'
 VORLAGE_FRUEHERE_STUFE = 'mahnung_stufe_2'
 
+# Miet-Mahnlauf (Stufe 4d-5): eigene Vorlagen mit Mieter-Text (keine Kündigungsandrohung), gleiche relative Zuordnung.
+QUELLE_WEG = 'weg'
+QUELLE_MIETE = 'miete'
+VORLAGE_MIET_LETZTE = 'miet_mahnung_letzte'
+VORLAGE_MIET_FRUEHERE = 'miet_mahnung_stufe_1'
+_VORLAGEN_JE_QUELLE = {
+    QUELLE_WEG: (VORLAGE_FRUEHERE_STUFE, VORLAGE_LETZTE_STUFE),
+    QUELLE_MIETE: (VORLAGE_MIET_FRUEHERE, VORLAGE_MIET_LETZTE),
+}
+# Eingabefelder der Miet-Vorlagen (``Schreiben.eingabewerte``): vom Mahnlauf befüllt, im Brief eingefroren.
+EINGABE_MIETVERTRAGSNUMMER = 'mietvertragsnummer'
+EINGABE_ZINS_AUFSCHLAG = 'zins_aufschlag'
+
 
 class MahnBlockade(ValueError):
     """Mahnlauf wegen fehlender Vorlage oder nicht erzeugbarer Schreiben blockiert.
@@ -64,8 +84,19 @@ def ist_aktiv() -> bool:
     return bool(getattr(settings, 'KORRESPONDENZ_MAHNWESEN_AKTIV', False))
 
 
-def vorlage_code(mahnstufe: int, anzahl_mahnstufen: int) -> str:
-    """Vorlagen-Code der Stufe: letzte Stufe -> ``mahnung_stufe_3``, frühere -> ``mahnung_stufe_2``."""
+def quelle_von(personenkonto) -> str:
+    """``'miete'`` für ein Mieterkonto (``mietvertrag`` gesetzt), sonst ``'weg'``."""
+    return QUELLE_MIETE if personenkonto.mietvertrag_id is not None else QUELLE_WEG
+
+
+def vorlage_code(mahnstufe: int, anzahl_mahnstufen: int, quelle: str = QUELLE_WEG) -> str:
+    """Vorlagen-Code der Stufe: letzte Stufe -> ``mahnung_stufe_3``, frühere -> ``mahnung_stufe_2``.
+
+    ``quelle='miete'``: ``miet_mahnung_letzte`` bzw. ``miet_mahnung_stufe_1``.
+    """
+    if quelle not in _VORLAGEN_JE_QUELLE:
+        raise MahnBlockade(f'Unbekannte Mahnquelle {quelle!r}.')
+    frueher, letzte_vorlage = _VORLAGEN_JE_QUELLE[quelle]
     try:
         stufe, letzte = int(mahnstufe), int(anzahl_mahnstufen)
     except (TypeError, ValueError):
@@ -75,7 +106,7 @@ def vorlage_code(mahnstufe: int, anzahl_mahnstufen: int) -> str:
             f'Mahnstufe {mahnstufe!r} ist keiner Mahn-Vorlage zugeordnet '
             f'(gültig: 1 bis {anzahl_mahnstufen!r}).'
         )
-    return VORLAGE_LETZTE_STUFE if stufe == letzte else VORLAGE_FRUEHERE_STUFE
+    return letzte_vorlage if stufe == letzte else frueher
 
 
 def _name(personenkonto) -> str:
@@ -86,9 +117,9 @@ def _name(personenkonto) -> str:
 # 1. Vorlagen-Prüfung (vor jeder Buchung)
 # --------------------------------------------------------------------------
 
-def pruefe_vorlagen(mahnstufen, objekt, anzahl_mahnstufen: int) -> None:
+def pruefe_vorlagen(mahnstufen, objekt, anzahl_mahnstufen: int, quelle: str = QUELLE_WEG) -> None:
     """Blockiert, wenn für eine vorkommende Stufe keine aktive Vorlage mit freigegebener Version existiert."""
-    codes = sorted({vorlage_code(s, anzahl_mahnstufen) for s in mahnstufen})
+    codes = sorted({vorlage_code(s, anzahl_mahnstufen, quelle) for s in mahnstufen})
     fehlend = []
     for code in codes:
         try:
@@ -96,10 +127,12 @@ def pruefe_vorlagen(mahnstufen, objekt, anzahl_mahnstufen: int) -> None:
         except VorlageNichtGefunden as exc:
             fehlend.append(str(exc))
     if fehlend:
-        raise MahnBlockade(
-            'Mahnlauf blockiert - Vorlage fehlt: ' + ' '.join(fehlend)
-            + ' Bitte Vorlage anlegen und freigeben (oder den Schalter KORRESPONDENZ_MAHNWESEN_AKTIV abschalten).'
+        hinweis = (
+            ' Bitte Vorlage anlegen und freigeben (Seed: manage.py seed_korrespondenz --miet-vorlagen).'
+            if quelle == QUELLE_MIETE else
+            ' Bitte Vorlage anlegen und freigeben (oder den Schalter KORRESPONDENZ_MAHNWESEN_AKTIV abschalten).'
         )
+        raise MahnBlockade('Mahnlauf blockiert - Vorlage fehlt: ' + ' '.join(fehlend) + hinweis)
 
 
 # --------------------------------------------------------------------------
@@ -138,16 +171,26 @@ def _pruefe_summe(mahnung, snapshot: dict) -> None:
 
 
 def _lege_schreiben_an(lauf, mahnung, snapshot: dict, user, anzahl_mahnstufen: int):
+    """Schreiben zur Mahnung (``entwurf``/``zur_pruefung``).
+
+    WEG: Empfänger = Eigentümer, Einheit/Eigentumsverhältnis aus ``konto.vertrag``. Miete: Empfänger = Mieter
+    (``konto.eigentuemer``, per Constraint der Mieter des Vertrags), Einheit aus dem Mietvertrag, kein
+    Eigentumsverhältnis. Der Kanal folgt ``Vorlage.kanal_standard`` x Zustimmung der Person (``kanal_service``).
+    """
     _pruefe_summe(mahnung, snapshot)
+    konto = mahnung.personenkonto
+    quelle = quelle_von(konto)
     vorlage = vorlage_service.aufloesen(
-        vorlage_code(mahnung.mahnstufe, anzahl_mahnstufen), lauf.objekt,
+        vorlage_code(mahnung.mahnstufe, anzahl_mahnstufen, quelle), lauf.objekt,
     )
     version = vorlage_service.aktive_version(vorlage)
-    konto = mahnung.personenkonto
-    ev = konto.vertrag
+    if quelle == QUELLE_MIETE:
+        einheit, ev = konto.mietvertrag.einheit, None
+    else:
+        ev = konto.vertrag
+        einheit = ev.einheit if ev is not None else None
     return schreiben_service.erstelle_aus_version(
-        version, konto.eigentuemer, objekt=lauf.objekt,
-        einheit=ev.einheit if ev is not None else None,
+        version, konto.eigentuemer, objekt=lauf.objekt, einheit=einheit,
         eigentumsverhaeltnis=ev, mahnung=mahnung, eingabewerte=dict(snapshot),
         unterzeichner=lauf.objekt.betreuer, user=user,
     )
@@ -242,3 +285,99 @@ def plane_freigabe(schreiben_ids, user) -> None:
             _gib_frei(schreiben_id, user)
 
     transaction.on_commit(_nach_commit)
+
+
+# --------------------------------------------------------------------------
+# 4. Miet-Mahnlauf (Stufe 4d-5)
+# --------------------------------------------------------------------------
+
+def _zins_aufschlag_text(mahnung) -> str:
+    """Prozentpunkte über dem Basiszins als Text ("9", "5", "2,5"); ohne Snapshot an der Mahnung 5."""
+    aufschlag = mahnung.zins_aufschlag if mahnung.zins_aufschlag is not None else kontext_service.VERZUGSZINS_AUFSCHLAG
+    return format(aufschlag.normalize(), 'f').replace('.', ',')
+
+
+def erfasse_miet_snapshot(mahnung, posten) -> dict:
+    """Eingefrorener Stand einer Miet-Mahnung: einbezogene Posten, Kontoauszug, Eingabewerte der Miet-Vorlage.
+
+    ``posten`` = die ``MahnPosten`` des Kandidaten: Ihre Summe ist ``mahnung.offene_posten_summe`` (``_pruefe_summe``).
+    Der Kontoauszug entsteht NACH den Buchungen des Mahnlaufs und enthält daher auch die neue Mahngebühr und
+    die Verzugszinsen - passend zur Gesamtforderung im Brief.
+    """
+    from apps.buchhaltung.services import miet_mahnwesen
+
+    konto = mahnung.personenkonto
+    return {
+        MAHNUNG_OP_SNAPSHOT: kontext_service.friere_zeilen_ein(miet_mahnwesen.posten_zeilen(posten)),
+        KONTOAUSZUG_SNAPSHOT: kontoauszug_anlage_service.baue_daten(konto, mahnung.mahndatum),
+        EINGABE_MIETVERTRAGSNUMMER: konto.mietvertrag.vertragsnummer,
+        EINGABE_ZINS_AUFSCHLAG: _zins_aufschlag_text(mahnung),
+    }
+
+
+def erstelle_miet_schreiben(mahnung, posten, user):
+    """Legt das gerenderte Schreiben (``zur_pruefung``) einer Miet-Mahnung an; Rückgabe: dessen Id.
+
+    Muss innerhalb der Transaktion des Mahnlaufs laufen. Jede Ursache, die das Schreiben verhindert (keine
+    Vorlage/freigegebene Version, Render- oder Layoutfehler, fehlender Basiszins/Bankkonto/Anschrift ...),
+    wird zur ``MahnBlockade`` - der Aufrufer rollt den Lauf zurück. Es wird nichts versendet; die Freigabe
+    (PDF, Versandstoß) plant ``plane_freigabe`` erst nach dem Commit.
+    """
+    from django.core.exceptions import ValidationError
+
+    from apps.buchhaltung.services.mahnwesen import konfig_fuer
+
+    lauf = mahnung.lauf
+    name = _name(mahnung.personenkonto)
+    try:
+        konfig = konfig_fuer(lauf.objekt)
+        snapshot = erfasse_miet_snapshot(mahnung, posten)
+        schreiben = _lege_schreiben_an(lauf, mahnung, snapshot, user, konfig.anzahl_mahnstufen)
+    except (MahnBlockade, VorlageNichtGefunden, ValidationError) as exc:
+        ursache = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        raise MahnBlockade(f'Mahnlauf blockiert - Schreiben nicht erzeugbar: {name}: {ursache}') from exc
+    if schreiben.status != 'zur_pruefung':
+        raise MahnBlockade(
+            f'Mahnlauf blockiert - Schreiben nicht erzeugbar: {name}: {schreiben.fehler}'
+        )
+    return schreiben.pk
+
+
+def behandle_storno(mahnung, user) -> str:
+    """Schreiben einer stornierten Miet-Mahnung; Rückgabe: ``kein_schreiben`` | ``verworfen`` | ``korrektur``.
+
+    * ``entwurf``/``zur_pruefung`` (nichts ging raus, kein PDF): das Schreiben wird verworfen.
+    * ``freigegeben``/``versand_fehlgeschlagen``/``versendet``: das Schreiben bleibt (revisionssicheres PDF, GoBD)
+      und es entsteht eine ``FrontofficeAufgabe`` (Typ ``schreiben_zur_pruefung``, Text "Korrekturschreiben ...").
+    """
+    from apps.korrespondenz.models import Schreiben
+
+    schreiben = Schreiben.objects.select_related('empfaenger', 'objekt', 'einheit').filter(mahnung=mahnung).first()
+    if schreiben is None:
+        return 'kein_schreiben'
+    if schreiben.status == 'verworfen':
+        return 'verworfen'
+    if schreiben.status in ('entwurf', 'zur_pruefung'):
+        schreiben_service.verwerfen(schreiben, user)
+        return 'verworfen'
+    _melde_korrekturschreiben(schreiben, mahnung, user)
+    return 'korrektur'
+
+
+def _melde_korrekturschreiben(schreiben, mahnung, user) -> None:
+    from apps.buchhaltung.models import FrontofficeAufgabe
+
+    stand = (
+        'bereits versendet' if schreiben.status == 'versendet'
+        else 'bereits freigegeben (PDF vorhanden, Versand läuft oder steht aus) und kann nicht mehr verworfen werden'
+    )
+    FrontofficeAufgabe.objects.create(
+        objekt=schreiben.objekt, aufgabe_typ='schreiben_zur_pruefung',
+        beschreibung=(
+            f'Korrekturschreiben erforderlich: Die {mahnung.mahnstufe}. Mahnung vom {mahnung.mahndatum:%d.%m.%Y} '
+            f'an {schreiben.empfaenger.name} wurde storniert (Grund: {mahnung.storniert_grund}). '
+            f'Das Mahnschreiben {schreiben.nummer} ist {stand}. Bitte dem Mieter ein Korrekturschreiben senden.'
+        ),
+        einheit_nr=schreiben.einheit.einheit_nr if schreiben.einheit_id else '',
+        erstellt_von=user,
+    )
