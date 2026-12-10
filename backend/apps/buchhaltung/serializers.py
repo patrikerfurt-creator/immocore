@@ -470,7 +470,8 @@ class LastschriftLaufSerializer(serializers.ModelSerializer):
         model = LastschriftLauf
         fields = '__all__'
         read_only_fields = ['id', 'erstellt_am', 'anzahl_positionen', 'gesamt_summe',
-                             'positionen', 'ohne_mandat', 'buchungen_erstellt', 'buchungen_datum']
+                             'positionen', 'ohne_mandat', 'ausgeschlossen', 'quelle',
+                             'buchungen_erstellt', 'buchungen_datum']
 
     def get_hausgeld_lauf_info(self, obj):
         lauf = obj.hausgeld_sollstellungslauf
@@ -785,6 +786,25 @@ class MietZahlungZuordnungSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class MietLastschriftLaufSerializer(serializers.ModelSerializer):
+    """Mieter-Lastschriftlauf (quelle='miete'); ``faelligkeitsdatum`` = Einzugsdatum, Positionen = nur verbuchte."""
+    objekt_id = serializers.UUIDField(read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    erstellt_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LastschriftLauf
+        fields = [
+            'id', 'objekt_id', 'objekt_bezeichnung', 'quelle', 'bezeichnung', 'faelligkeitsdatum', 'status',
+            'anzahl_positionen', 'gesamt_summe', 'positionen', 'ohne_mandat', 'ausgeschlossen',
+            'buchungen_erstellt', 'buchungen_datum', 'erstellt_am', 'erstellt_von_name',
+        ]
+        read_only_fields = fields
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+
 class MietZahlungSerializer(serializers.ModelSerializer):
     objekt_id = serializers.UUIDField(read_only=True)
     personenkonto_id = serializers.UUIDField(read_only=True)
@@ -794,6 +814,7 @@ class MietZahlungSerializer(serializers.ModelSerializer):
     belegnr = serializers.CharField(source='buchung.belegnr', read_only=True)
     guthaben = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     kontoumsatz_id = serializers.UUIDField(read_only=True)
+    lastschrift_lauf_id = serializers.UUIDField(read_only=True)
     storniert_grund = serializers.CharField(read_only=True)
     storniert_von_name = serializers.SerializerMethodField()
     zuordnungen = MietZahlungZuordnungSerializer(many=True, read_only=True)
@@ -803,7 +824,7 @@ class MietZahlungSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'objekt_id', 'personenkonto_id', 'mietvertrag_id', 'vertragsnummer', 'mieter_name',
             'belegnr', 'zahlungsdatum', 'betrag', 'betrag_zugeordnet', 'guthaben', 'quelle', 'status',
-            'kontoumsatz_id', 'idempotenz_schluessel',
+            'kontoumsatz_id', 'idempotenz_schluessel', 'lastschrift_lauf_id',
             'storniert_am', 'storniert_grund', 'storniert_von_name', 'erstellt_am', 'zuordnungen',
         ]
         read_only_fields = fields

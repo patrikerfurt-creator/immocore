@@ -6,6 +6,8 @@ Aufbau (eine Funktion = eine Aufgabe):
 * ``erfasse_miet_zahlung``   Geldeingang eines Mieters: Kopfbuchung, Tilgung der Sollstellungen,
                              Ist-Erloes/-USt, Guthaben.
 * ``storniere_miet_zahlung`` Storno der ganzen Zahlung (Kopf + Teilbuchungen + Verrechnungen).
+* ``ruecklastschrift_miet_zahlung`` Ruecklastschrift einer Lastschrift-Zahlung (Stufe 4c): wie Storno,
+                             aber der Kopf wird gegen die BANK (nicht 13650) gegengebucht.
 * ``hebe_zuordnung_auf``     "Umbuchung": Kopf bleibt, Zuordnungen werden gedreht, Betrag wird Guthaben.
 * ``verrechne_guthaben``     Guthaben (nicht zugeordneter Rest) auf offene Sollstellungen verrechnen.
 * ``miet_guthaben_uebersicht`` Lese-Hilfe: Guthaben auf USt-pflichtigen Vertraegen (J2-Warnliste).
@@ -47,6 +49,7 @@ from apps.buchhaltung.services.miet_sollstellung_service import (
 )
 
 BA_EINGANG = '020'
+KONTO_LASTSCHRIFT = '13650'     # Forderungen aus Lastschrift (Kopf der Lastschrift-Zahlung)
 TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
 TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
 
@@ -538,12 +541,15 @@ def erfasse_miet_zahlung(
 # Storno / Zuordnung aufheben
 # ---------------------------------------------------------------------------
 
-def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool):
+def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_bank=None,
+                            text_praefix: str = 'Storno'):
     """Gegenbuchung je noch nicht gegengebuchtem Original der Zahlung (Beine vertauscht).
 
     ``mit_kopf=False`` laesst die Kopfbuchung aus (Zuordnung aufheben). BA 098, ``storno_von`` =
     Original, ``miet_zahlung`` gesetzt (nie ``miet_sollstellung``), Steuerschluessel uebernommen,
     Datum = max(Original, heute) im offenen WJ dieses Datums, Konten strikt in diesem WJ.
+    ``kopf_bank`` (nur Ruecklastschrift): Haben-Bein der Kopf-Gegenbuchung ist dieses Bank-Konto
+    (strikt im WJ des Buchungsdatums) statt des Soll-Kontos des Originals (13650).
     Liefert die Gegenbuchung des Kopfes (oder None).
     """
     from apps.buchhaltung.models import Buchung
@@ -567,12 +573,16 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool):
                 return None
             return _konto_strikt(wj, konto.kontonummer, konto.kontoname)
 
+        if ist_kopf and kopf_bank is not None:
+            haben = _konto_strikt(wj, kopf_bank.kontonummer, kopf_bank.kontoname or 'Bank')
+        else:
+            haben = spiegel(orig.soll_konto)
         gegen = Buchung.objects.create(
             objekt=orig.objekt, buchungsart=ba_sto, betrag=orig.betrag,
-            soll_konto=spiegel(orig.haben_konto), haben_konto=spiegel(orig.soll_konto),
+            soll_konto=spiegel(orig.haben_konto), haben_konto=haben,
             personenkonto=orig.personenkonto,
             belegnr=orig.belegnr, buchungsdatum=datum, belegdatum=datum,
-            buchungstext=f'Storno: {orig.buchungstext}',
+            buchungstext=f'{text_praefix}: {orig.buchungstext}',
             wirtschaftsjahr=wj, status='festgeschrieben', erstellt_von=user,
             storno_von=orig, miet_zahlung=zahlung,
             steuer_kz=orig.steuer_kz, ust_satz=orig.ust_satz,
@@ -706,6 +716,94 @@ def hebe_zuordnung_auf(zahlung, grund: str, user):
     _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=False)
     z.betrag_zugeordnet = _NULL
     z.save(update_fields=['betrag_zugeordnet'])
+    zahlung.refresh_from_db()
+    return z
+
+
+# ---------------------------------------------------------------------------
+# Ruecklastschrift (Stufe 4c)
+# ---------------------------------------------------------------------------
+
+def _pruefe_ruecklastschrift_kontoumsatz(ku, z) -> None:
+    """Negativer Kontoumsatz einer Ruecklastschrift: offen, noch ohne Verbuchung, Betrag = -Zahlungsbetrag."""
+    if ku.status not in _KONTOUMSATZ_OFFEN:
+        raise KontoumsatzBereitsVerbucht(
+            f'Der Kontoumsatz hat den Status „{ku.get_status_display()}“ und kann nicht als '
+            'Rücklastschrift verbucht werden.'
+        )
+    if ku.objekt_id is not None and ku.objekt_id != z.objekt_id:
+        raise ValidationError('Der Kontoumsatz gehört nicht zum Objekt der Zahlung.')
+    if ku.betrag >= 0:
+        raise ValidationError('Der Kontoumsatz ist keine Rücklastschrift (Betrag muss negativ sein).')
+    if -ku.betrag != z.betrag:
+        raise ValidationError(
+            f'Der Betrag des Kontoumsatzes ({ku.betrag} €) passt nicht zur Lastschrift ({z.betrag} €).'
+        )
+
+
+@transaction.atomic
+def ruecklastschrift_miet_zahlung(zahlung, user, grund: str, ruecklastschrift_datum, bank_sachkonto,
+                                  kontoumsatz=None):
+    """Bucht die Ruecklastschrift einer Lastschrift-Zahlung (``quelle='lastschrift'``, ``status='aktiv'``).
+
+    Wie ``storniere_miet_zahlung`` (Zuordnungen storniert, Caches zurueck, Teilbuchungen und
+    Verrechnungen gegengebucht, BA 098, ``storno_von``/``miet_zahlung``, Steuerschluessel uebernommen),
+    ABER die Kopf-Gegenbuchung lautet Soll Personenkonto (None) / Haben ``bank_sachkonto`` — das Geld
+    kommt von der Bank zurueck, nicht ueber 13650. Alle Gegenbuchungen tragen
+    ``ruecklastschrift_datum`` (mindestens das Datum des jeweiligen Originals), im dann offenen
+    Wirtschaftsjahr, Konten strikt in diesem Jahr; fehlt eines, bricht alles ab (atomar).
+
+    ``grund`` ist Pflicht. ``ruecklastschrift_datum``: nicht vor dem Zahlungsdatum, nicht in der
+    Zukunft. ``bank_sachkonto``: Konto des Objekts, nie 13650. Optional ``kontoumsatz``: der negative
+    Bankumsatz wird auf 'verbucht' gesetzt (``buchung`` = Kopf-Gegenbuchung); er wird NICHT an die
+    Zahlung gehaengt. Die Sollstellungen sind danach wieder offen. Die Bankgebuehr (BA 941) wird
+    nicht gebucht (Folgepunkt, Weiterbelastung Stufe 4d). Status der Zahlung: 'zurueckgegeben'.
+    """
+    from apps.buchhaltung.models import MietZahlung
+
+    grund = _pflicht_grund(grund)
+    datum = _datum(ruecklastschrift_datum, 'ruecklastschrift_datum')
+    if user is None:
+        raise ValidationError('Für die Rücklastschrift ist ein Benutzer erforderlich.')
+
+    pk_id = MietZahlung.objects.values_list('personenkonto_id', flat=True).get(pk=zahlung.pk)
+    _sperre_personenkonto(pk_id)
+    ku = _sperre_kontoumsatz(kontoumsatz.pk) if kontoumsatz is not None else None
+    z = MietZahlung.objects.select_for_update().select_related('objekt', 'personenkonto').get(pk=zahlung.pk)
+
+    if z.quelle != 'lastschrift':
+        raise ValidationError('Nur Lastschrift-Zahlungen können als Rücklastschrift gebucht werden.')
+    if z.status != 'aktiv':
+        raise ValidationError('Nur aktive Lastschrift-Zahlungen können als Rücklastschrift gebucht werden.')
+    if datum < z.zahlungsdatum:
+        raise ValidationError('Das Rücklastschriftdatum darf nicht vor dem Einzugsdatum liegen.')
+    if datum > _heute():
+        raise ValidationError('Das Rücklastschriftdatum darf nicht in der Zukunft liegen.')
+    if bank_sachkonto is None:
+        raise ValidationError('Für die Rücklastschrift ist ein Bank-Sachkonto erforderlich.')
+    if bank_sachkonto.wirtschaftsjahr_id is None or bank_sachkonto.wirtschaftsjahr.objekt_id != z.objekt_id:
+        raise ValidationError('Das Bank-Sachkonto gehört nicht zum Objekt der Zahlung.')
+    if bank_sachkonto.kontonummer == KONTO_LASTSCHRIFT:
+        raise ValidationError(f'Die Rücklastschrift wird gegen die Bank gebucht, nicht gegen {KONTO_LASTSCHRIFT}.')
+    if ku is not None:
+        _pruefe_ruecklastschrift_kontoumsatz(ku, z)
+
+    _drehe_zuordnungen_zurueck(z, grund, user)
+    kopf_gegen = _gegenbuchungen_zahlung(
+        z, user, datum, mit_kopf=True, kopf_bank=bank_sachkonto, text_praefix='Rücklastschrift',
+    )
+
+    z.status = 'zurueckgegeben'
+    z.storniert_am = timezone.now()
+    z.storniert_von = user
+    z.storniert_grund = grund
+    z.storno_buchung = kopf_gegen
+    z.betrag_zugeordnet = _NULL
+    z.save(update_fields=[
+        'status', 'storniert_am', 'storniert_von', 'storniert_grund', 'storno_buchung', 'betrag_zugeordnet',
+    ])
+    if ku is not None:
+        _verbuche_kontoumsatz(ku, kopf_gegen, user)
     zahlung.refresh_from_db()
     return z
 

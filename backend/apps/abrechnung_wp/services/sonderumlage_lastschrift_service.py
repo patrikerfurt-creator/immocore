@@ -32,7 +32,7 @@ def offene_faelligkeiten(su: Sonderumlage) -> list:
         .values_list('faellig_am', flat=True).distinct().order_by('faellig_am')
     )
     erzeugt = set(
-        LastschriftLauf.objects.filter(hausgeld_sollstellungslauf=su.sollstellungslauf)
+        LastschriftLauf.objects.filter(quelle='hausgeld', hausgeld_sollstellungslauf=su.sollstellungslauf)
         .values_list('faelligkeitsdatum', flat=True)
     )
     return [{'faellig_am': t, 'bankdatei_erzeugt': t in erzeugt} for t in termine]

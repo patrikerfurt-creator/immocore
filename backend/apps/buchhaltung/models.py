@@ -1122,10 +1122,19 @@ class LastschriftLauf(models.Model):
         ('manuell',   'Manuell'),
         ('autopilot', 'Autopilot'),
     ]
+    QUELLE_CHOICES = [
+        ('hausgeld', 'Hausgeld (WEG)'),
+        ('miete',    'Miete (ZH/SEV)'),
+    ]
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     objekt = models.ForeignKey(
         Objekt, on_delete=models.PROTECT, related_name='lastschrift_laeufe'
+    )
+    quelle = models.CharField(
+        max_length=10, choices=QUELLE_CHOICES, default='hausgeld',
+        verbose_name='Quelle',
+        help_text="'hausgeld' = WEG-Einzug (Bestand), 'miete' = Mieter-Lastschrift (ZH/SEV, Stufe 4c).",
     )
     hausgeld_sollstellungslauf = models.ForeignKey(
         'HausgeldSollstellungslauf', on_delete=models.PROTECT,
@@ -1143,6 +1152,11 @@ class LastschriftLauf(models.Model):
     gesamt_summe = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     positionen = models.JSONField(default=list, blank=True)
     ohne_mandat = models.JSONField(default=list, blank=True)
+    ausgeschlossen = models.JSONField(
+        default=list, blank=True,
+        help_text='Nur quelle=miete: aus dem Lauf ausgeschlossene Mietverträge mit Grund '
+                  '(Mandatsgeber, IBAN, FRST, Buchungsfehler).',
+    )
     buchungen_erstellt = models.BooleanField(default=False)
     buchungen_datum = models.DateField(null=True, blank=True)
     lauf_quelle = models.CharField(
@@ -1158,6 +1172,15 @@ class LastschriftLauf(models.Model):
         verbose_name = 'Lastschrift-Lauf'
         verbose_name_plural = 'Lastschrift-Läufe'
         ordering = ['-erstellt_am']
+        constraints = [
+            # Mieter-Läufe haben keinen Hausgeld-Sollstellungslauf. Die Gegenrichtung
+            # (hausgeld => NOT NULL) gilt bewusst NICHT: der FK ist im Bestand nullable
+            # und commite_lastschriftlauf legt bei leerer Kandidatenliste einen Lauf ohne Bezug an.
+            models.CheckConstraint(
+                condition=Q(quelle='hausgeld') | Q(hausgeld_sollstellungslauf__isnull=True),
+                name='ck_lastschriftlauf_miete_ohne_hausgeldlauf',
+            ),
+        ]
 
     def __str__(self):
         return (

@@ -43,6 +43,7 @@ from .serializers import (
     HausgeldSollstellungSerializer, HausgeldSollstellungListSerializer,
     ManuelleSollstellungCreateSerializer,
     MietSollstellungslaufSerializer, MietSollstellungSerializer, MietZahlungSerializer,
+    MietLastschriftLaufSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
 )
@@ -1477,7 +1478,8 @@ class LastschriftLaufViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
 
     def get_queryset(self):
-        qs = LastschriftLauf.objects.select_related(
+        # Mieter-Laeufe (quelle='miete') haben eigene Endpunkte (miet-lastschriftlaeufe).
+        qs = LastschriftLauf.objects.filter(quelle='hausgeld').select_related(
             'objekt', 'hausgeld_sollstellungslauf', 'erstellt_von'
         )
         if objekt_id := self.request.query_params.get('objekt'):
@@ -2085,13 +2087,13 @@ def _miet_datum(wert, name, default=None):
         raise DRFValidationError({'error': f'{name}: ungültiges Datum „{wert}“ (Format YYYY-MM-DD).'})
 
 
-def _miet_grund(data):
-    """Storno-Begruendung (Pflicht, nicht leer)."""
+def _miet_grund(data, zweck='das Storno'):
+    """Storno-/Rueckbuchungs-Begruendung (Pflicht, nicht leer)."""
     from rest_framework.exceptions import ValidationError as DRFValidationError
     grund = data.get('grund')
     grund = grund.strip() if isinstance(grund, str) else ''
     if not grund:
-        raise DRFValidationError({'error': 'Für das Storno ist eine Begründung (grund) erforderlich.'})
+        raise DRFValidationError({'error': f'Für {zweck} ist eine Begründung (grund) erforderlich.'})
     return grund
 
 
@@ -2341,6 +2343,37 @@ class MietZahlungViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return self._antwort(zahlung)
 
+    @action(detail=True, methods=['post'], url_path='ruecklastschrift')
+    def ruecklastschrift(self, request, pk=None):
+        """Ruecklastschrift einer Lastschrift-Zahlung buchen. Body: {grund (Pflicht), datum?, bank_sachkonto_id, kontoumsatz_id?}.
+
+        datum (YYYY-MM-DD) Default heute; nur quelle 'lastschrift' + status 'aktiv'. Antwort 200: die MietZahlung
+        (status 'zurueckgegeben'); Fehler 400 {"error": Text}.
+        """
+        from django.core.exceptions import ValidationError as DjVE
+        from apps.konten.models import Konto
+        from .services.miet_zahlung_service import ruecklastschrift_miet_zahlung
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        zahlung = self.get_object()
+        grund = _miet_grund(request.data, 'die Rücklastschrift')
+        datum = _miet_datum(request.data.get('datum'), 'datum', default=_miet_heute())
+        bank_id = request.data.get('bank_sachkonto_id')
+        if not bank_id:
+            raise DRFValidationError({'error': 'bank_sachkonto_id erforderlich.'})
+        bank = Konto.objects.select_related('wirtschaftsjahr').filter(pk=_miet_uuid(bank_id, 'bank_sachkonto_id')).first()
+        if bank is None:
+            raise DRFValidationError({'error': 'Bank-Sachkonto nicht gefunden.'})
+        ku = None
+        if ku_id := request.data.get('kontoumsatz_id'):
+            ku = Kontoumsatz.objects.filter(pk=_miet_uuid(ku_id, 'kontoumsatz_id')).first()
+            if ku is None:
+                raise DRFValidationError({'error': 'Kontoumsatz nicht gefunden.'})
+        try:
+            ruecklastschrift_miet_zahlung(zahlung, request.user, grund, datum, bank, kontoumsatz=ku)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._antwort(zahlung)
+
     @action(detail=False, methods=['get'], url_path='guthaben-uebersicht')
     def guthaben_uebersicht(self, request):
         """Guthaben auf USt-pflichtigen Vertraegen. Query: objekt (Pflicht), stichtag (Default heute)."""
@@ -2359,6 +2392,83 @@ class MietZahlungViewSet(viewsets.ReadOnlyModelViewSet):
             'objekt_id': objekt.id, 'stichtag': stichtag, 'guthaben': zeilen,
             'summe_guthaben': sum((z['guthaben'] for z in zeilen), Decimal('0.00')),
         }))
+
+
+class MietLastschriftLaufViewSet(viewsets.ReadOnlyModelViewSet):
+    """Mieter-Lastschriftlaeufe (ZH/SEV, quelle='miete'): Liste/Detail, Kandidaten, Erstellen (+Verbuchung), pain.008."""
+    serializer_class   = MietLastschriftLaufSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = LastschriftLauf.objects.filter(quelle='miete').select_related('objekt', 'erstellt_von')
+        p = self.request.query_params
+        if v := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := p.get('von'):
+            qs = qs.filter(faelligkeitsdatum__gte=_miet_datum(v, 'von'))
+        if v := p.get('bis'):
+            qs = qs.filter(faelligkeitsdatum__lte=_miet_datum(v, 'bis'))
+        return qs.order_by('-faelligkeitsdatum', '-erstellt_am')
+
+    @action(detail=False, methods=['get'], url_path='kandidaten')
+    def kandidaten(self, request):
+        """Vorschau. Query: objekt, einzugsdatum (beide Pflicht), mietvertrag_ids (kommagetrennt, optional)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_lastschrift_service import kandidaten
+        p = request.query_params
+        objekt = _miet_objekt({'objekt': p.get('objekt')})
+        einzug = _miet_datum(p.get('einzugsdatum'), 'einzugsdatum')
+        roh = p.get('mietvertrag_ids')
+        ids = [i.strip() for i in roh.split(',') if i.strip()] if roh else None
+        try:
+            ergebnis = kandidaten(objekt, einzug, ids)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(_dezimal_als_text({
+            'objekt_id': objekt.id, 'einzugsdatum': einzug, **ergebnis.als_dict(),
+        }))
+
+    @action(detail=False, methods=['post'], url_path='erstellen')
+    def erstellen(self, request):
+        """Lauf bilden und sofort verbuchen. Body: {objekt, einzugsdatum, mietvertrag_ids?}. 201: {lauf, ergebnis}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.miet_lastschrift_service import KeineEinziehbarenPositionen, erstelle_miet_lastschriftlauf
+        objekt = _miet_objekt(request.data)
+        einzug = _miet_datum(request.data.get('einzugsdatum'), 'einzugsdatum')
+        ids = request.data.get('mietvertrag_ids') or None
+        if ids is not None and not isinstance(ids, list):
+            raise DRFValidationError({'error': 'mietvertrag_ids muss eine Liste sein.'})
+        try:
+            lauf = erstelle_miet_lastschriftlauf(objekt, einzug, request.user, mietvertrag_ids=ids)
+        except KeineEinziehbarenPositionen as e:
+            return Response({
+                'error': _miet_fehlertext(e), 'ohne_mandat': e.ohne_mandat, 'ausgeschlossen': e.ausgeschlossen,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        lauf = self.get_queryset().get(pk=lauf.pk)
+        return Response({
+            'lauf': MietLastschriftLaufSerializer(lauf).data,
+            'ergebnis': {
+                'anzahl_positionen': lauf.anzahl_positionen, 'summe': str(lauf.gesamt_summe),
+                'ohne_mandat': lauf.ohne_mandat, 'ausgeschlossen': lauf.ausgeschlossen,
+            },
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'], url_path='xml')
+    def xml(self, request, pk=None):
+        """pain.008 als Download (nur verbuchte Positionen); setzt den Lauf auf 'exportiert'."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_lastschrift_service import exportiere_lauf, lauf_dateiname
+        lauf = self.get_object()
+        try:
+            xml_bytes = exportiere_lauf(lauf)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        response = HttpResponse(xml_bytes, content_type='application/xml')
+        response['Content-Disposition'] = f'attachment; filename="{lauf_dateiname(lauf)}"'
+        return response
 
 
 class AutoLaufProtokollViewSet(viewsets.ReadOnlyModelViewSet):
