@@ -16,13 +16,14 @@ vi.mock('../../api/buchhaltung', () => ({
   },
 }))
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
+vi.mock('../../api/mietZahlung', () => ({ mietZahlungApi: { zahlungen: vi.fn().mockResolvedValue([]) } }))
 
 const mockListe = vi.mocked(buchhaltungApi.personenkontenMitSaldo)
 const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mockBA = vi.mocked(buchhaltungApi.verfuegbareForderungsarten)
 
 const HINWEIS =
-  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
+  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.'
 
 function konto(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
   return {

@@ -14,7 +14,7 @@ import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 
 export const MIETLAUF_ZAHLUNG_HINWEIS =
-  'Zahlungseingänge auf Mieterkonten sind möglich (Debitoren, E-Banking). Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
+  'Zahlungseingänge auf Mieterkonten sind möglich (Debitoren, E-Banking). Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.'
 export const MIETLAUF_SOLL_HINWEIS = 'Soll-Versteuerung: wird sofort gebucht'
 export const MIETLAUF_IST_HINWEIS = 'Ist-Versteuerung: nur Nebenbuch'
 

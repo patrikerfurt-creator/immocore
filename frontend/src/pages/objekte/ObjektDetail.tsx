@@ -13,6 +13,7 @@ import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
 import { mietvertraegeApi, type Mietvertrag } from '../../api/mietvertraege'
 import { MietvertragDialog } from '../mietvertraege/MietvertragDialog'
+import { MietvertragMandat } from '../mietvertraege/MietvertragMandat'
 import { formatEuro, waehleAktivenVertrag } from '../mietvertraege/mietvertragFormular'
 import { apiFehler } from '../../api/fehler'
 import {
@@ -1349,15 +1350,18 @@ export function ObjektDetail() {
                       {(() => {
                         const mv = waehleAktivenVertrag(mietvertraege.filter(v => v.einheit === e.id))
                         return mv ? (
-                          <div className="flex items-center gap-3 flex-wrap">
-                            <span>
-                              {mv.mieter_name}
-                              <span className="text-gray-400"> · {mv.vertragsnummer} · {formatEuro(mv.kaltmiete)}</span>
-                            </span>
-                            <button type="button" className="text-primary-600 hover:underline"
-                              onClick={() => setMietvertragDialog({ einheit: e, vertrag: mv })}>
-                              Bearbeiten
-                            </button>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-3 flex-wrap">
+                              <span>
+                                {mv.mieter_name}
+                                <span className="text-gray-400"> · {mv.vertragsnummer} · {formatEuro(mv.kaltmiete)}</span>
+                              </span>
+                              <button type="button" className="text-primary-600 hover:underline"
+                                onClick={() => setMietvertragDialog({ einheit: e, vertrag: mv })}>
+                                Bearbeiten
+                              </button>
+                            </div>
+                            <MietvertragMandat vertrag={mv} />
                           </div>
                         ) : (
                           <div className="flex items-center gap-3">

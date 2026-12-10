@@ -44,6 +44,18 @@ export interface Mietvertrag {
   objekt_id: string
   objekt_bezeichnung: string
   objekt_nummer: string
+  /** Read-only (Stufe 4c): aktives SEPA-Mandat dieses Vertrags vorhanden? Optional für ältere Antworten/Mocks. */
+  sepa_mandat_aktiv?: boolean
+  sepa_mandat?: MietvertragSepaMandat | null
+}
+
+/** Kurzinfo zum aktiven Mieter-Mandat (IBAN maskiert). */
+export interface MietvertragSepaMandat {
+  id: string
+  mandatsreferenz: string
+  iban_maskiert: string
+  unterzeichnet_am: string
+  sequence_type: 'RCUR' | 'FRST'
 }
 
 /** Vertragsfelder ohne Einheit/Mieter — gemeinsame Basis für Maske und Wizard (Schritt 8). */

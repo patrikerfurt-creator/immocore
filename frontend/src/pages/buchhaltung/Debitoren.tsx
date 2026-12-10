@@ -3,13 +3,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { personenApi } from '../../api/personen'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
+import { mietZahlungApi } from '../../api/mietZahlung'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import {
-  GuthabenVerrechnenDialog, ZahlungBegruendungDialog, ZahlungErfassenDialog,
+  GuthabenVerrechnenDialog, RuecklastschriftDialog, ZahlungBegruendungDialog, ZahlungErfassenDialog,
   type ZahlungAktion,
 } from './MietZahlungDialoge'
 import {
@@ -364,6 +365,7 @@ type ZahlungsDialog =
   | { art: 'erfassen' }
   | { art: ZahlungAktion; pos: KontoauszugPosition }
   | { art: 'verrechnen'; pos: KontoauszugPosition }
+  | { art: 'ruecklastschrift'; pos: KontoauszugPosition }
 
 const MIET_METHODE_TITEL = {
   soll: 'Soll-Versteuerung: wird sofort gebucht',
@@ -392,6 +394,19 @@ export function KontoauszugView({
     queryKey: ['kontoauszug', konto.id, wjId],
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
   })
+  // Die Zahlungszeilen des Kontoauszugs tragen weder `quelle` noch `lastschrift_lauf_id`:
+  // die Herkunft (Lastschrift) kommt aus der Zahlungsliste des Kontos, Abgleich über zahlung_id.
+  const { data: kontoZahlungen } = useQuery({
+    queryKey: ['miet-zahlungen', 'konto', konto.id],
+    queryFn: () => mietZahlungApi.zahlungen({ personenkonto: konto.id }),
+    enabled: mieterkonto,
+  })
+  const lastschriftZahlungIds = useMemo(
+    () => new Set(
+      (kontoZahlungen ?? []).filter(z => z.quelle === 'lastschrift' || !!z.lastschrift_lauf_id).map(z => z.id),
+    ),
+    [kontoZahlungen],
+  )
 
   return (
     <div>
@@ -439,6 +454,14 @@ export function KontoauszugView({
           aktion={zahlungsDialog.art}
           zahlungId={zahlungsDialog.pos.zahlung_id}
           belegnr={zahlungsDialog.pos.bu_nr}
+          onClose={() => setZahlungsDialog(null)}
+        />
+      )}
+      {mieterkonto && zahlungsDialog?.art === 'ruecklastschrift' && zahlungsDialog.pos.zahlung_id && (
+        <RuecklastschriftDialog
+          zahlungId={zahlungsDialog.pos.zahlung_id}
+          belegnr={zahlungsDialog.pos.bu_nr}
+          objektId={objektId}
           onClose={() => setZahlungsDialog(null)}
         />
       )}
@@ -625,6 +648,15 @@ export function KontoauszugView({
                               onClick={() => setZahlungsDialog({ art: 'verrechnen', pos })}
                             >
                               Guthaben verrechnen
+                            </button>
+                          )}
+                          {pos.status === 'aktiv' && lastschriftZahlungIds.has(pos.zahlung_id) && (
+                            <button
+                              type="button"
+                              className="text-xs text-red-600 hover:underline ml-2"
+                              onClick={() => setZahlungsDialog({ art: 'ruecklastschrift', pos })}
+                            >
+                              Rücklastschrift erfassen
                             </button>
                           )}
                         </span>

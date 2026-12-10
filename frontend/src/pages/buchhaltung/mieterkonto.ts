@@ -2,7 +2,7 @@ import type { PersonenkontoSaldo } from '../../types'
 
 /** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten weiterhin gesperrt sind (Zahlungseingang ist möglich). */
 export const MIETERKONTO_HINWEIS =
-  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
+  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.'
 
 export type DebitorenartFilter = 'alle' | 'eigentuemer' | 'mieter'
 export type MieterUstFilter = 'alle' | 'steuerfrei' | 'steuerpflichtig'

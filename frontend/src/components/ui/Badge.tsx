@@ -17,6 +17,7 @@ const variants: Record<string, string> = {
   festgeschrieben:'bg-green-100 text-green-800',
   entwurf:        'bg-yellow-100 text-yellow-800',
   storniert:      'bg-red-100 text-red-800',
+  zurueckgegeben: 'bg-orange-100 text-orange-800',
   // Rechnung
   erfasst:        'bg-gray-100 text-gray-700',
   in_pruefung:    'bg-blue-100 text-blue-700',

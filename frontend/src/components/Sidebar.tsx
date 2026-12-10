@@ -36,8 +36,9 @@ export const buchhaltungItems: NavItemDef[] = [
   { to: '/buchhaltung',                       label: 'Buchungsjournal',   icon: '📒', objektAware: true },
 ]
 
-const zahlungsverkehrItems: NavItemDef[] = [
+export const zahlungsverkehrItems: NavItemDef[] = [
   { to: '/zahlungsverkehr/lastschrift', label: 'Lastschrift',    icon: '🔄', objektAware: true },
+  { to: '/zahlungsverkehr/mieter-lastschrift', label: 'Mieter-Lastschrift', icon: '🏘️', objektAware: true },
   { to: '/zahlungsverkehr/zahlungen',   label: 'Zahlungen',      icon: '💸', objektAware: true },
 ]
 

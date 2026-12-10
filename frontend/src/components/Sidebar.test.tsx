@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Sidebar, buchhaltungItems } from './Sidebar'
+import { Sidebar, buchhaltungItems, zahlungsverkehrItems } from './Sidebar'
 import client from '../api/client'
 
 vi.mock('../api/objekte', () => ({ objekteApi: { list: vi.fn().mockResolvedValue([]) } }))
@@ -49,5 +49,30 @@ describe('Sidebar — Mieter-Offene-Posten', () => {
     )
     const link = await screen.findByRole('link', { name: /Mieter-Offene-Posten/ })
     expect(link).toHaveAttribute('href', '/buchhaltung/mieter-offene-posten')
+  })
+})
+
+describe('Sidebar — Mieter-Lastschrift', () => {
+  it('ist unter Zahlungsverkehr registriert (objektbezogen), direkt nach der WEG-Lastschrift', () => {
+    const idx = zahlungsverkehrItems.findIndex(i => i.to === '/zahlungsverkehr/lastschrift')
+    expect(idx).toBeGreaterThanOrEqual(0)
+    expect(zahlungsverkehrItems[idx + 1]).toMatchObject({
+      to: '/zahlungsverkehr/mieter-lastschrift', label: 'Mieter-Lastschrift', objektAware: true,
+    })
+    // WEG-Eintrag unverändert
+    expect(zahlungsverkehrItems[idx]).toMatchObject({ label: 'Lastschrift', objektAware: true })
+  })
+
+  it('zeigt den Menüpunkt mit Link und klappt Zahlungsverkehr auf der Seite selbst auf', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/zahlungsverkehr/mieter-lastschrift']}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /Mieter-Lastschrift/ })
+    expect(link).toHaveAttribute('href', '/zahlungsverkehr/mieter-lastschrift')
+    expect(screen.getByRole('link', { name: /^🔄\s*Lastschrift$/ })).toHaveAttribute('href', '/zahlungsverkehr/lastschrift')
   })
 })

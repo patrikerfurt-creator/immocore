@@ -22,6 +22,7 @@ vi.mock('../../api/mietSollstellung', () => ({ mietSollstellungApi: { sollstellu
 vi.mock('../../api/mietZahlung', () => ({
   mietZahlungApi: {
     zahlungseingang: vi.fn(), stornieren: vi.fn(), zuordnungAufheben: vi.fn(), verrechnen: vi.fn(),
+    zahlungen: vi.fn().mockResolvedValue([]),
   },
 }))
 

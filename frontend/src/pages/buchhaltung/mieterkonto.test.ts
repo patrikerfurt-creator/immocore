@@ -29,7 +29,7 @@ describe('istMieterkonto', () => {
 
   it('Hinweistext nennt die weiterhin gesperrten Aktionen (Zahlungseingang ist möglich)', () => {
     expect(MIETERKONTO_HINWEIS).toBe(
-      'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.',
+      'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.',
     )
     expect(MIETERKONTO_HINWEIS).not.toMatch(/Stufe 4/)
   })

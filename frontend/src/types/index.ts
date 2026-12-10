@@ -351,6 +351,9 @@ export interface SEPAMandat {
   bic: string
   unterzeichnet_am: string
   aktiv: boolean
+  sequence_type?: 'RCUR' | 'FRST'
+  /** Nur Mieter-Mandate (Stufe 4c): Mandat gehört zu genau diesem Mietvertrag. */
+  mietvertrag?: string | null
 }
 
 export type SollstellungRichtung = 'forderung' | 'guthaben'

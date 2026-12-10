@@ -4,8 +4,10 @@ import { buchhaltungApi } from '../../api/buchhaltung'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { mietSollstellungApi, type MietSollstellung } from '../../api/mietSollstellung'
 import { mietZahlungApi } from '../../api/mietZahlung'
+import { mietLastschriftApi } from '../../api/mietLastschrift'
 import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
+import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { betragAlsString, neueUuid } from './mieterkonto'
 import type { Konto, PersonenkontoSaldo, Wirtschaftsjahr } from '../../types'
 
@@ -34,32 +36,10 @@ function periodeAnzeige(periode: string): string {
 export function invalidiereMietZahlung(qc: QueryClient) {
   for (const key of [
     'kontoauszug', 'personenkonten-saldo', 'miet-sollstellungen', 'miet-zahlungen', 'miet-laeufe',
-    'miet-offene-posten', 'miet-guthaben',
+    'miet-offene-posten', 'miet-guthaben', 'miet-lastschriftlaeufe',
   ]) {
     qc.invalidateQueries({ queryKey: [key] })
   }
-}
-
-/** Mehrzeilige Backend-Fehlertexte: Zeilenumbrüche erhalten. */
-function FehlerText({ text }: { text: string }) {
-  return <p role="alert" className="text-sm text-red-600 whitespace-pre-line">{text}</p>
-}
-
-function DialogRahmen({
-  titel, onClose, children, footer,
-}: { titel: string; onClose: () => void; children: React.ReactNode; footer: React.ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-label={titel}>
-      <div className="bg-white rounded-lg shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-5 py-3 border-b">
-          <h2 className="text-base font-semibold text-gray-800">{titel}</h2>
-          <button onClick={onClose} aria-label="Schließen" className="text-gray-400 hover:text-gray-600 text-xl leading-none">×</button>
-        </div>
-        <div className="px-5 py-4 space-y-3">{children}</div>
-        <div className="flex justify-end gap-2 px-5 py-3 border-t">{footer}</div>
-      </div>
-    </div>
-  )
 }
 
 /** Offene/teilbezahlte Sollstellungen eines Mieterkontos (für "Bestimmung des Mieters" bzw. Verrechnung). */
@@ -98,6 +78,25 @@ function SollstellungsAuswahl({
 const toggle = (liste: string[], id: string) =>
   liste.includes(id) ? liste.filter(x => x !== id) : [...liste, id]
 
+/** Bank-Sachkonten (18xxx) des offenen Wirtschaftsjahres — auch Grundlage der Rücklastschrift (nie 13650). */
+function useBankKonten(objektId: string) {
+  const { data: wirtschaftsjahre } = useQuery({
+    queryKey: ['wirtschaftsjahre', objektId],
+    queryFn: () => wirtschaftsjahreApi.list({ objekt: objektId }),
+    select: (wjs: Wirtschaftsjahr[]) => [...wjs].sort((a, b) => b.jahr - a.jahr),
+  })
+  const wj = wirtschaftsjahre?.find(w => w.status === 'offen') ?? wirtschaftsjahre?.[0]
+
+  const { data: bankKonten = [] } = useQuery({
+    queryKey: ['konten', objektId, wj?.id],
+    queryFn: () => buchhaltungApi.konten(objektId, wj ? { wirtschaftsjahr: wj.id } : undefined),
+    enabled: !!wirtschaftsjahre,
+    select: (konten: Konto[]) =>
+      konten.filter(k => k.aktiv && k.kontoart !== 'summierung' && k.kontonummer.startsWith('18')),
+  })
+  return { bankKonten }
+}
+
 // ---------------------------------------------------------------------------
 // Zahlung erfassen (Mieterkonto)
 // ---------------------------------------------------------------------------
@@ -120,20 +119,7 @@ export function ZahlungErfassenDialog({
   const [gewaehlt, setGewaehlt] = useState<string[]>([])
   const [fehler, setFehler] = useState<string | null>(null)
 
-  const { data: wirtschaftsjahre } = useQuery({
-    queryKey: ['wirtschaftsjahre', objektId],
-    queryFn: () => wirtschaftsjahreApi.list({ objekt: objektId }),
-    select: (wjs: Wirtschaftsjahr[]) => [...wjs].sort((a, b) => b.jahr - a.jahr),
-  })
-  const wj = wirtschaftsjahre?.find(w => w.status === 'offen') ?? wirtschaftsjahre?.[0]
-
-  const { data: bankKonten = [] } = useQuery({
-    queryKey: ['konten', objektId, wj?.id],
-    queryFn: () => buchhaltungApi.konten(objektId, wj ? { wirtschaftsjahr: wj.id } : undefined),
-    enabled: !!wirtschaftsjahre,
-    select: (konten: Konto[]) =>
-      konten.filter(k => k.aktiv && k.kontoart !== 'summierung' && k.kontonummer.startsWith('18')),
-  })
+  const { bankKonten } = useBankKonten(objektId)
   // Genau ein Bankkonto -> vorbelegt
   const bankEffektiv = bankId || (bankKonten.length === 1 ? bankKonten[0].id : '')
 
@@ -381,6 +367,91 @@ export function GuthabenVerrechnenDialog({
         <div className={labelCls}>Sollstellungen (optional)</div>
         <SollstellungsAuswahl liste={offene} gewaehlt={gewaehlt} onToggle={id => setGewaehlt(g => toggle(g, id))} />
         <p className="text-xs text-gray-400 mt-1">Ohne Auswahl wird in der gesetzlichen Tilgungsreihenfolge verrechnet (fällige Posten zuerst, älteste zuerst).</p>
+      </div>
+      {fehler && <FehlerText text={fehler} />}
+    </DialogRahmen>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Rücklastschrift erfassen (nur Zahlungen mit quelle='lastschrift', status 'aktiv')
+// ---------------------------------------------------------------------------
+
+export const RUECKLASTSCHRIFT_HINWEIS =
+  'Bankgebühr separat buchen; Weiterbelastung folgt (Mahnwesen). Die Forderungen werden wieder offen.'
+
+export function RuecklastschriftDialog({
+  zahlungId, belegnr, objektId, onClose, onSuccess,
+}: {
+  zahlungId: string
+  belegnr: string
+  objektId: string
+  onClose: () => void
+  onSuccess?: () => void
+}) {
+  const qc = useQueryClient()
+  const [datum, setDatum] = useState(heute())
+  const [bankId, setBankId] = useState('')
+  const [grund, setGrund] = useState('')
+  const [fehler, setFehler] = useState<string | null>(null)
+  const { bankKonten } = useBankKonten(objektId)
+  const bankEffektiv = bankId || (bankKonten.length === 1 ? bankKonten[0].id : '')
+  const kannBuchen = !!bankEffektiv && grund.trim().length > 0 && !!datum
+
+  const mut = useMutation({
+    mutationFn: () =>
+      mietLastschriftApi.ruecklastschrift(zahlungId, {
+        grund: grund.trim(), bank_sachkonto_id: bankEffektiv, datum,
+      }),
+    onSuccess: () => {
+      invalidiereMietZahlung(qc)
+      onSuccess?.()
+      onClose()
+    },
+    onError: (e: unknown) => setFehler(apiFehler(e, 'Rücklastschrift konnte nicht erfasst werden.')),
+  })
+
+  function submit() {
+    setFehler(null)
+    if (!datum) { setFehler('Bitte ein Datum angeben.'); return }
+    if (!bankEffektiv) { setFehler('Bitte ein Bankkonto wählen.'); return }
+    if (!grund.trim()) { setFehler('Bitte eine Begründung angeben.'); return }
+    mut.mutate()
+  }
+
+  return (
+    <DialogRahmen
+      titel="Rücklastschrift erfassen"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Abbrechen</Button>
+          <Button variant="danger" disabled={!kannBuchen || mut.isPending} onClick={submit}>
+            {mut.isPending ? 'Buche…' : 'Rücklastschrift buchen'}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-gray-600">Lastschrift-Zahlung <span className="font-mono">{belegnr}</span></p>
+      <div className="bg-amber-50 border border-amber-300 rounded px-3 py-2 text-xs text-amber-900">
+        {RUECKLASTSCHRIFT_HINWEIS}
+      </div>
+      <div>
+        <label htmlFor="rls-datum" className={labelCls}>Datum *</label>
+        <input id="rls-datum" type="date" className={inputCls} value={datum} onChange={e => setDatum(e.target.value)} />
+      </div>
+      <div>
+        <label htmlFor="rls-bank" className={labelCls}>Bankkonto (18xxx) *</label>
+        <select id="rls-bank" className={inputCls} value={bankEffektiv} onChange={e => setBankId(e.target.value)}>
+          <option value="">— Bankkonto wählen —</option>
+          {bankKonten.map(k => (
+            <option key={k.id} value={k.id}>{k.kontonummer} — {k.kontoname}</option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label htmlFor="rls-grund" className={labelCls}>Begründung (Pflichtfeld)</label>
+        <textarea id="rls-grund" rows={3} className={inputCls} value={grund} onChange={e => setGrund(e.target.value)} />
       </div>
       {fehler && <FehlerText text={fehler} />}
     </DialogRahmen>

@@ -42,6 +42,8 @@ export interface MietZahlung {
   quelle: MietZahlungQuelle
   status: MietZahlungStatus
   kontoumsatz_id: string | null
+  /** Nur bei quelle='lastschrift' gesetzt. */
+  lastschrift_lauf_id?: string | null
   idempotenz_schluessel: string | null
   storniert_am: string | null
   storniert_grund: string | null

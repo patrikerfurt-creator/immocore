@@ -58,6 +58,7 @@ import { VersammlungsortePage } from './pages/kataloge/VersammlungsortePage'
 import { Einstellungen } from './pages/Einstellungen'
 import { MassenimportWEG } from './pages/massenimport/MassenimportWEG'
 import { Lastschrift } from './pages/zahlungsverkehr/Lastschrift'
+import { MieterLastschrift } from './pages/zahlungsverkehr/MieterLastschrift'
 import { Zahlungen } from './pages/zahlungsverkehr/Zahlungen'
 import { MitarbeiterPage } from './pages/mitarbeiter/MitarbeiterPage'
 import VorlagenListe from './pages/buchhaltung/wkz/VorlagenListe'
@@ -184,6 +185,7 @@ export default function App() {
             <Route path="admin/gewerke" element={<GewerkeAdmin />} />
             <Route path="massenimport/weg" element={<MassenimportWEG />} />
             <Route path="zahlungsverkehr/lastschrift" element={<Lastschrift />} />
+            <Route path="zahlungsverkehr/mieter-lastschrift" element={<MieterLastschrift />} />
             <Route path="zahlungsverkehr/zahlungen" element={<Zahlungen />} />
             <Route path="buchhaltung/wkz-vorlagen" element={<VorlagenListe />} />
             <Route path="buchhaltung/wkz-vorlagen/neu" element={<VorlageWizard />} />

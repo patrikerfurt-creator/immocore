@@ -30,7 +30,7 @@ async function pruefeIntern(iban: string): Promise<IbanCheckResult> {
   return res.data
 }
 
-function validateIbanChecksum(iban: string): boolean {
+export function validateIbanChecksum(iban: string): boolean {
   const clean = iban.replace(/\s/g, '').toUpperCase()
   if (clean.length < 15 || clean.length > 34) return false
   const rearranged = clean.slice(4) + clean.slice(0, 4)
