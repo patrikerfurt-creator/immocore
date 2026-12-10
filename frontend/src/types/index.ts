@@ -419,6 +419,10 @@ export interface KontoauszugPosition {
   ust?: number | null
   brutto?: number | null
   buchungsmethode?: 'soll' | 'ist' | null
+  /** Nur Zahlungszeilen von Mieterkonten (MietZahlung): ID und Guthaben/zugeordneter Betrag. */
+  zahlung_id?: string
+  guthaben?: number | null
+  betrag_zugeordnet?: number | null
 }
 
 export interface BuchungDetailPosition {

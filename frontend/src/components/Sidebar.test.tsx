@@ -30,3 +30,24 @@ describe('Sidebar — Mietlauf', () => {
     expect(screen.getByRole('link', { name: /Sollstellung$/ })).toHaveAttribute('href', '/buchhaltung/sollstellungen')
   })
 })
+
+describe('Sidebar — Mieter-Offene-Posten', () => {
+  it('ist unter Buchhaltung registriert (objektbezogen), direkt nach dem Mietlauf', () => {
+    const idx = buchhaltungItems.findIndex(i => i.to === '/buchhaltung/mietlauf')
+    expect(buchhaltungItems[idx + 1]).toMatchObject({
+      to: '/buchhaltung/mieter-offene-posten', label: 'Mieter-Offene-Posten', objektAware: true,
+    })
+  })
+
+  it('zeigt den Menüpunkt mit Link und klappt Buchhaltung auf der Seite selbst auf', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/buchhaltung/mieter-offene-posten']}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /Mieter-Offene-Posten/ })
+    expect(link).toHaveAttribute('href', '/buchhaltung/mieter-offene-posten')
+  })
+})

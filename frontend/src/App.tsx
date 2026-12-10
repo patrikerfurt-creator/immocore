@@ -16,6 +16,7 @@ import { Buchungsjournal } from './pages/buchhaltung/Buchungsjournal'
 import { BankImport } from './pages/buchhaltung/BankImport'
 import { Sollstellungen } from './pages/buchhaltung/Sollstellungen'
 import { Mietlauf } from './pages/buchhaltung/Mietlauf'
+import { MieterOffenePosten } from './pages/buchhaltung/MieterOffenePosten'
 import { AutoPipeline } from './pages/buchhaltung/AutoPipeline'
 import { AutoPipelineProtokollDetail } from './pages/buchhaltung/AutoPipelineProtokollDetail'
 import { EBanking } from './pages/buchhaltung/EBanking'
@@ -141,6 +142,7 @@ export default function App() {
             <Route path="buchhaltung/kontoauszug" element={<Kontoauszug />} />
             <Route path="buchhaltung/sollstellungen" element={<Sollstellungen />} />
             <Route path="buchhaltung/mietlauf" element={<Mietlauf />} />
+            <Route path="buchhaltung/mieter-offene-posten" element={<MieterOffenePosten />} />
             <Route path="buchhaltung/auto-pipeline" element={<AutoPipeline />} />
             <Route path="buchhaltung/auto-pipeline/protokoll/:id" element={<AutoPipelineProtokollDetail />} />
             <Route path="buchhaltung/ebanking" element={<EBanking />} />

@@ -3,7 +3,7 @@ import { render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { Mietlauf } from './Mietlauf'
+import { Mietlauf, MIETLAUF_ZAHLUNG_HINWEIS } from './Mietlauf'
 import { mietSollstellungApi } from '../../api/mietSollstellung'
 import type { MietLauf, MietSimulation, MietSollstellung } from '../../api/mietSollstellung'
 import { useObjektStore } from '../../stores/objekt'
@@ -94,9 +94,11 @@ beforeEach(() => {
 })
 
 describe('Mietlauf — Zugang', () => {
-  it('zeigt den Stufe-4-Hinweis deutlich', async () => {
+  it('zeigt den Zahlungs-Hinweis deutlich (Zahlungseingang möglich, Rest gesperrt)', async () => {
     rendere()
-    expect(screen.getByText('Zahlungen auf Mieterkonten sind erst ab Stufe 4 möglich.')).toBeInTheDocument()
+    expect(screen.getByText(MIETLAUF_ZAHLUNG_HINWEIS)).toBeInTheDocument()
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).not.toMatch(/Stufe 4/)
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).toContain('Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich')
     expect(await screen.findByText('Bisherige Läufe')).toBeInTheDocument()
   })
 

@@ -13,7 +13,8 @@ import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 
-export const MIETLAUF_ZAHLUNG_HINWEIS = 'Zahlungen auf Mieterkonten sind erst ab Stufe 4 möglich.'
+export const MIETLAUF_ZAHLUNG_HINWEIS =
+  'Zahlungseingänge auf Mieterkonten sind möglich (Debitoren, E-Banking). Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
 export const MIETLAUF_SOLL_HINWEIS = 'Soll-Versteuerung: wird sofort gebucht'
 export const MIETLAUF_IST_HINWEIS = 'Ist-Versteuerung: nur Nebenbuch'
 

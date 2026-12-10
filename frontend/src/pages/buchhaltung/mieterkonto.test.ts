@@ -27,8 +27,11 @@ describe('istMieterkonto', () => {
     expect(istMieterkonto({})).toBe(false)
   })
 
-  it('Hinweistext nennt Stufe 4 (Zahlungsverkehr)', () => {
-    expect(MIETERKONTO_HINWEIS).toBe('Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.')
+  it('Hinweistext nennt die weiterhin gesperrten Aktionen (Zahlungseingang ist möglich)', () => {
+    expect(MIETERKONTO_HINWEIS).toBe(
+      'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.',
+    )
+    expect(MIETERKONTO_HINWEIS).not.toMatch(/Stufe 4/)
   })
 })
 

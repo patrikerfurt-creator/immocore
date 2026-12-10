@@ -23,6 +23,7 @@ export const buchhaltungItems: NavItemDef[] = [
   { to: '/buchhaltung/dialog',         label: 'Dialogbuchhaltung', icon: '✏️', objektAware: true },
   { to: '/buchhaltung/sollstellungen', label: 'Sollstellung',      icon: '📬', objektAware: true },
   { to: '/buchhaltung/mietlauf',       label: 'Mietlauf',          icon: '🏘️', objektAware: true },
+  { to: '/buchhaltung/mieter-offene-posten', label: 'Mieter-Offene-Posten', icon: '🧮', objektAware: true },
   { to: '/buchhaltung/auto-pipeline', label: 'Auto-Pipeline',     icon: '🤖' },
   { to: '/buchhaltung/kontoauszug',    label: 'Kontoauszug',       icon: '📋', objektAware: true },
   { to: '/buchhaltung/ebanking',       label: 'E-Banking',         icon: '🏦', objektAware: true },

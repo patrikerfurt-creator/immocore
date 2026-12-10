@@ -1,7 +1,8 @@
 import type { PersonenkontoSaldo } from '../../types'
 
-/** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten gesperrt sind. */
-export const MIETERKONTO_HINWEIS = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
+/** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten weiterhin gesperrt sind (Zahlungseingang ist möglich). */
+export const MIETERKONTO_HINWEIS =
+  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
 
 export type DebitorenartFilter = 'alle' | 'eigentuemer' | 'mieter'
 export type MieterUstFilter = 'alle' | 'steuerfrei' | 'steuerpflichtig'
@@ -29,4 +30,25 @@ export function filtereDebitoren(
   if (ust === 'steuerpflichtig') return mieter.filter(z => z.umsatzsteuer_option === true)
   if (ust === 'steuerfrei') return mieter.filter(z => z.umsatzsteuer_option !== true)
   return mieter
+}
+
+/** UUID v4 für Idempotenzschlüssel (Fallback ohne `crypto.randomUUID`, z. B. unsichere Kontexte). */
+export function neueUuid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (c?.randomUUID) return c.randomUUID()
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+    const r = (Math.random() * 16) | 0
+    return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
+
+/** Betrag aus Eingabe ("1.428,50" / "1428.5") -> "1428.50"; null bei ungültig oder <= 0. */
+export function betragAlsString(eingabe: string): string | null {
+  const t = eingabe.trim().replace(/\s/g, '')
+  if (!t) return null
+  // deutsches Format: Punkt = Tausender, Komma = Dezimal
+  const norm = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t
+  if (!/^\d+(\.\d{1,2})?$/.test(norm)) return null
+  const n = Number(norm)
+  return n > 0 ? n.toFixed(2) : null
 }

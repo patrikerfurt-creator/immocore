@@ -3,13 +3,16 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { objekteApi } from '../../api/objekte'
+import { apiFehler } from '../../api/fehler'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 import type {
   BankBuchung, Konto, HausgeldSollstellung, KreditorOP,
-  EBankingObjektZeile, ObjektList,
+  EBankingObjektZeile, ObjektList, PersonenkontoSaldo,
 } from '../../types'
+import { istMieterkonto } from './mieterkonto'
+import { invalidiereMietZahlung } from './MietZahlungDialoge'
 
 const EUR   = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 const DATUM = (s: string) => new Date(s).toLocaleDateString('de-DE')
@@ -48,7 +51,7 @@ const BUCHUNGSTYP_LABELS: Record<BuchungsTyp, string> = {
 // Detail Slide-Over (Rechts-Panel)
 // ---------------------------------------------------------------------------
 
-function DetailSlideOver({
+export function DetailSlideOver({
   buchung,
   objektId,
   onClose,
@@ -92,6 +95,14 @@ function DetailSlideOver({
     enabled: !!objektId && kannBearbeiten && buchungsTyp === 'debitor',
   })
 
+  // Mieterkonten (ZH/SEV): ebenfalls als Debitor wählbar — Zahlung wird per Tilgungsreihenfolge verrechnet.
+  const { data: mieterKonten } = useQuery({
+    queryKey: ['personenkonten-saldo', objektId, 'ebanking-mieter'],
+    queryFn: () => buchhaltungApi.personenkontenMitSaldo(objektId, { debitor_typ: 'mieter' }),
+    enabled: !!objektId && kannBearbeiten && buchungsTyp === 'debitor',
+    select: (liste: PersonenkontoSaldo[]) => liste.filter(k => k.status === 'aktiv' && istMieterkonto(k)),
+  })
+
   const { data: kreditorOPs } = useQuery({
     queryKey: ['kreditor-ops', objektId],
     queryFn: () => buchhaltungApi.eBankingKreditorOPs({ objekt: objektId }),
@@ -106,6 +117,8 @@ function DetailSlideOver({
 
   function invalidate() {
     qc.invalidateQueries({ queryKey: ['e-banking-buchungen'] })
+    // Mietzahlungen (Verbuchen/Storno) ändern Kontoauszug, Salden, Posten und Zahlungen der Mieterkonten.
+    invalidiereMietZahlung(qc)
   }
 
   const verbuchenMut = useMutation({
@@ -162,8 +175,7 @@ function DetailSlideOver({
 
   function errorOf(m: { isError: boolean; error: unknown }): string | null {
     if (!m.isError) return null
-    const err = m.error as { response?: { data?: { error?: string } } }
-    return err?.response?.data?.error ?? 'Unbekannter Fehler'
+    return apiFehler(m.error, 'Unbekannter Fehler')
   }
 
   const anzeigeFehler = errorOf(verbuchenMut) ?? errorOf(speichernMut) ?? errorOf(stornoMut)
@@ -350,6 +362,53 @@ function DetailSlideOver({
                 </div>
               )}
 
+              {/* Debitor: Mieterkonten (ZH/SEV) */}
+              {buchungsTyp === 'debitor' && (mieterKonten ?? []).length > 0 && (
+                <div className="mb-3">
+                  <p className="text-xs text-gray-500 mb-2">Oder Mieterkonto auswählen</p>
+                  <div className="border rounded overflow-hidden max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs" aria-label="Mieterkonten">
+                      <thead className="bg-gray-50 sticky top-0">
+                        <tr>
+                          <th className="px-2 py-1.5 w-7" />
+                          <th className="text-left px-2 py-1.5 text-gray-600">Mieter / PK</th>
+                          <th className="text-left px-2 py-1.5 text-gray-600">Einheit</th>
+                          <th className="text-right px-2 py-1.5 text-gray-600">Saldo</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(mieterKonten ?? []).map(k => {
+                          const isSelected = selectedPKId === k.id
+                          return (
+                            <tr
+                              key={k.id}
+                              onClick={() => setSelectedPKId(isSelected ? '' : k.id)}
+                              className={`border-t cursor-pointer transition-colors ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+                            >
+                              <td className="px-2 py-2 text-center">
+                                <input type="radio" checked={isSelected} readOnly className="pointer-events-none" aria-label={`Mieterkonto ${k.kontonummer}`} />
+                              </td>
+                              <td className="px-2 py-2">
+                                <span>{k.eigentuemer_name || '—'}</span>
+                                <span className="ml-1 text-gray-400">PK {k.kontonummer}</span>
+                                {k.umsatzsteuer_option && (
+                                  <span className="ml-1 px-1 py-0.5 rounded text-[10px] bg-amber-100 text-amber-700">USt</span>
+                                )}
+                              </td>
+                              <td className="px-2 py-2 text-gray-500">{k.einheit_nr || '—'}</td>
+                              <td className={`px-2 py-2 text-right tabular-nums ${k.saldo_offen < 0 ? 'text-red-600' : ''}`}>{EUR(k.saldo_offen)}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Mieterzahlung: Tilgung in der gesetzlichen Reihenfolge; ein Überschuss wird als Guthaben geführt.
+                  </p>
+                </div>
+              )}
+
               {/* Kreditor: Gegenkonto + optionale Rechnungszuordnung */}
               {buchungsTyp === 'kreditor' && (
                 <div className="mb-3 space-y-3">
@@ -463,6 +522,7 @@ function DetailSlideOver({
             <section>
               <h3 className="text-xs font-semibold text-red-500 uppercase tracking-wide mb-2">Storno</h3>
               <div className="space-y-2">
+                <p className="text-xs text-gray-500">Bei Mietzahlungen wird die gesamte Zahlung storniert.</p>
                 <input
                   type="text"
                   value={stornoGrund}
@@ -489,7 +549,7 @@ function DetailSlideOver({
 
           {/* Fehler */}
           {anzeigeFehler && (
-            <div className="text-sm text-red-600 bg-red-50 rounded px-3 py-2">{anzeigeFehler}</div>
+            <div role="alert" className="text-sm text-red-600 bg-red-50 rounded px-3 py-2 whitespace-pre-line">{anzeigeFehler}</div>
           )}
         </div>
 

@@ -9,6 +9,10 @@ import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import {
+  GuthabenVerrechnenDialog, ZahlungBegruendungDialog, ZahlungErfassenDialog,
+  type ZahlungAktion,
+} from './MietZahlungDialoge'
+import {
   MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto,
   type DebitorenartFilter, type MieterUstFilter,
 } from './mieterkonto'
@@ -350,6 +354,17 @@ export function PersonenkontoListe({
 // Ebene 2: Kontoauszug (Gesamt-Buchungen)
 // ---------------------------------------------------------------------------
 
+const ZAHLUNG_STATUS_LABEL: Record<string, string> = {
+  aktiv: 'Aktiv',
+  storniert: 'Storniert',
+  zurueckgegeben: 'Zurückgegeben',
+}
+
+type ZahlungsDialog =
+  | { art: 'erfassen' }
+  | { art: ZahlungAktion; pos: KontoauszugPosition }
+  | { art: 'verrechnen'; pos: KontoauszugPosition }
+
 const MIET_METHODE_TITEL = {
   soll: 'Soll-Versteuerung: wird sofort gebucht',
   ist: 'Ist-Versteuerung: nur Nebenbuch',
@@ -371,6 +386,7 @@ export function KontoauszugView({
   onBuchungClick: (b: KontoauszugPosition) => void
 }) {
   const [showManuell, setShowManuell] = useState(false)
+  const [zahlungsDialog, setZahlungsDialog] = useState<ZahlungsDialog | null>(null)
   const mieterkonto = istMieterkonto(konto)
   const { data, isLoading } = useQuery({
     queryKey: ['kontoauszug', konto.id, wjId],
@@ -384,6 +400,11 @@ export function KontoauszugView({
           ← Zurück zur Übersicht
         </button>
         <div className="flex items-center gap-2">
+          {mieterkonto && (
+            <Button size="sm" onClick={() => setZahlungsDialog({ art: 'erfassen' })}>
+              Zahlung erfassen
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -407,6 +428,28 @@ export function KontoauszugView({
           evId={konto.vertrag_id}
           personenkontoLabel={`${konto.kontonummer} — ${konto.eigentuemer_name}${konto.einheit_nr ? ` (Einheit ${konto.einheit_nr})` : ''}`}
           onClose={() => setShowManuell(false)}
+        />
+      )}
+
+      {mieterkonto && zahlungsDialog?.art === 'erfassen' && (
+        <ZahlungErfassenDialog konto={konto} objektId={objektId} onClose={() => setZahlungsDialog(null)} />
+      )}
+      {mieterkonto && zahlungsDialog && (zahlungsDialog.art === 'stornieren' || zahlungsDialog.art === 'zuordnung-aufheben') && zahlungsDialog.pos.zahlung_id && (
+        <ZahlungBegruendungDialog
+          aktion={zahlungsDialog.art}
+          zahlungId={zahlungsDialog.pos.zahlung_id}
+          belegnr={zahlungsDialog.pos.bu_nr}
+          onClose={() => setZahlungsDialog(null)}
+        />
+      )}
+      {mieterkonto && zahlungsDialog?.art === 'verrechnen' && zahlungsDialog.pos.zahlung_id && (
+        <GuthabenVerrechnenDialog
+          zahlungId={zahlungsDialog.pos.zahlung_id}
+          belegnr={zahlungsDialog.pos.bu_nr}
+          guthaben={zahlungsDialog.pos.guthaben ?? 0}
+          personenkontoId={konto.id}
+          ustOption={konto.umsatzsteuer_option}
+          onClose={() => setZahlungsDialog(null)}
         />
       )}
 
@@ -459,18 +502,20 @@ export function KontoauszugView({
                     <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Netto</th>
                     <th className="text-right px-4 py-3 text-gray-600 font-medium w-24">USt</th>
                     <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Brutto</th>
+                    <th className="text-right px-4 py-3 text-gray-600 font-medium w-28" title="Auf den Posten zugeordnete Zahlungen (Nebenbuch, wirkt nicht auf den Saldo)">OP bezahlt</th>
                   </>
                 )}
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Soll</th>
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Haben</th>
                 <th className="text-right px-4 py-3 text-gray-600 font-medium w-28">Saldo</th>
+                {mieterkonto && <th className="text-left px-4 py-3 text-gray-600 font-medium">Aktionen</th>}
                 <th className="w-8"></th>
               </tr>
             </thead>
             <tbody>
               {(data?.positionen ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={7 + (mieterkonto ? 3 : 0)} className="text-center py-8 text-gray-400">
+                  <td colSpan={7 + (mieterkonto ? 5 : 0)} className="text-center py-8 text-gray-400">
                     Keine Buchungen vorhanden
                   </td>
                 </tr>
@@ -502,7 +547,20 @@ export function KontoauszugView({
                         {pos.buchungsmethode === 'soll' ? 'Soll-Vers.' : 'Ist-Vers.'}
                       </span>
                     )}
-                    {pos.storniert && (
+                    {pos.zahlung_id && (
+                      <span className="ml-2 no-underline inline-flex items-center gap-1">
+                        <Badge value={pos.status ?? 'aktiv'} label={ZAHLUNG_STATUS_LABEL[pos.status ?? 'aktiv'] ?? pos.status ?? ''} />
+                        {!pos.storniert && (pos.guthaben ?? 0) > 0 && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700"
+                            title="Nicht zugeordneter Betrag (Überzahlung) wird als Guthaben geführt"
+                          >
+                            Guthaben {EUR(pos.guthaben)}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {pos.storniert && !pos.zahlung_id && (
                       <span
                         className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700 no-underline"
                         title={pos.storniert_grund || 'Storniert'}
@@ -522,6 +580,9 @@ export function KontoauszugView({
                       <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
                         {pos.brutto != null ? EUR(pos.brutto) : ''}
                       </td>
+                      <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-600'}`}>
+                        {pos.typ === 'sollstellung' && pos.ist_betrag != null ? EUR(pos.ist_betrag) : ''}
+                      </td>
                     </>
                   )}
                   <td className={`px-4 py-2.5 text-right tabular-nums ${pos.storniert ? 'text-gray-400 line-through' : 'text-gray-800'}`}>
@@ -537,6 +598,39 @@ export function KontoauszugView({
                   }`}>
                     {EUR(pos.saldo)}
                   </td>
+                  {mieterkonto && (
+                    <td className="px-4 py-2.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      {pos.zahlung_id && !pos.storniert && (
+                        <span className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            className="text-xs text-red-600 hover:underline"
+                            onClick={() => setZahlungsDialog({ art: 'stornieren', pos })}
+                          >
+                            Stornieren
+                          </button>
+                          {(pos.betrag_zugeordnet ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="text-xs text-blue-600 hover:underline ml-2"
+                              onClick={() => setZahlungsDialog({ art: 'zuordnung-aufheben', pos })}
+                            >
+                              Zuordnung aufheben
+                            </button>
+                          )}
+                          {(pos.guthaben ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="text-xs text-blue-600 hover:underline ml-2"
+                              onClick={() => setZahlungsDialog({ art: 'verrechnen', pos })}
+                            >
+                              Guthaben verrechnen
+                            </button>
+                          )}
+                        </span>
+                      )}
+                    </td>
+                  )}
                   <td className="px-2 py-2.5 text-gray-400 text-xs">
                     {pos.hat_detail ? '›' : ''}
                   </td>
@@ -546,7 +640,7 @@ export function KontoauszugView({
             {(data?.positionen ?? []).length > 0 && (
               <tfoot className="bg-gray-50 border-t-2 border-gray-300">
                 <tr>
-                  <td colSpan={5 + (mieterkonto ? 3 : 0)} className="px-4 py-3 text-right font-semibold text-gray-700">
+                  <td colSpan={5 + (mieterkonto ? 4 : 0)} className="px-4 py-3 text-right font-semibold text-gray-700">
                     Gesamtsaldo
                   </td>
                   <td className={`px-4 py-3 text-right tabular-nums font-bold text-base ${
@@ -554,7 +648,7 @@ export function KontoauszugView({
                   }`}>
                     {EUR(data?.saldo_gesamt ?? 0)}
                   </td>
-                  <td />
+                  <td colSpan={mieterkonto ? 2 : 1} />
                 </tr>
               </tfoot>
             )}

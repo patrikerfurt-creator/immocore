@@ -21,7 +21,8 @@ const mockListe = vi.mocked(buchhaltungApi.personenkontenMitSaldo)
 const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mockBA = vi.mocked(buchhaltungApi.verfuegbareForderungsarten)
 
-const HINWEIS = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
+const HINWEIS =
+  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift und Mahnwesen folgen.'
 
 function konto(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
   return {
@@ -174,6 +175,6 @@ describe('Debitoren — Kontoauszug: Miet-Sollstellungszeilen', () => {
       <KontoauszugView konto={M_FREI} objektId="o1" wjId="" wjSelector={null} onBack={() => {}} onBuchungClick={() => {}} />,
     )
     const zelle = await screen.findByText('Keine Buchungen vorhanden')
-    expect(zelle).toHaveAttribute('colspan', '10')
+    expect(zelle).toHaveAttribute('colspan', '12')
   })
 })
