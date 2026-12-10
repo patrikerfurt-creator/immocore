@@ -509,6 +509,14 @@ class EinzugMandatResolverTest(TestCase):
             aktiv=aktiv, person=person, eigentumsverhaeltnis=ev,
         )
 
+    def _mietermandat(self, referenz, iban, person, mietvertrag):
+        from apps.personen.models import SEPAMandat
+        return SEPAMandat.objects.create(
+            mandatsreferenz=referenz, iban=iban, bic='COBADEFF',
+            unterzeichnet_am=date(2024, 1, 15), sequence_type='RCUR',
+            aktiv=True, person=person, mietvertrag=mietvertrag,
+        )
+
     def _ev_mit_sollstellung(self, person, nr):
         from apps.buchhaltung.services.opos_nr_service import naechste_opos_nr
         ev = _create_ev(person, _create_einheit(self.objekt, einheit_nr=nr))
@@ -542,6 +550,44 @@ class EinzugMandatResolverTest(TestCase):
         self.assertEqual(je_einheit['WE01']['schuldner_iban'], 'DE89370400440532013001')
         self.assertEqual(je_einheit['WE02']['mandatsreferenz'], 'M-SAMMEL')
         self.assertEqual(je_einheit['WE02']['schuldner_iban'], 'DE89370400440532013002')
+
+    def test_n3_mietermandat_wird_nicht_fuer_hausgeld_gezogen(self):
+        """N3: Person mit WEG-EV und Mieter-Mandat -> Hausgeld-Kandidat ohne Mandat."""
+        from apps.buchhaltung.services.auto_pipeline_service import _filtere_lastschrift_kandidaten
+        from apps.personen.models import Mietvertrag
+        person = _create_person()
+        ev, _ = self._ev_mit_sollstellung(person, 'WE01')
+        mv = Mietvertrag.objects.create(
+            einheit=_create_einheit(self.objekt, einheit_nr='GE01'), mieter=person,
+            beginn=date(2026, 1, 1), kaltmiete=Decimal('500.00'),
+        )
+        mietermandat = self._mietermandat('M-MIETER', 'DE89370400440532013003', person, mv)
+        person.sepa_mandat = mietermandat  # auch ueber den Legacy-Verweis darf es nicht greifen
+        person.save(update_fields=['sepa_mandat'])
+
+        kandidaten, ausgeschlossen = _filtere_lastschrift_kandidaten(self.lauf)
+        self.assertEqual(kandidaten, [])
+        self.assertEqual([a['warnung_typ'] for a in ausgeschlossen], ['kein_sepa_mandat'])
+        self.assertEqual(ausgeschlossen[0]['ev_id'], str(ev.id))
+
+    def test_n3_sammelmandat_gewinnt_neben_mietermandat(self):
+        from apps.buchhaltung.services.auto_pipeline_service import _filtere_lastschrift_kandidaten
+        from apps.buchhaltung.services.sepa_lastschrift import commite_lastschriftlauf
+        from apps.personen.models import Mietvertrag
+        person = _create_person()
+        self._ev_mit_sollstellung(person, 'WE01')
+        mv = Mietvertrag.objects.create(
+            einheit=_create_einheit(self.objekt, einheit_nr='GE01'), mieter=person,
+            beginn=date(2026, 1, 1), kaltmiete=Decimal('500.00'),
+        )
+        self._mandat('M-SAMMEL', 'DE89370400440532013004', person=person)
+        mietermandat = self._mietermandat('M-MIETER', 'DE89370400440532013003', person, mv)
+
+        kandidaten, ausgeschlossen = _filtere_lastschrift_kandidaten(self.lauf)
+        self.assertEqual(ausgeschlossen, [])
+        lauf = commite_lastschriftlauf(
+            self.objekt, self.PERIODE, kandidaten, self.user, lauf_quelle='autopilot')
+        self.assertEqual([p['mandatsreferenz'] for p in lauf.positionen], ['M-SAMMEL'])
 
     def test_ev_ohne_mandat_wird_ausgeschlossen(self):
         from apps.buchhaltung.services.auto_pipeline_service import _filtere_lastschrift_kandidaten

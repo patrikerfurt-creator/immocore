@@ -10,6 +10,11 @@ Rangfolge (R2), ausschliesslich in ``_waehle`` implementiert:
    ``eigentumsverhaeltnis_id IS NULL`` und ``person_id in (None, ev.person_id)``
 4. ``None``
 
+Mieter-Mandate (``mietvertrag_id`` gesetzt) werden in dieser Rangfolge NIE
+berücksichtigt (N3): weder als Sammelmandat noch über den Legacy-Rückfall. Sie
+werden ausschliesslich über ``mandat_fuer_mietvertrag`` /
+``mandate_fuer_mietvertraege`` aufgelöst — ohne Sammelmandat- und Legacy-Rückfall (J6).
+
 "Aktiv" bedeutet ausschliesslich ``SEPAMandat.aktiv=True``. Die Aktivität des
 EV (beginn/ende) prüft der Resolver nicht — die Fälligkeit entscheidet der
 Sollstellungslauf.
@@ -18,12 +23,13 @@ Keine Importe aus buchhaltung/portal (Zyklusvermeidung).
 """
 from __future__ import annotations
 
+from datetime import date
 from typing import Iterable, Optional
 from uuid import UUID
 
 from django.db.models import Q
 
-from apps.personen.models import EigentumsVerhaeltnis, Person, SEPAMandat
+from apps.personen.models import EigentumsVerhaeltnis, Mietvertrag, Person, SEPAMandat
 
 
 def _waehle(
@@ -48,6 +54,7 @@ def _waehle(
         legacy is not None
         and legacy.aktiv
         and legacy.eigentumsverhaeltnis_id is None
+        and legacy.mietvertrag_id is None
         and legacy.person_id in (None, person_id)
     ):
         return legacy
@@ -79,7 +86,8 @@ def mandate_fuer_evs(
         if ev.person.sepa_mandat_id is not None
     }
 
-    treffer = SEPAMandat.objects.filter(aktiv=True).filter(
+    # mietvertrag__isnull=True: Mieter-Mandate gehören nie in die WEG-Auflösung (N3).
+    treffer = SEPAMandat.objects.filter(aktiv=True, mietvertrag__isnull=True).filter(
         Q(eigentumsverhaeltnis_id__in=ev_ids)
         | Q(person_id__in=person_ids, eigentumsverhaeltnis__isnull=True)
         | Q(id__in=legacy_ids)
@@ -115,11 +123,48 @@ def sammelmandat_fuer_person(person: Person) -> Optional[SEPAMandat]:
     """
     Aktives Sammelmandat der Person (Schritte 2 und 3 der Rangfolge):
     aktives Mandat mit ``person_id`` und ohne EV, sonst der Legacy-Rückfall
-    ``person.sepa_mandat`` (aktiv, EV NULL, ``person_id in (None, person.id)``).
+    ``person.sepa_mandat`` (aktiv, EV NULL, Mietvertrag NULL, ``person_id in (None, person.id)``).
     Einheitenmandate werden nie geliefert.
     """
     sammel = SEPAMandat.objects.filter(
-        person_id=person.id, eigentumsverhaeltnis__isnull=True, aktiv=True,
+        person_id=person.id, eigentumsverhaeltnis__isnull=True,
+        mietvertrag__isnull=True, aktiv=True,
     ).first()
     legacy = person.sepa_mandat if person.sepa_mandat_id is not None else None
     return _waehle(None, sammel, legacy, person.id)
+
+
+def mandate_fuer_mietvertraege(
+    mietvertraege: Iterable[Mietvertrag],
+    stichtag: Optional[date] = None,
+) -> dict[UUID, Optional[SEPAMandat]]:
+    """
+    Löst für alle übergebenen Mietverträge das aktive Mieter-Mandat auf (eine
+    DB-Abfrage, kein N+1).
+
+    Nur das aktive Mandat mit ``mietvertrag_id == mietvertrag.id`` zählt. Es gibt
+    bewusst KEINEN Rückfall auf ein Sammelmandat oder ``Person.sepa_mandat`` (J6).
+    ``stichtag`` (optional): Mandate, die erst nach dem Stichtag unterzeichnet
+    wurden, gelten dafür noch nicht. Ohne Stichtag keine Datumsprüfung.
+
+    Returns: {mietvertrag.id: SEPAMandat | None} — jede übergebene ID ist enthalten.
+    """
+    vertrag_ids = {mv.id for mv in mietvertraege}
+    if not vertrag_ids:
+        return {}
+
+    treffer = SEPAMandat.objects.filter(aktiv=True, mietvertrag_id__in=vertrag_ids)
+    if stichtag is not None:
+        treffer = treffer.filter(unterzeichnet_am__lte=stichtag)
+
+    ergebnis: dict[UUID, Optional[SEPAMandat]] = {vid: None for vid in vertrag_ids}
+    for mandat in treffer:
+        ergebnis[mandat.mietvertrag_id] = mandat
+    return ergebnis
+
+
+def mandat_fuer_mietvertrag(
+    mietvertrag: Mietvertrag, stichtag: Optional[date] = None,
+) -> Optional[SEPAMandat]:
+    """Aktives Mieter-Mandat eines Mietvertrags (siehe ``mandate_fuer_mietvertraege``)."""
+    return mandate_fuer_mietvertraege([mietvertrag], stichtag)[mietvertrag.id]

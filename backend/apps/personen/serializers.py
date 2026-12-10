@@ -14,10 +14,48 @@ from .services.miet_sperren import staffel_aenderung_sperrfehler
 
 
 class SEPAMandatSerializer(serializers.ModelSerializer):
+    """
+    SEPA-Mandat. ``mietvertrag`` macht es zum Mieter-Mandat (4c): nur bei Anlage
+    setzbar, nie zugleich mit ``eigentumsverhaeltnis``, ``person`` muss der Mieter
+    des Vertrags sein, je Vertrag höchstens ein aktives Mandat. Deaktiviert wird
+    per ``PATCH {aktiv: false}``.
+    """
+
     class Meta:
         model = SEPAMandat
         fields = '__all__'
         read_only_fields = ['id']
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if self.instance is not None:
+            if 'mietvertrag' in attrs and attrs['mietvertrag'] != self.instance.mietvertrag:
+                raise serializers.ValidationError(
+                    {'mietvertrag': 'Der Mietvertrag eines Mandats ist nur bei der Anlage setzbar.'}
+                )
+            merged = copy.copy(self.instance)
+            for feld, wert in attrs.items():
+                setattr(merged, feld, wert)
+        else:
+            merged = SEPAMandat(**attrs)
+
+        if merged.mietvertrag_id is None:
+            return attrs
+
+        try:
+            merged.clean()
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(serializers.as_serializer_error(exc))
+
+        if merged.aktiv:
+            andere = SEPAMandat.objects.filter(mietvertrag_id=merged.mietvertrag_id, aktiv=True)
+            if self.instance is not None:
+                andere = andere.exclude(pk=self.instance.pk)
+            if andere.exists():
+                raise serializers.ValidationError(
+                    {'mietvertrag': 'Für diesen Mietvertrag existiert bereits ein aktives SEPA-Mandat.'}
+                )
+        return attrs
 
 
 class PersonSerializer(serializers.ModelSerializer):
@@ -123,11 +161,39 @@ class MietvertragSerializer(serializers.ModelSerializer):
     warnungen = serializers.SerializerMethodField()
     personenkonto_id = serializers.SerializerMethodField()
     personenkonto_nr = serializers.SerializerMethodField()
+    sepa_mandat_aktiv = serializers.SerializerMethodField()
+    sepa_mandat = serializers.SerializerMethodField()
 
     class Meta:
         model = Mietvertrag
         fields = '__all__'
         read_only_fields = ['id', 'vertragsnummer']
+
+    @staticmethod
+    def _aktives_mietermandat(obj):
+        """Aktives Mieter-Mandat; nutzt die Prefetch-Liste des ViewSets (kein N+1)."""
+        vorab = getattr(obj, 'aktive_sepa_mandate', None)
+        if vorab is None:
+            vorab = list(obj.sepa_mandate.filter(aktiv=True))
+        return vorab[0] if vorab else None
+
+    def get_sepa_mandat_aktiv(self, obj):
+        return self._aktives_mietermandat(obj) is not None
+
+    def get_sepa_mandat(self, obj):
+        """Kurzinfo zum aktiven Mieter-Mandat (IBAN maskiert) oder None."""
+        # Lazy: reine Textfunktion, kein Modulzyklus personen <-> portal.
+        from apps.portal.services.sepa_mandat_text import maskiere_iban
+        mandat = self._aktives_mietermandat(obj)
+        if mandat is None:
+            return None
+        return {
+            'id': str(mandat.id),
+            'mandatsreferenz': mandat.mandatsreferenz,
+            'iban_maskiert': maskiere_iban(mandat.iban),
+            'unterzeichnet_am': mandat.unterzeichnet_am,
+            'sequence_type': mandat.sequence_type,
+        }
 
     def get_warnungen(self, obj):
         return obj.konsistenz_warnungen()

@@ -48,8 +48,15 @@ class SEPAMandat(models.Model):
     eigentumsverhaeltnis = models.ForeignKey(
         'EigentumsVerhaeltnis', on_delete=models.PROTECT, null=True, blank=True,
         related_name='sepa_mandate',
-        help_text='Leer = Sammelmandat für alle Einheiten des Mandatsgebers; '
-                  'gesetzt = nur diese Einheit.',
+        help_text='Leer (und ohne Mietvertrag) = Sammelmandat für alle Einheiten '
+                  'des Mandatsgebers; gesetzt = nur diese Einheit.',
+    )
+    mietvertrag = models.ForeignKey(
+        'Mietvertrag', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='sepa_mandate', verbose_name='Mietvertrag',
+        help_text='Mieter-Mandat (Lastschrift der Miete) für genau diesen Mietvertrag. '
+                  'Nie zugleich mit Eigentumsverhältnis; wird vom WEG-Hausgeld-Resolver '
+                  'niemals berücksichtigt.',
     )
     quelle = models.CharField(
         max_length=20, choices=QUELLE_CHOICES, default=QUELLE_VERWALTUNG,
@@ -71,8 +78,23 @@ class SEPAMandat(models.Model):
             ),
             models.UniqueConstraint(
                 fields=['person'],
-                condition=Q(aktiv=True, eigentumsverhaeltnis__isnull=True),
+                condition=Q(
+                    aktiv=True, eigentumsverhaeltnis__isnull=True, mietvertrag__isnull=True,
+                ),
                 name='uniq_aktives_sammelmandat_je_person',
+            ),
+            models.CheckConstraint(
+                condition=Q(eigentumsverhaeltnis__isnull=True) | Q(mietvertrag__isnull=True),
+                name='ck_mandat_nicht_ev_und_mietvertrag',
+            ),
+            models.CheckConstraint(
+                condition=Q(mietvertrag__isnull=True) | Q(person__isnull=False),
+                name='ck_mandat_mietvertrag_braucht_person',
+            ),
+            models.UniqueConstraint(
+                fields=['mietvertrag'],
+                condition=Q(aktiv=True, mietvertrag__isnull=False),
+                name='uniq_aktives_mandat_je_mietvertrag',
             ),
         ]
 
@@ -81,7 +103,28 @@ class SEPAMandat(models.Model):
 
     @property
     def ist_sammelmandat(self) -> bool:
-        return self.eigentumsverhaeltnis_id is None
+        # Ein Mieter-Mandat (Mietvertrag gesetzt) ist nie ein Sammelmandat (N3).
+        return self.eigentumsverhaeltnis_id is None and self.mietvertrag_id is None
+
+    @property
+    def ist_mietermandat(self) -> bool:
+        return self.mietvertrag_id is not None
+
+    def clean(self):
+        super().clean()
+        if self.mietvertrag_id is None:
+            return
+        if self.eigentumsverhaeltnis_id is not None:
+            raise ValidationError(
+                'Ein Mandat gilt entweder für ein Eigentumsverhältnis oder für einen '
+                'Mietvertrag, nicht für beides.'
+            )
+        if self.person_id is None:
+            raise ValidationError({'person': 'Ein Mieter-Mandat braucht einen Mandatsgeber.'})
+        if self.mietvertrag.mieter_id != self.person_id:
+            raise ValidationError({
+                'person': 'Der Mandatsgeber muss der Mieter des Mietvertrags sein.',
+            })
 
 
 def erster_listenwert(liste, schluessel: tuple[str, ...]) -> str:

@@ -365,7 +365,7 @@ Soll  1776 Umsatzsteuer             228,00
 
 **Storno.** `storniere_miet_zahlung` (Gegenbuchungen BA 098, Datum max(Original, heute), Konten strikt im Stornojahr) und `hebe_zuordnung_auf` (Kopf bleibt, Betrag wird Guthaben). Bezahlte Sollstellungen sind erst danach stornierbar. E-Banking-Storno einer Mietzahlung storniert die ganze Zahlung; der generische Buchungs-Storno bleibt gesperrt.
 
-**Riegel.** `verbuche()` lehnt Eingänge auf 41500/41600/1776 (in Mietobjekten) und auf Konten aus `MietSollstellungPosition` hart ab, unabhängig von `direktes_buchen`; gelernte BankMatchRegeln darauf werden ignoriert. Folge: Erstattungen vom Finanzamt auf 1776 sind über E-Banking so nicht buchbar (offen).
+**Riegel.** `verbuche()` lehnt Eingänge auf 41500/41600/1776 (in Mietobjekten) und auf Konten aus `MietSollstellungPosition` hart ab, unabhängig von `direktes_buchen`; gelernte BankMatchRegeln darauf werden ignoriert. Folge: Erstattungen vom Finanzamt auf 1776 sind über E-Banking nicht buchbar. **Entscheidung des Nutzers (2026-12-10):** Der Riegel bleibt, es gibt keine E-Banking-Ausnahme; die Finanzamt-Verrechnung (Zahllast/Erstattung, 1776/1780) gehört in Stufe 5 (Voranmeldung) mit eigenem Buchungsweg.
 
 **Sperren Stufe 1B.** Zahlungseingang und E-Banking-Debitor sind für Mieter geöffnet; Abgang, Saldovortrag, Dialogbuchung und `verrechne_eingang_manuell` bleiben gesperrt.
 

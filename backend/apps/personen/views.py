@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Max, ProtectedError
+from django.db.models import Max, Prefetch, ProtectedError
 from django.http import HttpResponse
 from rest_framework import viewsets, filters, status, serializers as drf_serializers
 from rest_framework.decorators import action
@@ -396,7 +396,11 @@ class SEPAMandatViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return SEPAMandat.objects.all()
+        qs = SEPAMandat.objects.all()
+        mietvertrag_id = self.request.query_params.get('mietvertrag')
+        if mietvertrag_id:
+            qs = qs.filter(mietvertrag_id=mietvertrag_id)
+        return qs
 
 
 def _parse_datum(s: str) -> str:
@@ -554,7 +558,13 @@ class MietvertragViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = Mietvertrag.objects.select_related(
             'einheit__objekt', 'mieter', 'personenkonto',
-        ).prefetch_related('staffeln')
+        ).prefetch_related(
+            'staffeln',
+            Prefetch(
+                'sepa_mandate', queryset=SEPAMandat.objects.filter(aktiv=True),
+                to_attr='aktive_sepa_mandate',
+            ),
+        )
         einheit_id = self.request.query_params.get('einheit')
         if einheit_id:
             qs = qs.filter(einheit_id=einheit_id)
