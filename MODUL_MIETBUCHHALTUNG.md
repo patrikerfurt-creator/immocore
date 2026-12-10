@@ -383,6 +383,16 @@ Soll  1776 Umsatzsteuer             228,00
 
 **Offen.** Der Rückbuchungs-Kontoumsatz wird nicht an die Zahlung gehängt (OneToOne gehört dem positiven Umsatz); ein E-Banking-Storno darauf bleibt abgelehnt.
 
+**Entscheidungen 4c (2026-12-10).** Verträge mit Status `beendet` sind vom Mieter-Lastschriftlauf ausgeschlossen; FRST/leerer Sequenztyp ausgeschlossen (Mieter-Mandate müssen RCUR sein); der CheckConstraint auf `LastschriftLauf` sichert nur „Miete ohne Hausgeld-Lauf“ (Gegenrichtung entfällt wegen Bestandsdaten); der Mieter-Kontoauszug trägt `quelle` und `lastschrift_lauf_id` je Zahlungszeile.
+
+### 7.9 Festlegungen Stufe 4d (Mahnwesen Mieter; Entwurf: Architekt, freigegeben 2026-12-10)
+
+Design: `design_stufe4d.md` (Scratchpad der Sitzung). Das Mahnwesen Mieter ist **gebaut, aber nicht prod-fest**: Es bleibt hinter dem Schalter `MIET_MAHNWESEN_AKTIV` (Default aus), bis Steuerberater/Anwalt die mit `*` markierten Punkte bestätigt haben und der Nutzer freigibt (zusätzlich zu J2, das weiter offen ist).
+
+- **M1\*** Tilgung §367 BGB: Kosten → Zinsen → Hauptforderung; ausdrückliche Bestimmung des Mieters geht vor (Rechtsanwalt bei Wohnraum). **M2\*** Zinsertragskonto 49800 „Zinserträge aus Verzug (Mieter)“ (Steuerberater: V+V oder Kapitalvermögen). **M3** BA 023/024/941 → 41940/49800/41941 über Konstanten, Bestands-BAs unverändert. **M4\*** Mahngebühr 2,50 € je Mahnung, Warnung über 5 € (Anwalt). **M5** Zinsen bei jeder Mahnung kumulativ, Tag/365, Stichtag exklusiv, Bagatellgrenze 1 €. **M6\*** `Mietvertrag.schuldner_typ` Pflicht (verbraucher/unternehmer), `Objekt.vermieter_unternehmer` Default False; 9 Punkte über Basiszins nur, wenn beide Unternehmer, sonst 5 (§288 BGB; Anwalt). **M7** keine automatische 40-€-Pauschale (§288 Abs. 5). **M8** Fristen 7/14/10 Tage, höchstens 2 Stufen, Mindestrückstand 5 €, keine automatische Eskalation/Kündigungsandrohung. **M9** Karenz bis 3. Werktag (§556b), Feiertage nach Bundesland des Objekts. **M10** Verbraucher: Wirksamkeit = Gutschrift minus 1 Bankarbeitstag. **M11** Rücklastschriftgebühr nur manuell, nur bis zur tatsächlichen Bankgebühr, nur bei vom Mieter zu vertretender Rückgabe. **M12** Lastschrift zieht keine Gebühren/Zinsen ein. **M13\*** Schalter `MIET_MAHNWESEN_AKTIV` (Default aus). **M14** Freigabe durch denselben Nutzer zulässig, protokolliert. **M15\*** Nebenforderungen als eigene `MietSollstellung`-Typen (`mahngebuehr`, `verzugszinsen`, `ruecklastschriftgebuehr`), ohne USt (`steuer_kz='nicht_steuerbar'`), Buchungszeitpunkt folgt der Versteuerungsmethode (Steuerberater).
+- **Vor Merge/Prod offen:** Basiszinswerte gegen die Bundesbank prüfen (aus dem Gedächtnis eingetragen, Halbjahr 2026-07 fehlt); Umbau der Unique-Constraint an `MietSollstellung` (nur lockernd) auf Prod-Daten nur mit separater Freigabe; BGH-Zitat in der Stufe-4-Design-Notiz korrigieren (VIII ZR 129/09 = Samstag ist kein Werktag; VIII ZR 222/15 = bei Wohnraum genügt die rechtzeitige Überweisung).
+- **Bekannte WEG-Mängel (nur vermerkt, F8):** WEG-Mahnwesen bucht Gebühren/Zinsen als Nullbuchung auf `_fallback_konto`, rechnet Zinsen ohne Schuldnertyp und Halbjahreswechsel (stiller Rückfall 3,62 %), fängt Fehler im Mahnlauf ohne Savepoint ab; `sepa_fristen_service` kennt Feiertage nur vorwärts.
+
 ---
 
 ## 8. Vorsteuer-Aufteilung (§ 15 Abs. 4 UStG) — der Knackpunkt

@@ -16,6 +16,8 @@ export interface Mietstaffel {
   kaltmiete: string
 }
 
+export type SchuldnerTyp = 'verbraucher' | 'unternehmer'
+
 export interface Mietvertrag {
   id: string
   einheit: string
@@ -32,6 +34,8 @@ export interface Mietvertrag {
   vertragsnummer: string
   vertragsabschluss: string | null
   kuendigungsverzicht_bis: string | null
+  /** Stufe 4d: Verbraucher/Unternehmer (Mahnwesen); null = noch nicht gepflegt. Optional für ältere Antworten/Mocks. */
+  schuldner_typ?: SchuldnerTyp | null
   staffeln: Mietstaffel[]
   /** Read-only, nicht blockierend. */
   warnungen: string[]

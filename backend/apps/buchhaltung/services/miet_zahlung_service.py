@@ -343,11 +343,11 @@ def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decima
         kz, satz = 'ust_pflichtig', pos.ust_satz
     else:
         kz, satz = 'ust_frei_4_12', None
-    text = f'Zahlung {ss_service._BA_TEXT[pos.ba.nr]} {ss.periode:%m/%Y} {vertragsnr}'
+    text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'
     buchung_netto = buchung_ust = None
     if netto_teil > 0:
         erloes = _konto_strikt(rahmen.wj, pos.erloeskonto.kontonummer,
-                               f'Erlöse {ss_service._BA_TEXT[pos.ba.nr]}')
+                               f'Erlöse {ss_service.ba_text(pos.ba.nr)}')
         buchung_netto = _buche_ist_teil(zahlung, ss, pos, netto_teil, erloes, rahmen, user, text, kz, satz)
     if ust_teil > 0:
         ust_nr = pos.ust_konto.kontonummer if pos.ust_konto_id else KONTO_UST

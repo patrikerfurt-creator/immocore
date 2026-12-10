@@ -43,7 +43,16 @@ BA_STORNO = '098'
 KONTO_UST = '1776'
 MIETOBJEKT_TYPEN = ('ZH', 'SEV')
 
-_BA_TEXT = {BA_MIETE: 'Miete', BA_NKVZ: 'Nebenkostenvorauszahlung'}
+_BA_TEXT = {
+    BA_MIETE: 'Miete', BA_NKVZ: 'Nebenkostenvorauszahlung',
+    # Nebenforderungen (Stufe 4d): heute nur Textschutz, Buchungen entstehen erst in 4d-2.
+    '023': 'Mahngebühr', '024': 'Verzugszinsen', '941': 'Rücklastschriftgebühr',
+}
+
+
+def ba_text(ba_nr: str) -> str:
+    """Klartext zur Buchungsart-Nr. fuer Buchungstexte; unbekannte Nr. liefert ``BA <nr>`` statt KeyError."""
+    return _BA_TEXT.get(ba_nr, f'BA {ba_nr}')
 _CENT = Decimal('0.01')
 _HUNDERT = Decimal('100')
 
@@ -327,7 +336,7 @@ def plane_miet_sollstellung(mietvertrag, periode: date) -> MietSollstellungPlan:
             f'Der Vertrag {mietvertrag.vertragsnummer} deckt die Periode {periode:%m/%Y} nicht ab.'
         )
     vorhanden = MietSollstellung.objects.filter(
-        mietvertrag=mietvertrag, periode=periode, storniert_am__isnull=True,
+        mietvertrag=mietvertrag, periode=periode, storniert_am__isnull=True, typ='miete',
     ).first()
     if vorhanden is not None:
         raise SollstellungBereitsVorhanden(vorhanden)
@@ -367,7 +376,7 @@ def plane_miet_sollstellung(mietvertrag, periode: date) -> MietSollstellungPlan:
         if not ba.erloeskonto_default_nr:
             raise ValidationError(f'Für Buchungsart {pos.ba_nr} ist kein Standard-Erlöskonto hinterlegt.')
         erloeskonto = _konto_im_wj(
-            wj, ba.erloeskonto_default_nr, f'Erlöse {_BA_TEXT[pos.ba_nr]}',
+            wj, ba.erloeskonto_default_nr, f'Erlöse {ba_text(pos.ba_nr)}',
         )
         aufgeloest.append((pos, ba, erloeskonto))
     ust_konto = (
@@ -412,7 +421,7 @@ def _buchungen_zur_sollstellung(ss, plan: MietSollstellungPlan, user) -> list:
         )
 
     for pos, ba, erloeskonto in plan.positionen:
-        text = f'{_BA_TEXT[pos.ba_nr]} {monat} {vertragsnr}'
+        text = f'{ba_text(pos.ba_nr)} {monat} {vertragsnr}'
         if plan.mietvertrag.umsatzsteuer_option:
             kz, satz = 'ust_pflichtig', pos.ust_satz
         else:

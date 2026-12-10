@@ -74,6 +74,13 @@ class Objekt(models.Model):
         verbose_name='Bundesland',
         help_text='Bundesland für Feiertags-Berechnung (Auto-Pipeline)',
     )
+    vermieter_unternehmer    = models.BooleanField(
+        default=False,
+        verbose_name='Vermieter handelt als Unternehmer',
+        help_text='Nur ZH/SEV relevant: Aufschlag auf den Basiszins im Mahnwesen beträgt 9 statt 5 '
+                  'Prozentpunkte nur, wenn Vermieter UND Mieter Unternehmer sind (§ 288 Abs. 2 BGB). '
+                  'Private Vermögensverwaltung kann Verbraucherhandeln sein - im Zweifel anwaltlich klären.',
+    )
     # String-Referenzen statt Import, um einen zyklischen Import zwischen
     # apps.objekte und apps.handwerker/apps.rechnungen zu vermeiden.
     handwerker = models.ManyToManyField(
@@ -156,7 +163,7 @@ class Objekt(models.Model):
             return False
         from apps.buchhaltung.models import MietSollstellung
         return MietSollstellung.objects.filter(
-            objekt=self, storniert_am__isnull=True,
+            objekt=self, storniert_am__isnull=True, typ='miete',
         ).exists()
 
     def _hat_steuerpflichtige_mietvertraege(self) -> bool:

@@ -1836,6 +1836,11 @@ class MietSollstellung(models.Model):
     ist_betrag    = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     status_cached = models.CharField(max_length=20, default='offen', db_index=True)
 
+    # Zwischenspeicher des Mieter-Mahnwesens (Stufe 4d): Quelle der Wahrheit sind die Mahnungen;
+    # diese Felder werden ausschliesslich ueber den Mahn-Service geschrieben bzw. neu berechnet.
+    mahnstufe         = models.PositiveSmallIntegerField(default=0, help_text='Zwischenspeicher: erreichte Mahnstufe (0 = nicht gemahnt).')
+    letzte_mahnung_am = models.DateField(null=True, blank=True, help_text='Zwischenspeicher: Datum der letzten aktiven Mahnung.')
+
     storniert_am    = models.DateTimeField(null=True, blank=True)
     storniert_von   = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',

@@ -88,9 +88,9 @@ class MietvertragAdmin(admin.ModelAdmin):
     inlines = [MietstaffelInline]
     list_display = [
         'vertragsnummer', 'mieter', 'einheit', 'beginn', 'ende', 'kaltmiete',
-        'status', 'umsatzsteuer_option',
+        'status', 'umsatzsteuer_option', 'schuldner_typ',
     ]
-    list_filter = ['einheit__objekt']
+    list_filter = ['einheit__objekt', 'schuldner_typ']
     search_fields = ['mieter__nachname', 'mieter__vorname', 'mieter__firmenname']
     readonly_fields = ['vertragsnummer']
     ordering = ['-beginn']

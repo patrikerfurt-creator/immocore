@@ -28,14 +28,18 @@ def _datum_de(tag: date) -> str:
 
 
 def letzte_gestellte_leistung_bis(mietvertrag) -> Optional[date]:
-    """``leistung_bis`` der juengsten nicht stornierten Miet-Sollstellung; None, wenn keine existiert."""
+    """``leistung_bis`` der juengsten nicht stornierten Miet-Sollstellung (typ 'miete'); None, wenn keine existiert.
+
+    Nebenforderungen (Mahngebuehr, Verzugszinsen, ...) tragen eine spaetere Periode, sperren aber weder
+    Staffeln noch Vertragsende.
+    """
     if mietvertrag._state.adding or mietvertrag.pk is None:
         return None
     from django.db.models import Max
 
     from apps.buchhaltung.models import MietSollstellung
     return MietSollstellung.objects.filter(
-        mietvertrag_id=mietvertrag.pk, storniert_am__isnull=True,
+        mietvertrag_id=mietvertrag.pk, storniert_am__isnull=True, typ='miete',
     ).aggregate(m=Max('leistung_bis'))['m']
 
 

@@ -605,6 +605,17 @@ class Mietvertrag(models.Model):
         null=True, blank=True,
         help_text='Ende des beiderseitigen Kündigungsverzichts; leer = kein Verzicht.',
     )
+    SCHULDNER_TYP_CHOICES = [
+        ('verbraucher', 'Verbraucher'),
+        ('unternehmer', 'Unternehmer'),
+    ]
+    schuldner_typ = models.CharField(
+        max_length=12, choices=SCHULDNER_TYP_CHOICES, null=True, blank=True,
+        verbose_name='Schuldnertyp',
+        help_text='Verbraucher oder Unternehmer (§ 13/§ 14 BGB) - bestimmt Verzugszins (§ 288 BGB) und '
+                  'Zahlungswirksamkeit im Mahnwesen. Leer = Mahnwesen lehnt den Vertrag ab. '
+                  'Bestand wurde aus dem Einheitentyp vorbelegt (Gewerbe = Unternehmer) und ist zu bestätigen.',
+    )
 
     class Meta:
         verbose_name = 'Mietvertrag'
@@ -695,7 +706,9 @@ class Mietvertrag(models.Model):
             raise ValidationError(fehler)
 
     def hat_miet_sollstellungen(self) -> bool:
-        """True, wenn für diesen Vertrag eine nicht stornierte Miet-Sollstellung existiert.
+        """True, wenn für diesen Vertrag eine nicht stornierte Miet-Sollstellung (typ 'miete') existiert.
+
+        Nebenforderungen (Mahngebühr, Verzugszinsen, ...) zählen nicht und sperren nichts.
 
         Reine Abfrage ohne Sperrlogik; die Sperren der Vertragsfelder setzen
         Aufrufer (clean/Serializer/Admin) auf diese Methode auf.
@@ -704,7 +717,7 @@ class Mietvertrag(models.Model):
             return False
         from apps.buchhaltung.models import MietSollstellung
         return MietSollstellung.objects.filter(
-            mietvertrag=self, storniert_am__isnull=True,
+            mietvertrag=self, storniert_am__isnull=True, typ='miete',
         ).exists()
 
     def kaltmiete_am(self, stichtag: date) -> Decimal:

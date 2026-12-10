@@ -189,7 +189,10 @@ def _ausschlussgrund(mv, mandat) -> Optional[tuple]:
 # ---------------------------------------------------------------------------
 
 def _offene_sollstellungen(objekt, einzugsdatum: date, vertrag_ids) -> dict:
-    """{mietvertrag_id: [Sollstellung, ...]} faelliger, nicht stornierter Sollstellungen mit Rest > 0 (aelteste zuerst)."""
+    """{mietvertrag_id: [Sollstellung, ...]} faelliger, nicht stornierter Mietsollstellungen (typ 'miete') mit Rest > 0 (aelteste zuerst).
+
+    Nebenforderungen (Mahngebuehr, Verzugszinsen, ...) werden nie per Lastschrift eingezogen (Design M12).
+    """
     from django.db.models import F
 
     from apps.buchhaltung.models import MietSollstellung
@@ -197,7 +200,7 @@ def _offene_sollstellungen(objekt, einzugsdatum: date, vertrag_ids) -> dict:
     qs = (
         MietSollstellung.objects
         .filter(objekt=objekt, storniert_am__isnull=True, faellig_am__lte=einzugsdatum,
-                ist_betrag__lt=F('summe_brutto'))
+                ist_betrag__lt=F('summe_brutto'), typ='miete')
         .select_related('mietvertrag__mieter', 'mietvertrag__einheit', 'mietvertrag__personenkonto')
         .order_by('faellig_am', 'periode', 'opos_nr', 'id')
     )

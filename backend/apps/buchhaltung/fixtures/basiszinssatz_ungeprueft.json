@@ -1,0 +1,9 @@
+[
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2023-01-01", "satz": "1.62", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2023-07-01", "satz": "3.12", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2024-01-01", "satz": "3.62", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2024-07-01", "satz": "3.37", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2025-01-01", "satz": "2.27", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2025-07-01", "satz": "1.27", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}},
+  {"model": "buchhaltung.basiszinssatz", "fields": {"gueltig_ab": "2026-01-01", "satz": "1.27", "quelle": "UNGEPRUEFT - Abgleich mit Bundesbank erforderlich"}}
+]

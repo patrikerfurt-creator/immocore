@@ -80,8 +80,9 @@ def simuliere_mahnlauf(objekt_id: str, stichtag: date | None = None) -> dict:
     gesamt_gebuehren = Decimal('0.00')
     gesamt_zinsen = Decimal('0.00')
 
+    # Nur Eigentuemerkonten: Mieterkonten (debitor_typ='mieter') mahnt der Miet-Mahnlauf (Stufe 4d).
     pks = Personenkonto.objects.filter(
-        objekt_id=objekt_id, status='aktiv'
+        objekt_id=objekt_id, status='aktiv', debitor_typ='eigentuemer',
     ).prefetch_related('offene_posten', 'mahnsperren')
 
     for pk in pks:

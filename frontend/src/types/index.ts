@@ -92,6 +92,8 @@ export interface Objekt extends Omit<ObjektList, 'eingaenge'> {
   auto_pipeline_aktiv: boolean
   mailversand_aktiv: boolean
   bundesland: string
+  /** Stufe 4d (nur ZH/SEV): Vermieter handelt als Unternehmer (Verzugszins-Aufschlag 9 statt 5 Pp.). */
+  vermieter_unternehmer?: boolean
   eingaenge: Eingang[]
   bankkonten: Bankkonto[]
   einheiten: Einheit[]
