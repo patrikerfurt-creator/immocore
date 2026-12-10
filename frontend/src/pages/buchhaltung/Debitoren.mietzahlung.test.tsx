@@ -22,7 +22,6 @@ vi.mock('../../api/mietSollstellung', () => ({ mietSollstellungApi: { sollstellu
 vi.mock('../../api/mietZahlung', () => ({
   mietZahlungApi: {
     zahlungseingang: vi.fn(), stornieren: vi.fn(), zuordnungAufheben: vi.fn(), verrechnen: vi.fn(),
-    zahlungen: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -58,6 +57,7 @@ const ZAHLUNG_ZEILE = {
   id: 'bu1', typ: 'buchung', opos_nr: null, bu_nr: 'MZ-0001', buchungsdatum: '2026-12-05', buchungstext: 'Zahlung',
   soll: null, haben: 1428, hat_detail: true, status: 'aktiv', ist_betrag: null, storniert: false,
   storniert_am: null, storniert_grund: null, zahlung_id: 'z1', guthaben: 238, betrag_zugeordnet: 1190, saldo: 238,
+  quelle: 'manuell', lastschrift_lauf_id: null,
 }
 const ZAHLUNG_STORNIERT = {
   ...ZAHLUNG_ZEILE, id: 'bu2', bu_nr: 'MZ-0002', haben: 700, status: 'storniert', storniert: true,

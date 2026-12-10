@@ -7,7 +7,6 @@ import { KontoauszugView } from './Debitoren'
 import { RUECKLASTSCHRIFT_HINWEIS } from './MietZahlungDialoge'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
-import { mietZahlungApi } from '../../api/mietZahlung'
 import { mietLastschriftApi } from '../../api/mietLastschrift'
 import type { PersonenkontoSaldo } from '../../types'
 
@@ -19,7 +18,7 @@ vi.mock('../../api/wirtschaftsjahre', () => ({ wirtschaftsjahreApi: { list: vi.f
 vi.mock('../../api/mietSollstellung', () => ({ mietSollstellungApi: { sollstellungen: vi.fn().mockResolvedValue([]) } }))
 vi.mock('../../api/mietZahlung', () => ({
   mietZahlungApi: {
-    zahlungseingang: vi.fn(), stornieren: vi.fn(), zuordnungAufheben: vi.fn(), verrechnen: vi.fn(), zahlungen: vi.fn(),
+    zahlungseingang: vi.fn(), stornieren: vi.fn(), zuordnungAufheben: vi.fn(), verrechnen: vi.fn(),
   },
 }))
 vi.mock('../../api/mietLastschrift', () => ({ mietLastschriftApi: { ruecklastschrift: vi.fn() } }))
@@ -27,7 +26,6 @@ vi.mock('../../api/mietLastschrift', () => ({ mietLastschriftApi: { ruecklastsch
 const mAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mKonten = vi.mocked(buchhaltungApi.konten)
 const mWj = vi.mocked(wirtschaftsjahreApi.list)
-const mZahlungen = vi.mocked(mietZahlungApi.zahlungen)
 const mRls = vi.mocked(mietLastschriftApi.ruecklastschrift)
 
 const KONTO: PersonenkontoSaldo = {
@@ -40,13 +38,15 @@ function zeile(extra: Record<string, unknown>) {
   return {
     id: 'bu', typ: 'buchung', opos_nr: null, bu_nr: 'MZ-0001', buchungsdatum: '2026-12-15', buchungstext: 'Zahlung',
     soll: null, haben: 690, hat_detail: true, status: 'aktiv', ist_betrag: null, storniert: false,
-    storniert_am: null, storniert_grund: null, zahlung_id: 'z1', guthaben: 0, betrag_zugeordnet: 690, saldo: 0, ...extra,
+    storniert_am: null, storniert_grund: null, zahlung_id: 'z1', guthaben: 0, betrag_zugeordnet: 690, saldo: 0,
+    quelle: 'manuell', lastschrift_lauf_id: null, ...extra,
   }
 }
-const LASTSCHRIFT = zeile({ id: 'bu1', bu_nr: 'LS-0001', zahlung_id: 'z-ls' })
+const LASTSCHRIFT = zeile({ id: 'bu1', bu_nr: 'LS-0001', zahlung_id: 'z-ls', quelle: 'lastschrift', lastschrift_lauf_id: 'l1' })
 const MANUELL = zeile({ id: 'bu2', bu_nr: 'MZ-0002', zahlung_id: 'z-man' })
 const ZURUECK = zeile({
   id: 'bu3', bu_nr: 'LS-0003', zahlung_id: 'z-rls', status: 'zurueckgegeben', storniert: true, storniert_am: '2026-12-20',
+  quelle: 'lastschrift', lastschrift_lauf_id: 'l1',
   storniert_grund: 'Konto aufgelöst', betrag_zugeordnet: 0,
 })
 
@@ -76,11 +76,6 @@ beforeEach(() => {
     { id: 'l1', kontonummer: '13650', kontoname: 'DCL-Debitor', aktiv: true, kontoart: 'standard' },
   ] as never)
   mAuszug.mockResolvedValue({ saldo_gesamt: 0, positionen: [LASTSCHRIFT, MANUELL, ZURUECK] } as never)
-  mZahlungen.mockResolvedValue([
-    { id: 'z-ls', quelle: 'lastschrift', lastschrift_lauf_id: 'l1', status: 'aktiv' },
-    { id: 'z-man', quelle: 'manuell', lastschrift_lauf_id: null, status: 'aktiv' },
-    { id: 'z-rls', quelle: 'lastschrift', lastschrift_lauf_id: 'l1', status: 'zurueckgegeben' },
-  ] as never)
   mRls.mockResolvedValue({} as never)
 })
 
@@ -97,7 +92,6 @@ describe('Mieterkonto — Rücklastschrift', () => {
     expect(rls.className).toContain('text-gray-400')
     expect(within(rls).getByText('Zurückgegeben')).toBeInTheDocument()
     expect(within(rls).queryByRole('button')).not.toBeInTheDocument()
-    expect(mZahlungen).toHaveBeenCalledWith({ personenkonto: 'pk1' })
   })
 
   async function oeffne() {

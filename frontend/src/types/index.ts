@@ -426,6 +426,9 @@ export interface KontoauszugPosition {
   zahlung_id?: string
   guthaben?: number | null
   betrag_zugeordnet?: number | null
+  /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung und ggf. der Lastschriftlauf. */
+  quelle?: 'manuell' | 'ebanking' | 'lastschrift'
+  lastschrift_lauf_id?: string | null
 }
 
 export interface BuchungDetailPosition {

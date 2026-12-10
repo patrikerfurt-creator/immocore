@@ -16,7 +16,7 @@ vi.mock('../../api/buchhaltung', () => ({
   },
 }))
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
-vi.mock('../../api/mietZahlung', () => ({ mietZahlungApi: { zahlungen: vi.fn().mockResolvedValue([]) } }))
+vi.mock('../../api/mietZahlung', () => ({ mietZahlungApi: {} }))
 
 const mockListe = vi.mocked(buchhaltungApi.personenkontenMitSaldo)
 const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)

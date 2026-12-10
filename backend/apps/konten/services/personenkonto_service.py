@@ -258,7 +258,8 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
     Regel fuer stornierte Zahlungen: sie bleiben als Zeile sichtbar (`storniert=True`, `status`
     'storniert'/'zurueckgegeben'), wirken aber nicht auf den Saldo — wie stornierte Sollstellungen.
     Nur aktive Zahlungen zaehlen. Die Zeile tragt die ID der Kopfbuchung (`id`, `typ='buchung'`, damit
-    die Buchungsdetail-Ansicht greift) und `zahlung_id`, `guthaben`, `betrag_zugeordnet`.
+    die Buchungsdetail-Ansicht greift) und `zahlung_id`, `guthaben`, `betrag_zugeordnet` sowie die
+    Herkunft `quelle` (manuell/ebanking/lastschrift) und `lastschrift_lauf_id` (String oder None).
     """
     from apps.buchhaltung.models import MietZahlung
 
@@ -289,6 +290,8 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
             'zahlung_id': str(z.id),
             'guthaben': float(z.guthaben),
             'betrag_zugeordnet': float(z.betrag_zugeordnet),
+            'quelle': z.quelle,
+            'lastschrift_lauf_id': str(z.lastschrift_lauf_id) if z.lastschrift_lauf_id else None,
         })
     return eintraege
 

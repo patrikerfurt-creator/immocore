@@ -38,11 +38,14 @@ def reset_testdaten(request):
         return Response({'detail': 'Nicht erlaubt.'}, status=drf_status.HTTP_403_FORBIDDEN)
 
     from django.db import transaction
+    from django.db.models import Q
     from apps.buchhaltung.models import (
         Buchung, WiederkehrendeBuchungOP, WiederkehrendeBuchungVorlage,
         HausgeldSollstellung, HausgeldSollstellungslauf, LastschriftLauf,
         AutoLaufProtokoll, CamtImportLog, Kontoumsatz, BankImport,
         KreditorOP, SollstellungZahlung, OffenerPosten,
+        MietZahlung, MietZahlungZuordnung, MietSollstellung, MietSollstellungPosition,
+        MietSollstellungslauf,
     )
     from apps.abrechnung_wp.models import Wirtschaftsplan
     from apps.rechnungen.models import Rechnung
@@ -60,7 +63,22 @@ def reset_testdaten(request):
         # SollstellungZahlung  → PROTECT → Buchung    (war fehlend → blockierte Buchung.delete)
         # OffenerPosten        → PROTECT → Buchung    (war fehlend → blockierte Buchung.delete)
         # Rechnung.op_buchung / aufwand_buchung → PROTECT → Buchung
+        # Mietmodelle (Stufe 3/4): MietZahlungZuordnung → PROTECT → MietZahlung / MietSollstellung /
+        #   MietSollstellungPosition / Buchung (buchung_netto, buchung_ust)
+        # MietZahlung          → PROTECT → Buchung (Kopf, storno_buchung), LastschriftLauf, Kontoumsatz
+        # Buchung.miet_zahlung / miet_sollstellung → PROTECT → MietZahlung / MietSollstellung
+        #   (Zyklus MietZahlung <-> Buchung: Buchung-Referenzen zuerst lösen)
+        # MietSollstellungPosition → PROTECT → MietSollstellung; MietSollstellung → PROTECT → MietSollstellungslauf
         counts['auto_lauf_protokolle'],    _ = AutoLaufProtokoll.objects.all().delete()
+        # Mietmodelle vor Buchung / LastschriftLauf / Kontoumsatz (Mietvertraege, Personenkonten bleiben)
+        counts['miet_zahlung_zuordnungen'], _ = MietZahlungZuordnung.objects.all().delete()
+        Buchung.objects.filter(Q(miet_zahlung__isnull=False) | Q(miet_sollstellung__isnull=False)).update(
+            miet_zahlung=None, miet_sollstellung=None,
+        )
+        counts['miet_zahlungen'],          _ = MietZahlung.objects.all().delete()
+        counts['miet_sollstellung_positionen'], _ = MietSollstellungPosition.objects.all().delete()
+        counts['miet_sollstellungen'],     _ = MietSollstellung.objects.all().delete()
+        counts['miet_sollstellungslaeufe'], _ = MietSollstellungslauf.objects.all().delete()
         # WiederkehrendeBuchungOP → PROTECT → KreditorOP + Buchung: muss vor KreditorOP kommen
         counts['wkz_ops'],                 _ = WiederkehrendeBuchungOP.objects.all().delete()
         # KreditorOP zuerst: schützt Rechnung UND Buchung vor Löschung

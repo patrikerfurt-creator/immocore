@@ -307,6 +307,22 @@ class LaufIstTest(LsIstBasis):
         self.assertEqual(zahlungen[0]['haben'], 1428.0)
         self.assertEqual(auszug['positionen'][-1]['saldo'], 0.0)
 
+    def test_kontoauszug_traegt_herkunft_lastschrift(self):
+        from apps.konten.services.personenkonto_service import baue_kontoauszug
+        lauf = self.lauf()
+        auszug = baue_kontoauszug(self.mv.personenkonto)
+        zeile = [p for p in auszug['positionen'] if p.get('zahlung_id')][0]
+        self.assertEqual(zeile['quelle'], 'lastschrift')
+        self.assertEqual(zeile['lastschrift_lauf_id'], str(lauf.id))
+
+    def test_kontoauszug_traegt_herkunft_manuell(self):
+        from apps.konten.services.personenkonto_service import baue_kontoauszug
+        self.zahle('100.00')
+        auszug = baue_kontoauszug(self.mv.personenkonto)
+        zeile = [p for p in auszug['positionen'] if p.get('zahlung_id')][0]
+        self.assertEqual(zeile['quelle'], 'manuell')
+        self.assertIsNone(zeile['lastschrift_lauf_id'])
+
 
 class LaufSollTest(LsBasis):
 
