@@ -217,6 +217,14 @@ KORRESPONDENZ_MAHNWESEN_AKTIV = os.environ.get(
     'KORRESPONDENZ_MAHNWESEN_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Miet-Mahnwesen (ZH/SEV, Stufe 4d): Gate bis zur Steuerberater-/Anwalts-Freigabe (Design M13).
+# Solange False, lehnen Simulation, Freigabe und Ausfuehrung des Miet-Mahnlaufs mit einer klaren
+# Meldung ab (WEG-Mahnwesen unberuehrt). Gleiche Konvention wie KORRESPONDENZ_MAHNWESEN_AKTIV:
+# nur per Umgebungsvariable schaltbar, Default AUS.
+MIET_MAHNWESEN_AKTIV = os.environ.get(
+    'MIET_MAHNWESEN_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Arbeitsordner für per Graph abgerufene info@-Mails (MIME → .eml → Posteingang-
 # Pipeline). Ephemer: die Mails landen anschließend im DMS, die Quelle bleibt
 # das Postfach — deshalb ist kein persistentes Volume nötig.

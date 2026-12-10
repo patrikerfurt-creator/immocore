@@ -363,6 +363,7 @@ class MahnlaufSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'id', 'erstellt_am', 'anzahl_mahnungen',
             'gesamt_gebuehren', 'gesamt_zinsen', 'protokoll',
+            'quelle', 'stichtag', 'vorschlag',
         ]
 
 
@@ -374,7 +375,9 @@ class MahnungSerializer(serializers.ModelSerializer):
     class Meta:
         model = Mahnung
         fields = '__all__'
-        read_only_fields = ['id']
+        read_only_fields = [
+            'id', 'mahndatum', 'zins_aufschlag', 'storniert_am', 'storniert_von', 'storniert_grund',
+        ]
 
 
 class MahnsperreSerializer(serializers.ModelSerializer):

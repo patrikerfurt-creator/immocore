@@ -710,6 +710,19 @@ def _gegenbuchungen(ss, user, storno_datum_heute: date) -> list:
     return gegen
 
 
+def _pruefe_keine_aktive_mahnung(ss) -> None:
+    """Guard (Stufe 4d-4): eine gemahnte bzw. verzinste Miet-Sollstellung nur nach dem Storno der Mahnung."""
+    from apps.buchhaltung.models import MahnungMietPosten, MietVerzugszins
+
+    if (
+        MahnungMietPosten.objects.filter(miet_sollstellung=ss, storniert_am__isnull=True).exists()
+        or MietVerzugszins.objects.filter(haupt_sollstellung=ss, storniert_am__isnull=True).exists()
+    ):
+        raise ValidationError(
+            'Die Sollstellung ist gemahnt bzw. mit Verzugszinsen belegt — zuerst die Mahnung stornieren.'
+        )
+
+
 @transaction.atomic
 def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenforderung_erlaubt: bool = False):
     """Storniert eine Miet-Sollstellung (nur wenn ``ist_betrag == 0`` und noch nicht storniert).
@@ -737,6 +750,8 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenfor
             'Mahngebühren, Verzugszinsen und Rücklastschriftgebühren können nicht einzeln storniert werden — '
             'nur über den Storno der Mahnung bzw. der Gebührenweiterbelastung.'
         )
+    if ss.typ == TYP_MIETE:
+        _pruefe_keine_aktive_mahnung(ss)
     if ss.ist_betrag != 0:
         raise ValidationError(
             f'Die Sollstellung kann nicht storniert werden — es sind bereits {ss.ist_betrag} € '

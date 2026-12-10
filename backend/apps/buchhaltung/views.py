@@ -53,6 +53,7 @@ from .services.ebanking_erkennungs_service import fuehre_erkennung_aus
 from .services.sepa_export import exportiere_sepa
 from .services.sepa_lastschrift import exportiere_lastschrift
 from .services.mahnwesen import simuliere_mahnlauf, fuehre_mahnlauf_aus
+from .services import miet_mahnwesen
 from .services.zinsen import berechne_verzugszinsen
 
 
@@ -720,6 +721,31 @@ class KontoumsatzViewSet(viewsets.ModelViewSet):
         return Response(KontoumsatzSerializer(ku).data)
 
 
+def _fehler_400(exc) -> Response:
+    """Einheitliche Fehlerform {"error": Text} mit HTTP 400 (Django-ValidationError oder ValueError)."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    text = exc.messages[0] if isinstance(exc, DjangoValidationError) else str(exc)
+    return Response({'error': text}, status=status.HTTP_400_BAD_REQUEST)
+
+
+def _objekt_oder_none(objekt_id):
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from apps.objekte.models import Objekt
+    try:
+        return Objekt.objects.filter(pk=objekt_id).first()
+    except (DjangoValidationError, ValueError):
+        return None
+
+
+def _mahnlauf_quelle(pk):
+    """Quelle ('weg'/'miete') des Mahnlaufs oder None (unbekannt/ungueltige Id: WEG-Pfad entscheidet wie bisher)."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    try:
+        return Mahnlauf.objects.filter(pk=pk).values_list('quelle', flat=True).first()
+    except (DjangoValidationError, ValueError):
+        return None
+
+
 class MahnlaufViewSet(viewsets.ModelViewSet):
     serializer_class = MahnlaufSerializer
     permission_classes = [IsAuthenticated]
@@ -729,6 +755,8 @@ class MahnlaufViewSet(viewsets.ModelViewSet):
         qs = Mahnlauf.objects.select_related('objekt', 'ausgefuehrt_von')
         if objekt_id := self.request.query_params.get('objekt'):
             qs = qs.filter(objekt_id=objekt_id)
+        if quelle := self.request.query_params.get('quelle'):
+            qs = qs.filter(quelle=quelle)
         return qs
 
     @action(detail=False, methods=['post'], url_path='simulieren')
@@ -736,14 +764,37 @@ class MahnlaufViewSet(viewsets.ModelViewSet):
         objekt_id = request.data.get('objekt')
         if not objekt_id:
             return Response({'error': 'objekt erforderlich'}, status=status.HTTP_400_BAD_REQUEST)
+        objekt = _objekt_oder_none(objekt_id)
+        if objekt is not None and objekt.objekt_typ in miet_mahnwesen.MIETOBJEKT_TYPEN:
+            return self._simuliere_miete(request, objekt)
         try:
             vorschau = simuliere_mahnlauf(objekt_id)
         except ValueError as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(vorschau)
 
+    @staticmethod
+    def _simuliere_miete(request, objekt):
+        """Miet-Mahnlauf (ZH/SEV): legt den Mahnlauf (Status simulation) an; ``stichtag`` (ISO) optional, Default heute."""
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        roh = request.data.get('stichtag')
+        try:
+            stichtag = date.fromisoformat(str(roh)) if roh else miet_mahnwesen.heute()
+            lauf = miet_mahnwesen.simuliere(objekt, stichtag, request.user)
+        except ValueError as exc:      # ungueltiges Datum, MahnKonfigFehlt
+            return _fehler_400(exc)
+        except DjangoValidationError as exc:
+            return _fehler_400(exc)
+        return Response(miet_mahnwesen.simulationsergebnis(lauf))
+
     @action(detail=True, methods=['post'], url_path='ausfuehren')
     def ausfuehren(self, request, pk=None):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        if _mahnlauf_quelle(pk) == miet_mahnwesen.QUELLE_MIETE:
+            try:
+                return Response(miet_mahnwesen.fuehre_aus(self.get_object(), request.user))
+            except (ValueError, DjangoValidationError) as exc:
+                return _fehler_400(exc)
         try:
             ergebnis = fuehre_mahnlauf_aus(pk, request.user)
         except ValueError as e:
@@ -752,13 +803,38 @@ class MahnlaufViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='freigeben')
     def freigeben(self, request, pk=None):
+        from django.core.exceptions import ValidationError as DjangoValidationError
         lauf = self.get_object()
+        if lauf.quelle == miet_mahnwesen.QUELLE_MIETE:
+            try:
+                lauf = miet_mahnwesen.gebe_frei(
+                    lauf, request.user,
+                    abgewaehlte_personenkonto_ids=request.data.get('abgewaehlte_personenkonto_ids'),
+                    abgewaehlte_posten_ids=request.data.get('abgewaehlte_posten_ids'),
+                )
+            except (ValueError, DjangoValidationError) as exc:
+                return _fehler_400(exc)
+            return Response({
+                **MahnlaufSerializer(lauf, context={'request': request}).data,
+                **miet_mahnwesen.simulationsergebnis(lauf),
+            })
         if lauf.status != 'simulation':
             return Response({'error': 'Nur Simulationen können freigegeben werden'})
         lauf.status = 'freigegeben'
         lauf.freigabe_user = request.user
         lauf.freigabe_am = timezone.now()
         lauf.save(update_fields=['status', 'freigabe_user', 'freigabe_am'])
+        return Response(MahnlaufSerializer(lauf, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path='verwerfen')
+    def verwerfen(self, request, pk=None):
+        """Nur Miet-Mahnlaeufe: Simulation/Freigabe verwerfen (gibt die Mieterkonten frei)."""
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        lauf = self.get_object()
+        try:
+            lauf = miet_mahnwesen.verwirf(lauf, request.user, request.data.get('grund', ''))
+        except (ValueError, DjangoValidationError) as exc:
+            return _fehler_400(exc)
         return Response(MahnlaufSerializer(lauf, context={'request': request}).data)
 
 
@@ -770,7 +846,20 @@ class MahnungViewSet(viewsets.ReadOnlyModelViewSet):
         qs = Mahnung.objects.select_related('lauf', 'personenkonto', 'personenkonto__eigentuemer')
         if lauf_id := self.request.query_params.get('lauf'):
             qs = qs.filter(lauf_id=lauf_id)
+        if pk_id := self.request.query_params.get('personenkonto'):
+            qs = qs.filter(personenkonto_id=pk_id)
         return qs
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Nur Miet-Mahnungen: Mahnung samt Gebuehr/Zinsen stornieren. Body: {"grund": Text}."""
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        mahnung = self.get_object()
+        try:
+            mahnung = miet_mahnwesen.storniere_miet_mahnung(mahnung, request.data.get('grund', ''), request.user)
+        except (ValueError, DjangoValidationError) as exc:
+            return _fehler_400(exc)
+        return Response(MahnungSerializer(mahnung, context={'request': request}).data)
 
 
 class MahnsperreViewSet(viewsets.ModelViewSet):

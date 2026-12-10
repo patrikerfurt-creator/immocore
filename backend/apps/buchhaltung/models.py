@@ -621,12 +621,25 @@ class Mahnlauf(models.Model):
         ('freigegeben', 'Freigegeben'),
         ('ausgefuehrt', 'Ausgeführt'),
         ('fehler', 'Fehler'),
+        ('verworfen', 'Verworfen'),
+    ]
+    QUELLE_WEG = 'weg'
+    QUELLE_MIETE = 'miete'
+    QUELLE_CHOICES = [
+        (QUELLE_WEG, 'WEG (Eigentümer, Offene Posten)'),
+        (QUELLE_MIETE, 'Miete (Mieter, Miet-Sollstellungen)'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     objekt = models.ForeignKey(
         Objekt, on_delete=models.PROTECT, related_name='mahnlaeufe'
     )
+    # Stufe 4d-4: Quelle des Laufs. Bestand = 'weg' (unveraendertes Verhalten). Der Miet-Lauf rechnet mit
+    # ``stichtag`` (Pflicht) und friert den freigegebenen Vorschlag samt Pruefsumme je Vertrag in
+    # ``vorschlag`` ein (``miet_mahnwesen``); die WEG-Laeufe nutzen beide Felder nicht.
+    quelle = models.CharField(max_length=10, choices=QUELLE_CHOICES, default=QUELLE_WEG)
+    stichtag = models.DateField(null=True, blank=True)
+    vorschlag = models.JSONField(default=dict, blank=True)
     trigger = models.CharField(
         max_length=12, choices=TRIGGER_CHOICES, default='manuell'
     )
@@ -656,6 +669,16 @@ class Mahnlauf(models.Model):
         verbose_name = 'Mahnlauf'
         verbose_name_plural = 'Mahnläufe'
         ordering = ['-erstellt_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quelle='weg') | Q(stichtag__isnull=False),
+                name='ck_mahnlauf_miete_stichtag',
+            ),
+            models.CheckConstraint(
+                condition=Q(quelle__in=['weg', 'miete']),
+                name='ck_mahnlauf_quelle',
+            ),
+        ]
 
     def __str__(self):
         return f"Mahnlauf {self.erstellt_am.date()} | {self.objekt.bezeichnung} [{self.status}]"
@@ -683,11 +706,30 @@ class Mahnung(models.Model):
     )
     pdf_pfad = models.CharField(max_length=500, blank=True)
     versandt_am = models.DateTimeField(null=True, blank=True)
+    # Stufe 4d-4 (Miet-Mahnwesen), additiv: fuer WEG-Mahnungen immer leer.
+    mahndatum = models.DateField(null=True, blank=True, help_text='Nur Miete: Mahndatum (= Stichtag des Laufs).')
+    zins_aufschlag = models.DecimalField(
+        max_digits=4, decimal_places=2, null=True, blank=True,
+        help_text='Nur Miete: eingefrorene Prozentpunkte ueber dem Basiszins (§ 288 BGB).',
+    )
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    storniert_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storniert_grund = models.TextField(blank=True)
 
     class Meta:
         verbose_name = 'Mahnung'
         verbose_name_plural = 'Mahnungen'
         ordering = ['-lauf__erstellt_am']
+        constraints = [
+            # Nur Miet-Mahnungen (mahndatum gesetzt): hoechstens eine Mahnung je Lauf und Mieterkonto.
+            # Bewusst partiell: WEG-Bestandsdaten bleiben unberuehrt (kein Migrationsrisiko).
+            models.UniqueConstraint(
+                fields=['lauf', 'personenkonto'], condition=Q(mahndatum__isnull=False),
+                name='uniq_mahnung_miete_lauf_personenkonto',
+            ),
+        ]
 
     def __str__(self):
         return (
@@ -2194,6 +2236,41 @@ class MietVerzugszins(models.Model):
 
     def __str__(self):
         return f"Verzugszins {self.betrag} € auf {self.haupt_sollstellung_id} bis {self.berechnet_bis}"
+
+
+class MahnungMietPosten(models.Model):
+    """Mahnstand einer Hauptforderung (Stufe 4d-4): welche Miet-Sollstellung wurde mit welcher Mahnung gemahnt.
+
+    Quelle der Wahrheit fuer ``MietSollstellung.mahnstufe/letzte_mahnung_am`` (Caches). Je Hauptforderung und
+    Mahnstufe hoechstens ein aktiver Satz (Dublettenschutz). Aktiv = ``storniert_am IS NULL``; wird nur beim
+    Storno der Mahnung gesetzt, nie geloescht. Geschrieben ausschliesslich ueber ``miet_mahnwesen``.
+    """
+    id                      = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    mahnung                 = models.ForeignKey(Mahnung, on_delete=models.PROTECT, related_name='miet_posten')
+    miet_sollstellung       = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, related_name='mahnposten')
+    mahnstufe               = models.PositiveSmallIntegerField()
+    betrag_offen_snapshot   = models.DecimalField(max_digits=12, decimal_places=2, help_text='Offener Rest zum Mahndatum.')
+    storniert_am            = models.DateTimeField(null=True, blank=True)
+    erstellt_am             = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Mahnung Miet-Posten'
+        verbose_name_plural = 'Mahnungen Miet-Posten'
+        ordering            = ['mahnung', 'miet_sollstellung__faellig_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['miet_sollstellung', 'mahnstufe'], condition=Q(storniert_am__isnull=True),
+                name='uniq_mahnung_miet_posten_ss_stufe_aktiv',
+            ),
+            models.UniqueConstraint(
+                fields=['mahnung', 'miet_sollstellung'], name='uniq_mahnung_miet_posten_mahnung_ss',
+            ),
+            models.CheckConstraint(condition=Q(mahnstufe__gte=1), name='ck_mahnung_miet_posten_stufe'),
+            models.CheckConstraint(condition=Q(betrag_offen_snapshot__gt=0), name='ck_mahnung_miet_posten_betrag'),
+        ]
+
+    def __str__(self):
+        return f"Mahnposten Stufe {self.mahnstufe} | {self.miet_sollstellung_id} | {self.betrag_offen_snapshot} €"
 
 
 class WirtschaftsplanRuecklage(models.Model):
