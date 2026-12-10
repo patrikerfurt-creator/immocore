@@ -204,3 +204,24 @@ describe('MieterOffenePosten', () => {
     expect(api.offenePosten).not.toHaveBeenCalled()
   })
 })
+
+describe('MieterOffenePosten — Nebenforderungen (Stufe 4d)', () => {
+  it('kennzeichnet Mahngebühr, Verzugszinsen und Rücklastschriftgebühr mit Typ-Badge; Miete bleibt ohne', async () => {
+    const basis = OP.posten[0]
+    api.offenePosten.mockResolvedValue({
+      ...OP,
+      posten: [
+        { ...basis, opos_nr: 'OPOS-M-0001', typ: 'miete' },
+        { ...basis, sollstellung_id: 's3', opos_nr: 'OPOS-M-0003', typ: 'mahngebuehr' },
+        { ...basis, sollstellung_id: 's4', opos_nr: 'OPOS-M-0004', typ: 'verzugszinsen' },
+        { ...basis, sollstellung_id: 's5', opos_nr: 'OPOS-M-0005', typ: 'ruecklastschriftgebuehr' },
+      ],
+    })
+    rendere()
+    const zeile = async (nr: string) => (await screen.findByText(nr)).closest('tr') as HTMLElement
+    expect(within(await zeile('OPOS-M-0003')).getByTestId('nebenforderung-badge')).toHaveTextContent('Mahngebühr')
+    expect(within(await zeile('OPOS-M-0004')).getByTestId('nebenforderung-badge')).toHaveTextContent('Verzugszinsen')
+    expect(within(await zeile('OPOS-M-0005')).getByTestId('nebenforderung-badge')).toHaveTextContent('Rücklastschriftgebühr')
+    expect(within(await zeile('OPOS-M-0001')).queryByTestId('nebenforderung-badge')).not.toBeInTheDocument()
+  })
+})

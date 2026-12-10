@@ -4,6 +4,7 @@ import { mietZahlungApi } from '../../api/mietZahlung'
 import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
+import { NebenforderungBadge } from './NebenforderungBadge'
 
 export const MIETER_OP_MAHNHINWEIS = 'Mahnwesen für Mieter folgt (manuell mahnen).'
 export const MIETER_GUTHABEN_WARNUNG =
@@ -165,7 +166,10 @@ export function MieterOffenePosten() {
                   </tr>
                 ) : op.posten.map(p => (
                   <tr key={p.sollstellung_id} className="border-t">
-                    <td className="px-3 py-2 font-mono text-xs text-blue-700">{p.opos_nr}</td>
+                    <td className="px-3 py-2 font-mono text-xs text-blue-700">
+                      {p.opos_nr}
+                      <NebenforderungBadge typ={p.typ} />
+                    </td>
                     <td className="px-3 py-2">
                       {p.mieter_name}
                       <span className="ml-1 text-xs text-gray-400">{p.vertragsnummer}</span>

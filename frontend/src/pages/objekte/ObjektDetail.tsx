@@ -11,9 +11,14 @@ import { Badge } from '../../components/ui/Badge'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
+import {
+  BundeslandSelect, VermieterUnternehmerEingabe, bundeslandAnzeige,
+  BUNDESLAND_MAHNWESEN_HINWEIS,
+} from './ObjektMahnFelder'
 import { mietvertraegeApi, type Mietvertrag } from '../../api/mietvertraege'
 import { MietvertragDialog } from '../mietvertraege/MietvertragDialog'
 import { MietvertragMandat } from '../mietvertraege/MietvertragMandat'
+import { SCHULDNER_TYP_LABEL } from '../mietvertraege/SchuldnerTypFeld'
 import { formatEuro, waehleAktivenVertrag } from '../mietvertraege/mietvertragFormular'
 import { apiFehler } from '../../api/fehler'
 import {
@@ -35,25 +40,6 @@ const AUTO_LAUF_STATUS_LABEL: Record<AutoLaufStatus, string> = {
   fehler:          'Fehler',
   uebersprungen:   'Übersprungen',
 }
-
-const BUNDESLAND_OPTIONEN = [
-  { code: 'BB', name: 'Brandenburg' },
-  { code: 'BE', name: 'Berlin' },
-  { code: 'BW', name: 'Baden-Württemberg' },
-  { code: 'BY', name: 'Bayern' },
-  { code: 'HB', name: 'Bremen' },
-  { code: 'HE', name: 'Hessen' },
-  { code: 'HH', name: 'Hamburg' },
-  { code: 'MV', name: 'Mecklenburg-Vorpommern' },
-  { code: 'NI', name: 'Niedersachsen' },
-  { code: 'NW', name: 'Nordrhein-Westfalen' },
-  { code: 'RP', name: 'Rheinland-Pfalz' },
-  { code: 'SH', name: 'Schleswig-Holstein' },
-  { code: 'SL', name: 'Saarland' },
-  { code: 'SN', name: 'Sachsen' },
-  { code: 'ST', name: 'Sachsen-Anhalt' },
-  { code: 'TH', name: 'Thüringen' },
-]
 
 function AutoPipelineSection({
   objektId, data, isEditing, formData, set, inputCls,
@@ -100,16 +86,12 @@ function AutoPipelineSection({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">Bundesland (Bankfeiertage)</label>
-            <select
+            <label className="block text-xs font-medium text-gray-600 mb-1">Bundesland (Feiertage, Mahnwesen)</label>
+            <BundeslandSelect
               className={inputCls}
-              value={formData.bundesland ?? data.bundesland ?? 'HE'}
-              onChange={e => set('bundesland', e.target.value)}
-            >
-              {BUNDESLAND_OPTIONEN.map(bl => (
-                <option key={bl.code} value={bl.code}>{bl.code} — {bl.name}</option>
-              ))}
-            </select>
+              value={formData.bundesland ?? data.bundesland ?? ''}
+              onChange={code => set('bundesland', code)}
+            />
           </div>
         </div>
       ) : (
@@ -132,8 +114,11 @@ function AutoPipelineSection({
           </div>
           <div>
             <p className="text-xs text-gray-500">Bundesland</p>
-            <p className="text-sm font-medium text-gray-800 mt-1">
-              {BUNDESLAND_OPTIONEN.find(b => b.code === data.bundesland)?.name ?? data.bundesland ?? 'HE'}
+            <p
+              className={`text-sm font-medium mt-1 ${data.bundesland ? 'text-gray-800' : 'text-amber-700'}`}
+              title={data.bundesland ? undefined : BUNDESLAND_MAHNWESEN_HINWEIS}
+            >
+              {bundeslandAnzeige(data.bundesland)}
             </p>
           </div>
         </div>
@@ -938,7 +923,8 @@ export function ObjektDetail() {
       status: data.status,
       auto_pipeline_aktiv: data.auto_pipeline_aktiv ?? true,
       mailversand_aktiv: data.mailversand_aktiv ?? false,
-      bundesland: data.bundesland ?? 'HE',
+      bundesland: data.bundesland ?? '',
+      ...(istSteuerfaehigerTyp(data.objekt_typ) ? { vermieter_unternehmer: data.vermieter_unternehmer ?? false } : {}),
     })
     setEingaengeEdits(data.eingaenge ?? [])
     setEingaengeDeleted([])
@@ -1188,6 +1174,15 @@ export function ObjektDetail() {
                 </EditField>
               )}
 
+              {steuerBearbeitbar && (
+                <EditField label="Mahnwesen (Verzugszins)">
+                  <VermieterUnternehmerEingabe
+                    checked={formData.vermieter_unternehmer ?? false}
+                    onChange={wert => set('vermieter_unternehmer', wert)}
+                  />
+                </EditField>
+              )}
+
               <EditField label="Gläubiger-ID (SEPA)">
                 <input
                   className={inputCls}
@@ -1240,6 +1235,9 @@ export function ObjektDetail() {
             <Field label="USt-pflichtig" value={data.umsatzsteuer_pflichtig ? 'Ja' : 'Nein'} />
             {data.umsatzsteuer_pflichtig && (
               <Field label="Versteuerungsart" value={versteuerungLabel(data.versteuerung)} />
+            )}
+            {istMietobjekt && (
+              <Field label="Vermieter als Unternehmer" value={data.vermieter_unternehmer ? 'Ja' : 'Nein'} />
             )}
             <Field label="Gläubiger-ID (SEPA)" value={data.glaeubiger_id || '–'} />
             <Field label="Kurzbezeichnung" value={data.kurzbezeichnung || '–'} />
@@ -1361,6 +1359,12 @@ export function ObjektDetail() {
                                 Bearbeiten
                               </button>
                             </div>
+                            <div className="text-xs text-gray-500">
+                              Schuldnertyp:{' '}
+                              {mv.schuldner_typ ? SCHULDNER_TYP_LABEL[mv.schuldner_typ] : (
+                                <span className="text-amber-700" title="Ohne Schuldnertyp lehnt das Mahnwesen den Vertrag ab">nicht gesetzt</span>
+                              )}
+                            </div>
                             <MietvertragMandat vertrag={mv} />
                           </div>
                         ) : (
@@ -1389,6 +1393,7 @@ export function ObjektDetail() {
           einheit={mietvertragDialog.einheit}
           vertrag={mietvertragDialog.vertrag}
           objektUmsatzsteuerPflichtig={data.umsatzsteuer_pflichtig}
+          einheitTyp={data.einheiten.find(e => e.id === mietvertragDialog.einheit.id)?.einheit_typ ?? null}
           onClose={() => setMietvertragDialog(null)}
         />
       )}

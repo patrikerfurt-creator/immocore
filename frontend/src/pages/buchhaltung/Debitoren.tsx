@@ -3,13 +3,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { personenApi } from '../../api/personen'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
+import { mietSollstellungApi, type MietSollstellung } from '../../api/mietSollstellung'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
+import { NebenforderungBadge } from './NebenforderungBadge'
+import { MieterMahnhistorie } from './MieterMahnhistorie'
 import {
-  GuthabenVerrechnenDialog, RuecklastschriftDialog, ZahlungBegruendungDialog, ZahlungErfassenDialog,
+  GuthabenVerrechnenDialog, RuecklastschriftDialog, RuecklastschriftGebuehrDialog, ZahlungBegruendungDialog,
+  ZahlungErfassenDialog,
   type ZahlungAktion,
 } from './MietZahlungDialoge'
 import {
@@ -365,6 +369,12 @@ type ZahlungsDialog =
   | { art: ZahlungAktion; pos: KontoauszugPosition }
   | { art: 'verrechnen'; pos: KontoauszugPosition }
   | { art: 'ruecklastschrift'; pos: KontoauszugPosition }
+  | { art: 'ruecklastschrift-gebuehr'; pos: KontoauszugPosition }
+
+/** Zurückgegebene Lastschrift-Zahlung (nur dafür ist die Gebührenweiterbelastung möglich). */
+function istRueckgabeLastschrift(pos: KontoauszugPosition): boolean {
+  return !!pos.zahlung_id && pos.status === 'zurueckgegeben' && pos.quelle === 'lastschrift'
+}
 
 const MIET_METHODE_TITEL = {
   soll: 'Soll-Versteuerung: wird sofort gebucht',
@@ -392,6 +402,19 @@ export function KontoauszugView({
   const { data, isLoading } = useQuery({
     queryKey: ['kontoauszug', konto.id, wjId],
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
+  })
+
+  // Zurückgegebene Lastschriften: ist die Bankgebühr schon weiterbelastet? (Sollstellung 'ruecklastschriftgebuehr' mit
+  // Bezug zur Zahlung.) Nur geladen, wenn es solche Zeilen gibt; ohne Ergebnis bleibt die Aktion sichtbar (das Backend lehnt Dubletten ab).
+  const hatRueckgabe = (data?.positionen ?? []).some(p => istRueckgabeLastschrift(p))
+  const { data: weiterbelastet } = useQuery({
+    queryKey: ['miet-sollstellungen', 'rlg', konto.id],
+    queryFn: () => mietSollstellungApi.sollstellungen({ personenkonto: konto.id }),
+    enabled: mieterkonto && hatRueckgabe,
+    select: (liste: MietSollstellung[]) => new Set(
+      liste.filter(s => s.typ === 'ruecklastschriftgebuehr' && !s.storniert_am && s.bezug_zahlung_id)
+        .map(s => s.bezug_zahlung_id as string),
+    ),
   })
 
   return (
@@ -451,6 +474,13 @@ export function KontoauszugView({
           onClose={() => setZahlungsDialog(null)}
         />
       )}
+      {mieterkonto && zahlungsDialog?.art === 'ruecklastschrift-gebuehr' && zahlungsDialog.pos.zahlung_id && (
+        <RuecklastschriftGebuehrDialog
+          zahlungId={zahlungsDialog.pos.zahlung_id}
+          belegnr={zahlungsDialog.pos.bu_nr}
+          onClose={() => setZahlungsDialog(null)}
+        />
+      )}
       {mieterkonto && zahlungsDialog?.art === 'verrechnen' && zahlungsDialog.pos.zahlung_id && (
         <GuthabenVerrechnenDialog
           zahlungId={zahlungsDialog.pos.zahlung_id}
@@ -492,6 +522,8 @@ export function KontoauszugView({
           </div>
         </div>
       </div>
+
+      {mieterkonto && <MieterMahnhistorie konto={konto} />}
 
       {/* Lastschriftmandate hängen am Eigentumsverhältnis; Mieterkonten haben keines. */}
       {!mieterkonto && <LastschriftmandatSection konto={konto} objektId={objektId} />}
@@ -548,6 +580,7 @@ export function KontoauszugView({
                   </td>
                   <td className={`px-4 py-2.5 max-w-xs truncate ${pos.storniert ? 'text-gray-400' : 'text-gray-800'}`}>
                     <span className={pos.storniert ? 'line-through' : undefined}>{pos.buchungstext || '—'}</span>
+                    {mieterkonto && pos.typ === 'sollstellung' && <NebenforderungBadge typ={pos.sollstellungs_typ} />}
                     {mieterkonto && pos.buchungsmethode && (
                       <span
                         className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600"
@@ -609,6 +642,24 @@ export function KontoauszugView({
                   </td>
                   {mieterkonto && (
                     <td className="px-4 py-2.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      {istRueckgabeLastschrift(pos) && (
+                        weiterbelastet?.has(pos.zahlung_id as string) ? (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-rose-100 text-rose-700"
+                            title="Die Bankgebühr dieser Rücklastschrift wurde bereits als Forderung weiterbelastet"
+                          >
+                            Gebühr weiterbelastet
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="text-xs text-blue-600 hover:underline"
+                            onClick={() => setZahlungsDialog({ art: 'ruecklastschrift-gebuehr', pos })}
+                          >
+                            Rücklastschriftgebühr weiterbelasten
+                          </button>
+                        )
+                      )}
                       {pos.zahlung_id && !pos.storniert && (
                         <span className="inline-flex gap-1">
                           <button

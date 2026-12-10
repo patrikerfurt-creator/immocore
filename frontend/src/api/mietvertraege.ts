@@ -81,6 +81,8 @@ export interface MietvertragPayload extends MietvertragFelderPayload {
   einheit?: string
   mieter?: string
   status?: MietvertragStatus
+  /** Stufe 4d: nur senden, wenn gewählt/geändert (null = Angabe zurücknehmen). */
+  schuldner_typ?: SchuldnerTyp | null
 }
 
 export interface MietvertragWarnungenPayload {

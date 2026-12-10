@@ -22,6 +22,12 @@ vi.mock('../../api/mietZahlung', () => ({
   },
 }))
 vi.mock('../../api/mietLastschrift', () => ({ mietLastschriftApi: { ruecklastschrift: vi.fn() } }))
+vi.mock('../../api/mietMahnwesen', () => ({
+  mietMahnwesenApi: {
+    mahnungen: vi.fn().mockResolvedValue([]), mahnsperren: vi.fn().mockResolvedValue([]),
+    mahnungStornieren: vi.fn(), mahnsperreSetzen: vi.fn(), mahnsperreAufheben: vi.fn(), ruecklastschriftGebuehr: vi.fn(),
+  },
+}))
 
 const mAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mKonten = vi.mocked(buchhaltungApi.konten)
@@ -91,7 +97,10 @@ describe('Mieterkonto — Rücklastschrift', () => {
     const rls = screen.getByText('LS-0003').closest('tr') as HTMLElement
     expect(rls.className).toContain('text-gray-400')
     expect(within(rls).getByText('Zurückgegeben')).toBeInTheDocument()
-    expect(within(rls).queryByRole('button')).not.toBeInTheDocument()
+    // Keine Storno-/Rücklastschrift-Aktion mehr; einzig die Gebührenweiterbelastung (Stufe 4d) bleibt möglich.
+    expect(within(rls).queryByRole('button', { name: 'Stornieren' })).not.toBeInTheDocument()
+    expect(within(rls).queryByRole('button', { name: 'Rücklastschrift erfassen' })).not.toBeInTheDocument()
+    expect(within(rls).getAllByRole('button').map(b => b.textContent)).toEqual(['Rücklastschriftgebühr weiterbelasten'])
   })
 
   async function oeffne() {
@@ -108,7 +117,7 @@ describe('Mieterkonto — Rücklastschrift', () => {
     const { user, dialog } = await oeffne()
     expect(within(dialog).getByText(RUECKLASTSCHRIFT_HINWEIS)).toBeInTheDocument()
     expect(RUECKLASTSCHRIFT_HINWEIS).toContain('Bankgebühr separat buchen')
-    expect(RUECKLASTSCHRIFT_HINWEIS).toContain('Weiterbelastung folgt')
+    expect(RUECKLASTSCHRIFT_HINWEIS).toContain('Rücklastschriftgebühr weiterbelasten')
     expect(within(dialog).queryByRole('option', { name: /13650/ })).not.toBeInTheDocument()
     expect(within(dialog).getByLabelText('Datum *')).not.toHaveValue('')
 

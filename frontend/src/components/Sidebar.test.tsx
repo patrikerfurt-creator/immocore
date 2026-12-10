@@ -76,3 +76,27 @@ describe('Sidebar — Mieter-Lastschrift', () => {
     expect(screen.getByRole('link', { name: /^🔄\s*Lastschrift$/ })).toHaveAttribute('href', '/zahlungsverkehr/lastschrift')
   })
 })
+
+describe('Sidebar — Mahnwesen Mieter', () => {
+  it('ist unter Buchhaltung registriert (objektbezogen), direkt nach Mieter-Offene-Posten; Basiszinssätze folgen (global)', () => {
+    const idx = buchhaltungItems.findIndex(i => i.to === '/buchhaltung/mieter-offene-posten')
+    expect(buchhaltungItems[idx + 1]).toMatchObject({
+      to: '/buchhaltung/mahnwesen-mieter', label: 'Mahnwesen Mieter', objektAware: true,
+    })
+    expect(buchhaltungItems[idx + 2]).toMatchObject({ to: '/buchhaltung/basiszinssaetze', label: 'Basiszinssätze' })
+    expect(buchhaltungItems[idx + 2].objektAware).toBeFalsy()
+  })
+
+  it('zeigt den Menüpunkt mit Link und klappt Buchhaltung auf der Seite selbst auf', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/buchhaltung/mahnwesen-mieter']}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /Mahnwesen Mieter/ })
+    expect(link).toHaveAttribute('href', '/buchhaltung/mahnwesen-mieter')
+    expect(screen.getByRole('link', { name: /Basiszinssätze/ })).toHaveAttribute('href', '/buchhaltung/basiszinssaetze')
+  })
+})

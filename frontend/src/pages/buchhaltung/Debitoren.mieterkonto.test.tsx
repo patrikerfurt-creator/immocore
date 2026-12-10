@@ -17,6 +17,12 @@ vi.mock('../../api/buchhaltung', () => ({
 }))
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
 vi.mock('../../api/mietZahlung', () => ({ mietZahlungApi: {} }))
+vi.mock('../../api/mietMahnwesen', () => ({
+  mietMahnwesenApi: {
+    mahnungen: vi.fn().mockResolvedValue([]), mahnsperren: vi.fn().mockResolvedValue([]),
+    mahnungStornieren: vi.fn(), mahnsperreSetzen: vi.fn(), mahnsperreAufheben: vi.fn(), ruecklastschriftGebuehr: vi.fn(),
+  },
+}))
 
 const mockListe = vi.mocked(buchhaltungApi.personenkontenMitSaldo)
 const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)

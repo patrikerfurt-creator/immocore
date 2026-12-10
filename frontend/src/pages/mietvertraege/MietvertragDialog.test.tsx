@@ -184,3 +184,88 @@ describe('MietvertragDialog — Bearbeiten', () => {
     expect(payload).not.toHaveProperty('einheit')
   })
 })
+
+describe('MietvertragDialog — Schuldnertyp (Stufe 4d)', () => {
+  async function anlegenAusfuellen(user: ReturnType<typeof userEvent.setup>) {
+    await mieterWaehlen(user)
+    fireEvent.change(screen.getByLabelText('Beginn *'), { target: { value: '2025-01-01' } })
+    await user.type(screen.getByLabelText('Kaltmiete (Anfangsmiete) *'), '500')
+  }
+
+  it('Anlegen bei Gewerbe: Vorbelegung „Unternehmer“ (änderbar), Hinweis zu § 288 BGB, wird mitgesendet', async () => {
+    const user = userEvent.setup()
+    mockCreate.mockResolvedValue(gespeichert())
+    renderDialog({ einheitTyp: 'Gewerbe' })
+    expect(screen.getByLabelText('Schuldnertyp (Mahnwesen)')).toHaveValue('unternehmer')
+    expect(screen.getByText(/§ 288 BGB: 9 Prozentpunkte/)).toBeInTheDocument()
+    await anlegenAusfuellen(user)
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ schuldner_typ: 'unternehmer' })
+  })
+
+  it('Anlegen bei Wohnung: Vorbelegung „Verbraucher“, Auswahl überschreibt den Vorschlag', async () => {
+    const user = userEvent.setup()
+    mockCreate.mockResolvedValue(gespeichert())
+    renderDialog({ einheitTyp: 'Wohnung' })
+    const sel = screen.getByLabelText('Schuldnertyp (Mahnwesen)')
+    expect(sel).toHaveValue('verbraucher')
+    await user.selectOptions(sel, 'unternehmer')
+    await anlegenAusfuellen(user)
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ schuldner_typ: 'unternehmer' })
+  })
+
+  it('Anlegen ohne Einheitentyp: kein Vorschlag, kein schuldner_typ im Payload', async () => {
+    const user = userEvent.setup()
+    mockCreate.mockResolvedValue(gespeichert())
+    renderDialog()
+    expect(screen.getByLabelText('Schuldnertyp (Mahnwesen)')).toHaveValue('')
+    await anlegenAusfuellen(user)
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
+    expect(mockCreate.mock.calls[0][0]).not.toHaveProperty('schuldner_typ')
+  })
+
+  it('Bearbeiten: gespeicherter Wert wird gezeigt; unverändert wird er nicht gesendet, geändert schon', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(gespeichert({ schuldner_typ: 'unternehmer' }))
+    renderDialog({ vertrag: gespeichert({ schuldner_typ: 'verbraucher' }), einheitTyp: 'Gewerbe' })
+    const sel = screen.getByLabelText('Schuldnertyp (Mahnwesen)')
+    expect(sel).toHaveValue('verbraucher')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('schuldner_typ')
+  })
+
+  it('Bearbeiten mit geändertem Wert sendet schuldner_typ', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(gespeichert({ schuldner_typ: 'unternehmer' }))
+    renderDialog({ vertrag: gespeichert({ schuldner_typ: 'verbraucher' }) })
+    await user.selectOptions(screen.getByLabelText('Schuldnertyp (Mahnwesen)'), 'unternehmer')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).toMatchObject({ schuldner_typ: 'unternehmer' })
+  })
+
+  it('Bearbeiten eines Bestands ohne Schuldnertyp: nicht ungefragt vorbelegt, Vorschlag nur angeboten', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(gespeichert())
+    renderDialog({ vertrag: gespeichert({ schuldner_typ: null }), einheitTyp: 'Gewerbe' })
+    expect(screen.getByLabelText('Schuldnertyp (Mahnwesen)')).toHaveValue('')
+    expect(screen.getByText(/Vorschlag laut Einheitentyp: Unternehmer/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('schuldner_typ')
+  })
+
+  it('zeigt einen Backend-Fehler zum Schuldnertyp am Feld', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockRejectedValue({ response: { status: 400, data: { schuldner_typ: ['„x“ ist keine gültige Auswahl.'] } } })
+    renderDialog({ vertrag: gespeichert({ schuldner_typ: 'verbraucher' }) })
+    await user.selectOptions(screen.getByLabelText('Schuldnertyp (Mahnwesen)'), 'unternehmer')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    expect(await screen.findByText('„x“ ist keine gültige Auswahl.')).toBeInTheDocument()
+  })
+})

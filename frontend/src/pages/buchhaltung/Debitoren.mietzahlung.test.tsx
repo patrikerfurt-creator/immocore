@@ -19,6 +19,12 @@ vi.mock('../../api/buchhaltung', () => ({
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
 vi.mock('../../api/wirtschaftsjahre', () => ({ wirtschaftsjahreApi: { list: vi.fn() } }))
 vi.mock('../../api/mietSollstellung', () => ({ mietSollstellungApi: { sollstellungen: vi.fn() } }))
+vi.mock('../../api/mietMahnwesen', () => ({
+  mietMahnwesenApi: {
+    mahnungen: vi.fn().mockResolvedValue([]), mahnsperren: vi.fn().mockResolvedValue([]),
+    mahnungStornieren: vi.fn(), mahnsperreSetzen: vi.fn(), mahnsperreAufheben: vi.fn(), ruecklastschriftGebuehr: vi.fn(),
+  },
+}))
 vi.mock('../../api/mietZahlung', () => ({
   mietZahlungApi: {
     zahlungseingang: vi.fn(), stornieren: vi.fn(), zuordnungAufheben: vi.fn(), verrechnen: vi.fn(),

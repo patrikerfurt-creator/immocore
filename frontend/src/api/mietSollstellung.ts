@@ -135,6 +135,13 @@ export interface MietSollstellung {
   lauf_id: string | null
   erstellt_am: string
   positionen: MietSollstellungPosition[]
+  /** Stufe 4d (Nebenforderungen); optional für ältere Antworten/Mocks. */
+  mahnung_id?: string | null
+  /** Rücklastschriftgebühr: Zahlung, deren Bankgebühr weiterbelastet wurde. */
+  bezug_zahlung_id?: string | null
+  gebuehr_kontoumsatz_id?: string | null
+  grund_code?: string | null
+  beleg_hinweis?: string | null
 }
 
 export interface MietLaufFilter {

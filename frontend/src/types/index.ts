@@ -431,6 +431,8 @@ export interface KontoauszugPosition {
   /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung und ggf. der Lastschriftlauf. */
   quelle?: 'manuell' | 'ebanking' | 'lastschrift'
   lastschrift_lauf_id?: string | null
+  /** Nur Sollstellungszeilen von Mieterkonten: 'miete' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr'. */
+  sollstellungs_typ?: string
 }
 
 export interface BuchungDetailPosition {
@@ -716,7 +718,7 @@ export interface Mahnlauf {
   id: string
   objekt: string
   trigger: 'automatisch' | 'manuell'
-  status: 'simulation' | 'ausstehend' | 'freigegeben' | 'ausgefuehrt' | 'fehler'
+  status: 'simulation' | 'ausstehend' | 'freigegeben' | 'ausgefuehrt' | 'fehler' | 'verworfen'
   erstellt_am: string
   anzahl_mahnungen: number
   gesamt_gebuehren: string

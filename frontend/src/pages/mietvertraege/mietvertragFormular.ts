@@ -36,6 +36,9 @@ export const FELDER_FEHLERSCHLUESSEL = [
   'kaution', 'staffeln', 'kuendigungsverzicht_bis', 'umsatzsteuer_option', 'ust_satz',
 ] as const
 
+/** Feldschlüssel, die der Dialog zusätzlich selbst zeigt (Stufe 4d). */
+export const DIALOG_FEHLERSCHLUESSEL = ['schuldner_typ'] as const
+
 let zaehler = 0
 export function neuerStaffelKey(): string {
   zaehler += 1
@@ -218,7 +221,7 @@ export function trenneFehler(daten: unknown): { felder: Record<string, unknown>;
   if (typeof daten === 'string') return { felder, uebrige: fehlerTexte(daten) }
   if (!daten || typeof daten !== 'object') return { felder, uebrige }
   for (const [schluessel, wert] of Object.entries(daten as Record<string, unknown>)) {
-    if ((FELDER_FEHLERSCHLUESSEL as readonly string[]).includes(schluessel)) {
+    if (([...FELDER_FEHLERSCHLUESSEL, ...DIALOG_FEHLERSCHLUESSEL] as readonly string[]).includes(schluessel)) {
       felder[schluessel] = wert
     } else {
       const texte = fehlerTexte(wert)

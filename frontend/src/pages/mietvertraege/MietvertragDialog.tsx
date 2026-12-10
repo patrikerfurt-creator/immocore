@@ -1,9 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { mietvertraegeApi, type Mietvertrag, type MietvertragPayload, type MietvertragStatus } from '../../api/mietvertraege'
+import {
+  mietvertraegeApi, type Mietvertrag, type MietvertragPayload, type MietvertragStatus, type SchuldnerTyp,
+} from '../../api/mietvertraege'
 import { Button } from '../../components/ui/Button'
 import { MietvertragFelder } from './MietvertragFelder'
 import { PersonAuswahl } from './PersonAuswahl'
+import { SchuldnerTypFeld, schuldnerTypVorschlag } from './SchuldnerTypFeld'
+import { fehlerTexte } from './mietvertragFormular'
 import {
   baueFelderPayload, leereFelderWerte, trenneFehler, werteAusMietvertrag,
   type MietvertragFelderWerte,
@@ -14,6 +18,8 @@ interface Props {
   einheit: { id: string; einheit_nr: string }
   /** Objekt „mit Steuer"? Steuert das USt-Gate in den Feldern. */
   objektUmsatzsteuerPflichtig: boolean
+  /** Einheitentyp (z. B. „Gewerbe“) für den Vorschlag des Schuldnertyps; ohne Angabe kein Vorschlag. */
+  einheitTyp?: string | null
   /** Gesetzt = Bearbeiten, sonst Anlegen. */
   vertrag?: Mietvertrag | null
   onClose: () => void
@@ -30,7 +36,7 @@ function antwortDaten(e: unknown): unknown {
 }
 
 export function MietvertragDialog({
-  einheit, objektUmsatzsteuerPflichtig, vertrag = null, onClose, onGespeichert,
+  einheit, objektUmsatzsteuerPflichtig, einheitTyp = null, vertrag = null, onClose, onGespeichert,
 }: Props) {
   const qc = useQueryClient()
   const bearbeiten = vertrag !== null
@@ -43,6 +49,12 @@ export function MietvertragDialog({
   const [mieterId, setMieterId] = useState(vertrag?.mieter ?? '')
   const [mieterName, setMieterName] = useState(vertrag?.mieter_name ?? '')
   const [status, setStatus] = useState<MietvertragStatus>(vertrag?.status ?? 'aktiv')
+  // Anlegen: Vorschlag (Gewerbe -> Unternehmer, sonst Verbraucher) vorbelegt, aber änderbar. Bearbeiten: gespeicherter Wert,
+  // ein leerer Bestand wird NICHT ungefragt vorbelegt (nur als Vorschlag angezeigt).
+  const vorschlag = schuldnerTypVorschlag(einheitTyp)
+  const [schuldnerTyp, setSchuldnerTyp] = useState<SchuldnerTyp | ''>(
+    () => (vertrag ? (vertrag.schuldner_typ ?? '') : (vorschlag ?? '')),
+  )
   const [feldFehler, setFeldFehler] = useState<Record<string, unknown>>({})
   const [kopfFehler, setKopfFehler] = useState<string[]>([])
   const [gespeichert, setGespeichert] = useState<Mietvertrag | null>(null)
@@ -78,6 +90,10 @@ export function MietvertragDialog({
     const payload: MietvertragPayload = { ...baueFelderPayload(werte), mieter: mieterId }
     if (bearbeiten) payload.status = status
     else payload.einheit = einheit.id
+    // Schuldnertyp nur senden, wenn gesetzt (Anlegen) bzw. geändert (Bearbeiten).
+    if (bearbeiten ? schuldnerTyp !== (vertrag?.schuldner_typ ?? '') : schuldnerTyp !== '') {
+      payload.schuldner_typ = schuldnerTyp || null
+    }
     mutation.mutate(payload)
   }
 
@@ -161,6 +177,9 @@ export function MietvertragDialog({
               <MietvertragFelder value={werte} onChange={setWerte}
                 objektUmsatzsteuerPflichtig={objektUmsatzsteuerPflichtig}
                 fehler={feldFehler} endeErforderlich={status !== 'aktiv'} />
+
+              <SchuldnerTypFeld value={schuldnerTyp} onChange={setSchuldnerTyp} vorschlag={vorschlag}
+                fehler={fehlerTexte(feldFehler.schuldner_typ)} />
             </div>
 
             <div className="flex justify-end gap-2 px-5 py-3 border-t">
