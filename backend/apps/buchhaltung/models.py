@@ -2151,6 +2151,51 @@ class MietZahlungZuordnung(models.Model):
         return f"Zuordnung {self.betrag} € → {self.sollstellung_id}"
 
 
+class MietVerzugszins(models.Model):
+    """Nachweis der Verzugszinsrechnung je Hauptforderung und Zins-Sollstellung (Stufe 4d-3, GoBD).
+
+    Eine Zeile je (Zins-Sollstellung, Hauptforderung): ``zins_kumuliert`` = Z_kum der Hauptforderung bis
+    ``berechnet_bis`` (Stichtag, exklusiv), ``betrag`` = der mit dieser Zins-Sollstellung neu erhobene Teil
+    (Z_kum minus die bis dahin aktiv erhobenen Betraege). ``segmente`` haelt die Zeitachse
+    [{von, bis, rest, basiszins, satz, tage, zins_exakt}] als Strings. Aktiv = ``storniert_am IS NULL``.
+    Zeilen werden nie geloescht; geschrieben nur ueber ``miet_verzugszins_service``.
+    """
+    id                = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zins_sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, related_name='verzugszins_zeilen')
+    haupt_sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, related_name='verzugszinsen')
+    berechnet_bis     = models.DateField(help_text='Stichtag der Berechnung (exklusiv: Zins bis zum Vortag).')
+    aufschlag         = models.DecimalField(max_digits=4, decimal_places=2, help_text='Prozentpunkte ueber dem Basiszins (§ 288 BGB).')
+    zins_kumuliert    = models.DecimalField(max_digits=12, decimal_places=2, help_text='Z_kum der Hauptforderung bis zum Stichtag.')
+    betrag            = models.DecimalField(max_digits=12, decimal_places=2, help_text='Neu erhobener Teil (Z_kum minus bereits aktiv erhoben), > 0.')
+    segmente          = models.JSONField(default=list)
+    storniert_am      = models.DateTimeField(null=True, blank=True)
+    erstellt_am       = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Miet-Verzugszins (Nachweis)'
+        verbose_name_plural = 'Miet-Verzugszinsen (Nachweis)'
+        ordering            = ['berechnet_bis', 'erstellt_am']
+        constraints = [
+            models.CheckConstraint(condition=Q(betrag__gt=0), name='ck_miet_verzugszins_betrag_positiv'),
+            models.CheckConstraint(
+                condition=Q(zins_kumuliert__gte=models.F('betrag')), name='ck_miet_verzugszins_kum_ge_betrag',
+            ),
+            models.CheckConstraint(condition=Q(aufschlag__gt=0), name='ck_miet_verzugszins_aufschlag_positiv'),
+            models.UniqueConstraint(
+                fields=['zins_sollstellung', 'haupt_sollstellung'], name='uniq_miet_verzugszins_zins_haupt',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['haupt_sollstellung'], condition=Q(storniert_am__isnull=True),
+                name='idx_miet_vz_haupt_aktiv',
+            ),
+        ]
+
+    def __str__(self):
+        return f"Verzugszins {self.betrag} € auf {self.haupt_sollstellung_id} bis {self.berechnet_bis}"
+
+
 class WirtschaftsplanRuecklage(models.Model):
     """Geplante Rücklagen-Zuführung (lt. Wirtschaftsplan) je Wirtschaftsjahr und
     Rücklagen-Buchungsart (911, 912, …).
