@@ -1,8 +1,8 @@
 """
 Mieter-Offene-Posten-Liste (Stufe 4a-3) — nur lesend.
 
-Ersatz fuer das Mahnwesen bis Stufe 4d: zeigt alle nicht stornierten Miet-Sollstellungen eines
-Objekts mit Rest > 0 (``summe_brutto - ist_betrag``). Keine Karenz, keine Mahnstufen.
+Ersatz fuer das Mahnwesen bis Stufe 4d: zeigt alle nicht stornierten Miet-Sollstellungen (auch
+Nebenforderungen, Feld ``typ``) eines Objekts mit Rest > 0 (``summe_brutto - ist_betrag``). Keine Karenz, keine Mahnstufen.
 
 * ``offene_posten_miete``      Liste + Summen je Mieter und gesamt (Decimal).
 * ``offene_posten_csv``        CSV (Semikolon, Komma als Dezimaltrenner) als Text.
@@ -57,6 +57,7 @@ def offene_posten_miete(objekt, stichtag: date, nur_ueberfaellig: bool = False) 
         posten.append({
             'opos_nr': ss.opos_nr,
             'sollstellung_id': ss.id,
+            'typ': ss.typ,
             'mietvertrag_id': mv.id,
             'vertragsnummer': mv.vertragsnummer,
             'mieter_name': mv.mieter.name,

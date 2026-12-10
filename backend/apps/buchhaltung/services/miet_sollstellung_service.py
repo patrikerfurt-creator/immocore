@@ -8,6 +8,9 @@ Aufbau (eine Funktion = eine Aufgabe):
                                   nur lesend. Basis fuer Anlage und Vorschau (Lauf-Service).
 * ``legt_miet_sollstellung_an``   schreibt Kopf, Positionen und (Methode 'soll') die Buchungen.
 * ``storniere_miet_sollstellung`` Kopf-Storno, bei Methode 'soll' mit Gegenbuchungen.
+* ``lege_nebenforderung_an``      intern (Stufe 4d-2): Mahngebuehr, Verzugszinsen, Weiterbelastung
+                                  der Ruecklastschriftgebuehr als MietSollstellung eigenen Typs.
+* ``storniere_nebenforderung``    Storno einer Nebenforderung (einziger Weg ausser dem Mahnungs-Storno).
 
 Buchungslogik (Design Stufe 3, B)
 ---------------------------------
@@ -17,6 +20,14 @@ Sachbuchung "Personenkonto an Erloeskonto" (soll_konto=None + personenkonto, Vor
 an 1776". Steuerfreie Vertraege: nur Erloes, ``steuer_kz='ust_frei_4_12'``, ``ust_satz`` leer.
 Methode 'ist': keine Sachbuchung, nur Nebenbuch (Kopf + Positionen). Die Erloesbuchung bei
 Zahlung gehoert zu Stufe 4.
+
+Nebenforderungen (Stufe 4d-2, Design 4): typ 'mahngebuehr' (BA 023, Konto 41940), 'verzugszinsen'
+(BA 024, Konto 49800), 'ruecklastschriftgebuehr' (BA 941, Konto 41941). Immer ohne USt, Steuerschluessel
+``nicht_steuerbar`` (Schadensersatz bzw. Gebuehr, ``ust_satz`` leer). Soll-Methode: Buchung bei Entstehung
+"Personenkonto an Ertragskonto"; Ist-Methode: erst bei Zahlung (Teilbuchung im Zahlungs-Service). Die
+Konten werden ueber die Konstanten unten strikt im Wirtschaftsjahr aufgeloest, NICHT ueber
+``Buchungsart.erloeskonto_default_nr`` (023/024 benutzt der WEG-Mahnlauf, Bestands-BAs bleiben unveraendert).
+Stufe 5 (USt-Voranmeldung) ignoriert ``nicht_steuerbar``.
 
 Die Sollstellung ist eine Momentaufnahme: Option, Satz, Methode und Monatsbetraege werden
 als Snapshot gespeichert und nie nachgezogen.
@@ -43,11 +54,23 @@ BA_STORNO = '098'
 KONTO_UST = '1776'
 MIETOBJEKT_TYPEN = ('ZH', 'SEV')
 
+# Nebenforderungen des Mieters (Stufe 4d-2)
+TYP_MIETE = 'miete'
+NEBENFORDERUNG_TYPEN = ('mahngebuehr', 'verzugszinsen', 'ruecklastschriftgebuehr')
+NEBENFORDERUNG_BA = {'mahngebuehr': '023', 'verzugszinsen': '024', 'ruecklastschriftgebuehr': '941'}
+NEBENFORDERUNG_KONTO = {'mahngebuehr': '41940', 'verzugszinsen': '49800', 'ruecklastschriftgebuehr': '41941'}
+STEUER_KZ_NICHT_STEUERBAR = 'nicht_steuerbar'
+
 _BA_TEXT = {
     BA_MIETE: 'Miete', BA_NKVZ: 'Nebenkostenvorauszahlung',
-    # Nebenforderungen (Stufe 4d): heute nur Textschutz, Buchungen entstehen erst in 4d-2.
+    # Nebenforderungen (Stufe 4d-2).
     '023': 'Mahngebühr', '024': 'Verzugszinsen', '941': 'Rücklastschriftgebühr',
 }
+
+
+def ist_nebenforderung(ss) -> bool:
+    """True bei Mahngebuehr, Verzugszinsen und Ruecklastschriftgebuehr (alles ausser typ 'miete')."""
+    return ss.typ != TYP_MIETE
 
 
 def ba_text(ba_nr: str) -> str:
@@ -243,6 +266,11 @@ class MietSollstellungPlan:
         return self.berechnung.leistung_von if self.mietvertrag.beginn > self.periode else self.periode
 
 
+def buchungsmethode_des_objekts(objekt) -> str:
+    """'soll' (Objekt umsatzsteuerpflichtig UND Sollversteuerung), sonst 'ist' (Objektregel, § 7.6)."""
+    return 'soll' if (objekt.umsatzsteuer_pflichtig and objekt.versteuerung == 'soll') else 'ist'
+
+
 def _heute() -> date:
     """Heutiges Datum (eigene Funktion, damit Tests das Zeitfenster kontrolliert verschieben koennen)."""
     return timezone.localdate()
@@ -384,7 +412,7 @@ def plane_miet_sollstellung(mietvertrag, periode: date) -> MietSollstellungPlan:
         if mietvertrag.umsatzsteuer_option else None
     )
 
-    methode = 'soll' if (objekt.umsatzsteuer_pflichtig and objekt.versteuerung == 'soll') else 'ist'
+    methode = buchungsmethode_des_objekts(objekt)
     return MietSollstellungPlan(
         mietvertrag=mietvertrag, objekt=objekt, personenkonto=personenkonto, wirtschaftsjahr=wj,
         periode=periode, berechnung=berechnung, buchungsmethode=methode,
@@ -492,6 +520,134 @@ def legt_miet_sollstellung_an(mietvertrag, periode: date, user=None, lauf=None):
 
 
 # ---------------------------------------------------------------------------
+# Nebenforderungen (Stufe 4d-2) — intern, kein oeffentlicher Endpunkt
+# ---------------------------------------------------------------------------
+
+def _nebenforderung_betrag(betrag) -> Decimal:
+    """Decimal > 0 mit hoechstens zwei Nachkommastellen; float ist verboten."""
+    try:
+        betrag = _dezimal(betrag, 'betrag')
+        if not betrag.is_finite() or betrag != _auf_cent(betrag):
+            raise ValidationError('betrag: Beträge dürfen höchstens zwei Nachkommastellen haben.')
+    except ArithmeticError:     # z.B. 'abc', '1e400'
+        raise ValidationError('betrag: kein gültiger Betrag.')
+    if betrag <= 0:
+        raise ValidationError('Der Betrag einer Nebenforderung muss größer als 0 sein.')
+    return betrag
+
+
+def _pruefe_nebenforderung_bezug(typ: str, personenkonto, mietvertrag, mahnung, bezug_zahlung) -> None:
+    """Bezug je Typ (wie die Check-Constraints, aber mit lesbarer Meldung) und Zugehoerigkeit zum Mieter."""
+    if typ == 'ruecklastschriftgebuehr':
+        if bezug_zahlung is None or mahnung is not None:
+            raise ValidationError('Eine Rücklastschriftgebühr braucht die zurückgegebene Zahlung (und keine Mahnung).')
+        if bezug_zahlung.mietvertrag_id != mietvertrag.pk:
+            raise ValidationError('Die Zahlung gehört nicht zu diesem Mietvertrag.')
+        return
+    if mahnung is None or bezug_zahlung is not None:
+        raise ValidationError('Mahngebühr und Verzugszinsen brauchen die auslösende Mahnung (und keine Zahlung).')
+    if mahnung.personenkonto_id != personenkonto.pk:
+        raise ValidationError('Die Mahnung gehört nicht zum Mieterkonto dieses Mietvertrags.')
+
+
+def _buche_nebenforderung_soll(ss, ba, konto, wj, mietvertrag, personenkonto, objekt, user):
+    """Soll-Methode: bei Entstehung "Personenkonto an Ertragskonto" (steuer_kz nicht_steuerbar, ust_satz leer)."""
+    from apps.buchhaltung.models import Buchung
+
+    return Buchung.objects.create(
+        objekt=objekt, buchungsart=ba, betrag=ss.summe_brutto,
+        soll_konto=None, haben_konto=konto, personenkonto=personenkonto,
+        belegnr=ss.opos_nr, buchungsdatum=ss.faellig_am, belegdatum=ss.faellig_am,
+        buchungstext=nebenforderung_text(ss.typ, ss.faellig_am, mietvertrag.vertragsnummer),
+        wirtschaftsjahr=wj, status='festgeschrieben', erstellt_von=user,
+        miet_sollstellung=ss, steuer_kz=STEUER_KZ_NICHT_STEUERBAR, ust_satz=None,
+    )
+
+
+def nebenforderung_text(typ: str, datum: date, vertragsnr: str = '') -> str:
+    """Text einer Nebenforderung mit Entstehungsdatum (statt Periode), z. B. 'Mahngebühr 14.06.2027 V-1'."""
+    return f'{ba_text(NEBENFORDERUNG_BA[typ])} {datum:%d.%m.%Y} {vertragsnr}'.strip()
+
+
+@transaction.atomic
+def lege_nebenforderung_an(mietvertrag, typ: str, betrag, datum: date, user, *, mahnung=None,
+                           bezug_zahlung=None, grund_code: str = '', beleg_hinweis: str = '',
+                           gebuehr_kontoumsatz=None):
+    """Legt eine Nebenforderung (Mahngebuehr / Verzugszinsen / Ruecklastschriftgebuehr) als MietSollstellung an.
+
+    INTERN: kein REST-Endpunkt; aufgerufen vom Mahn- bzw. Weiterbelastungs-Service. ``datum`` =
+    Entstehungsdatum (Mahn- bzw. Weiterbelastungsdatum): ``periode`` ist dessen Monatserster,
+    ``leistung_von = leistung_bis = faellig_am = datum``. Keine Miete (``kaltmiete_monat = nk_monat = 0``),
+    keine USt (Option False, Satz 0, ``summe_ust`` 0), kein Lauf. Buchungsmethode nach der Objektregel.
+    Genau eine Position (BA 023/024/941, Ertragskonto 41940/49800/41941 strikt im Wirtschaftsjahr des
+    Datums, ``ust_konto`` leer, netto = brutto = ``betrag``). Soll-Methode: eine Buchung "Personenkonto
+    an Ertragskonto", ``steuer_kz = nicht_steuerbar``; Ist-Methode: keine Hauptbuchung (sie entsteht
+    bei der Zahlung im Zahlungs-Service).
+
+    Bezug: Mahngebuehr/Verzugszinsen ``mahnung`` (je Mahnung/Typ hoechstens eine aktive), Ruecklast-
+    schriftgebuehr ``bezug_zahlung`` (hoechstens eine aktive je Zahlung; Constraints). Jede Verletzung
+    ist ein ``ValidationError`` und hinterlaesst nichts. Rueckgabe: die ``MietSollstellung``.
+    """
+    from apps.buchhaltung.models import Buchungsart, MietSollstellung, MietSollstellungPosition
+    from apps.buchhaltung.services.opos_nr_service import naechste_opos_nr
+    from apps.konten.models import Personenkonto
+    from apps.personen.models import Mietvertrag
+
+    if user is None:
+        raise ValidationError('Für die Nebenforderung ist ein Benutzer (Ersteller) erforderlich.')
+    if typ not in NEBENFORDERUNG_TYPEN:
+        raise ValidationError(
+            f'Unbekannter Nebenforderungstyp „{typ}“ (erlaubt: {", ".join(NEBENFORDERUNG_TYPEN)}).'
+        )
+    betrag = _nebenforderung_betrag(betrag)
+    if not isinstance(datum, date):
+        raise ValidationError('datum: ein Datum ist erforderlich.')
+
+    mietvertrag = Mietvertrag.objects.select_related('einheit__objekt').get(pk=mietvertrag.pk)
+    objekt = mietvertrag.einheit.objekt
+    # Sperrreihenfolge wie im Zahlungs-Service: Personenkonto zuerst.
+    personenkonto = (
+        Personenkonto.objects.select_for_update(of=('self',)).filter(mietvertrag=mietvertrag).first()
+    )
+    if personenkonto is None:
+        raise ValidationError(
+            f'Für den Vertrag {mietvertrag.vertragsnummer} existiert kein Mieterkonto '
+            '(Management-Command mieterkonten_nachziehen).'
+        )
+    _pruefe_nebenforderung_bezug(typ, personenkonto, mietvertrag, mahnung, bezug_zahlung)
+
+    periode = datum.replace(day=1)
+    wj = pruefe_periode_fuer_objekt(objekt, periode)
+    ba_nr = NEBENFORDERUNG_BA[typ]
+    ba = Buchungsart.objects.filter(nr=ba_nr).first()
+    if ba is None:
+        raise ValidationError(f'Buchungsart {ba_nr} fehlt (Datenmigration nicht gelaufen?).')
+    konto = _konto_im_wj(wj, NEBENFORDERUNG_KONTO[typ], f'Erträge {ba_text(ba_nr)}')
+
+    ss = MietSollstellung.objects.create(
+        objekt=objekt, mietvertrag=mietvertrag, personenkonto=personenkonto, lauf=None,
+        typ=typ, periode=periode, leistung_von=datum, leistung_bis=datum,
+        tage_anteil=0, tage_monat=monatsende(periode).day,
+        faellig_am=datum, opos_nr=naechste_opos_nr(objekt),
+        umsatzsteuer_option=False, ust_satz=Decimal('0.00'),
+        objekt_ust_pflichtig=objekt.umsatzsteuer_pflichtig, versteuerung_objekt=objekt.versteuerung,
+        buchungsmethode=buchungsmethode_des_objekts(objekt),
+        kaltmiete_monat=Decimal('0.00'), nk_monat=Decimal('0.00'),
+        summe_netto=betrag, summe_ust=Decimal('0.00'), summe_brutto=betrag,
+        ist_betrag=Decimal('0.00'), status_cached='offen', erstellt_von=user,
+        mahnung=mahnung, bezug_zahlung=bezug_zahlung,
+        grund_code=grund_code or '', beleg_hinweis=beleg_hinweis or '', gebuehr_kontoumsatz=gebuehr_kontoumsatz,
+    )
+    MietSollstellungPosition.objects.create(
+        sollstellung=ss, ba=ba, erloeskonto=konto, ust_konto=None,
+        netto=betrag, ust_satz=None, ust_betrag=Decimal('0.00'), brutto=betrag,
+    )
+    if ss.buchungsmethode == 'soll':
+        _buche_nebenforderung_soll(ss, ba, konto, wj, mietvertrag, personenkonto, objekt, user)
+    return ss
+
+
+# ---------------------------------------------------------------------------
 # Storno
 # ---------------------------------------------------------------------------
 
@@ -555,8 +711,12 @@ def _gegenbuchungen(ss, user, storno_datum_heute: date) -> list:
 
 
 @transaction.atomic
-def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
+def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenforderung_erlaubt: bool = False):
     """Storniert eine Miet-Sollstellung (nur wenn ``ist_betrag == 0`` und noch nicht storniert).
+
+    Guard (Stufe 4d-2): Nebenforderungen (typ <> 'miete') sind hier nur mit dem internen Schalter
+    ``nebenforderung_erlaubt`` stornierbar, den ausschliesslich ``storniere_nebenforderung`` (und der
+    Mahnungs-Storno, 4d-4) setzt — sonst Fehler; REST und Mietlauf-Storno kommen so nie an sie heran.
 
     Setzt ``storniert_am/_von/_grund`` und ``status_cached='storniert'``. Bei Methode 'soll'
     entsteht je Originalbuchung eine Gegenbuchung (Beine vertauscht, BA 098 STO, ``storno_von``
@@ -572,6 +732,11 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
     ss = MietSollstellung.objects.select_for_update().get(pk=sollstellung.pk)
     if ss.storniert_am is not None:
         raise ValidationError('Die Sollstellung ist bereits storniert.')
+    if ist_nebenforderung(ss) and not nebenforderung_erlaubt:
+        raise ValidationError(
+            'Mahngebühren, Verzugszinsen und Rücklastschriftgebühren können nicht einzeln storniert werden — '
+            'nur über den Storno der Mahnung bzw. der Gebührenweiterbelastung.'
+        )
     if ss.ist_betrag != 0:
         raise ValidationError(
             f'Die Sollstellung kann nicht storniert werden — es sind bereits {ss.ist_betrag} € '
@@ -588,6 +753,17 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
     for feld in ('storniert_am', 'storniert_von', 'storniert_grund', 'status_cached'):
         setattr(sollstellung, feld, getattr(ss, feld))
     return ss
+
+
+def storniere_nebenforderung(sollstellung, user, grund: str = ''):
+    """Storniert eine Nebenforderung (Service-Pfad hinter Mahnungs- bzw. Weiterbelastungs-Storno).
+
+    Wie ``storniere_miet_sollstellung`` (nur bei ``ist_betrag == 0``; Soll-Methode mit Gegenbuchungen,
+    Steuerschluessel ``nicht_steuerbar`` uebernommen), aber nur fuer typ <> 'miete'.
+    """
+    if not ist_nebenforderung(sollstellung):
+        raise ValidationError('Das ist keine Nebenforderung — Mietforderungen werden über ihren eigenen Storno storniert.')
+    return storniere_miet_sollstellung(sollstellung, user, grund, nebenforderung_erlaubt=True)
 
 
 def pruefe_buchung_manuell_aenderbar(buchung) -> None:

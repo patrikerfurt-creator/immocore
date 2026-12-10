@@ -2374,6 +2374,49 @@ class MietZahlungViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return self._antwort(zahlung)
 
+    @action(detail=True, methods=['post'], url_path='ruecklastschrift-gebuehr')
+    def ruecklastschrift_gebuehr(self, request, pk=None):
+        """Bankgebuehr einer Ruecklastschrift an den Mieter weiterbelasten (Nebenforderung).
+
+        Body: {betrag, grund_code (Pflicht), datum? (Default heute), kontoumsatz_id? | beleg_hinweis}.
+        Nur bei quelle 'lastschrift' + status 'zurueckgegeben', hoechstens einmal je Zahlung, betrag <= tatsaechlich
+        belastete Bankgebuehr (kontoumsatz_id: negativer Bankumsatz; ohne ihn ist beleg_hinweis Pflicht), kein Aufschlag.
+        Nur zulaessig, wenn der Mieter die Rueckgabe zu vertreten hat (nicht bei Vermieterfehler wie falschem Betrag,
+        fehlendem Mandat oder Einzug vor Faelligkeit/Vorankuendigung). grund_code: keine_deckung | widerspruch_unberechtigt
+        | konto_erloschen | sonstiges_vom_mieter_zu_vertreten. Antwort 201: die neue Miet-Sollstellung (typ
+        'ruecklastschriftgebuehr'); Fehler 400 {"error": Text}.
+        """
+        from decimal import Decimal, InvalidOperation
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.miet_zahlung_service import belaste_ruecklastschriftgebuehr
+        zahlung = self.get_object()
+        betrag_roh = request.data.get('betrag')
+        if betrag_roh is None or str(betrag_roh).strip() == '':
+            raise DRFValidationError({'error': 'betrag erforderlich.'})
+        try:
+            betrag = Decimal(str(betrag_roh).strip())
+        except InvalidOperation:
+            raise DRFValidationError({'error': 'Ungültiger Betrag.'})
+        datum = _miet_datum(request.data.get('datum'), 'datum', default=_miet_heute())
+        ku = None
+        if ku_id := request.data.get('kontoumsatz_id'):
+            ku = Kontoumsatz.objects.filter(pk=_miet_uuid(ku_id, 'kontoumsatz_id')).first()
+            if ku is None:
+                raise DRFValidationError({'error': 'Kontoumsatz nicht gefunden.'})
+        hinweis = request.data.get('beleg_hinweis')
+        try:
+            ss = belaste_ruecklastschriftgebuehr(
+                zahlung, betrag, datum, request.data.get('grund_code') or '', request.user,
+                gebuehr_kontoumsatz=ku, beleg_hinweis=hinweis if isinstance(hinweis, str) else '',
+            )
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        ss = MietSollstellung.objects.select_related(
+            'mietvertrag__einheit', 'mietvertrag__mieter', 'storniert_von',
+        ).prefetch_related('positionen__ba', 'positionen__erloeskonto').get(pk=ss.pk)
+        return Response(MietSollstellungSerializer(ss).data, status=status.HTTP_201_CREATED)
+
     @action(detail=False, methods=['get'], url_path='guthaben-uebersicht')
     def guthaben_uebersicht(self, request):
         """Guthaben auf USt-pflichtigen Vertraegen. Query: objekt (Pflicht), stichtag (Default heute)."""

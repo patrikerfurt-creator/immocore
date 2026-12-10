@@ -475,8 +475,9 @@ class OffenePostenApiTest(_Api, ZahlungsBasis):
         self.assertEqual(sorted(p), sorted([
             'opos_nr', 'sollstellung_id', 'mietvertrag_id', 'vertragsnummer', 'mieter_name', 'einheit_nr',
             'personenkonto_id', 'periode', 'faellig_am', 'summe_brutto', 'ist_betrag', 'rest',
-            'tage_ueberfaellig', 'buchungsmethode',
+            'tage_ueberfaellig', 'buchungsmethode', 'typ',          # 'typ' seit 4d-2 (Nebenforderungen)
         ]))
+        self.assertEqual(p['typ'], 'miete')
 
     def test_summen_je_mieter_und_gesamt(self):
         anderer = self.neuer_vertrag(kalt='500.00', nk='100.00', option=False)

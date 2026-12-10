@@ -302,14 +302,24 @@ class FelderTest(MietBasis):
 # ---------------------------------------------------------------------------
 
 class _NebenforderungMixin:
-    """Legt eine Sollstellung mit abweichendem Typ direkt per ORM an (Choices werden nicht erzwungen).
+    """Legt eine Sollstellung mit Nebenforderungs-Typ direkt per ORM an (ohne Service/Buchung).
 
-    Hinweis: 'ruecklastschriftgebuehr' (22 Zeichen) passt nicht in typ (max_length=20) - 4d-2 muss das Feld verbreitern.
+    Seit 4d-2 verlangen die Check-Constraints den Bezug je Typ: Mahngebuehr/Verzugszinsen eine Mahnung,
+    Ruecklastschriftgebuehr eine Zahlung (Basis mit ``neue_zahlung``).
     """
 
     def nebenforderung(self, mv=None, typ='mahngebuehr', periode=date(2027, 12, 1), brutto='2.50', faellig=None):
+        from apps.buchhaltung.models import Mahnlauf, Mahnung
         mv = mv or self.mv
         brutto = D(brutto)
+        bezug = {}
+        if typ in ('mahngebuehr', 'verzugszinsen'):
+            lauf = Mahnlauf.objects.create(objekt=self.objekt, ausgefuehrt_von=self.user)
+            bezug['mahnung'] = Mahnung.objects.create(
+                lauf=lauf, personenkonto=mv.personenkonto, mahnstufe=1, offene_posten_summe=D('1428.00'),
+            )
+        elif typ == 'ruecklastschriftgebuehr':
+            bezug['bezug_zahlung'] = self.neue_zahlung('10.00', mv=mv)
         return MietSollstellung.objects.create(
             objekt=self.objekt, mietvertrag=mv, personenkonto=mv.personenkonto, typ=typ,
             periode=periode, leistung_von=periode, leistung_bis=periode, tage_anteil=0, tage_monat=31,
@@ -317,7 +327,7 @@ class _NebenforderungMixin:
             umsatzsteuer_option=False, ust_satz=D('0'), objekt_ust_pflichtig=True,
             versteuerung_objekt='soll', buchungsmethode='ist',
             kaltmiete_monat=D('0'), nk_monat=D('0'),
-            summe_netto=brutto, summe_ust=D('0'), summe_brutto=brutto, erstellt_von=self.user,
+            summe_netto=brutto, summe_ust=D('0'), summe_brutto=brutto, erstellt_von=self.user, **bezug,
         )
 
 
@@ -379,10 +389,11 @@ class TypMieteRiegelTest(_NebenforderungMixin, MietBasis):
             plane_miet_sollstellung(self.mv, FEB)
 
     def test_dublettenpruefung_ignoriert_nebenforderung_gleicher_periode(self):
-        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
-        MietSollstellung.objects.filter(pk=ss.pk).update(typ='mahngebuehr')
+        self.nebenforderung(periode=FEB, faellig=FEB)
         plan = plane_miet_sollstellung(self.mv, FEB)                    # kein SollstellungBereitsVorhanden
         self.assertIsNotNone(plan)
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)    # DB-Unique gilt nur fuer typ 'miete'
+        self.assertEqual(ss.typ, 'miete')
 
     # --- _BA_TEXT-Schutz ---------------------------------------------------------------------
     def test_ba_text_kennt_nebenforderungen_und_wirft_nie_keyerror(self):
@@ -411,7 +422,7 @@ class LastschriftTypMieteTest(_NebenforderungMixin, LsBasis):
         self.assertEqual(ergebnis.summe, D('1428.00'))
 
     def test_vertrag_nur_mit_nebenforderung_ist_kein_kandidat(self):
-        self.nebenforderung(typ='rl_gebuehr', periode=FEB, faellig=FEB, brutto='5.00')
+        self.nebenforderung(typ='ruecklastschriftgebuehr', periode=FEB, faellig=FEB, brutto='5.00')
         ergebnis = self.lauf_vorschau()
         self.assertEqual(ergebnis.positionen, [])
         self.assertEqual(ergebnis.ausgeschlossen, [])

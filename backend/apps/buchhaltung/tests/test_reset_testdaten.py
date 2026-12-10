@@ -8,9 +8,11 @@ from apps.buchhaltung.models import (
     MietZahlung, MietZahlungZuordnung,
 )
 from apps.buchhaltung.services.miet_sollstellungslauf_service import fuehre_aus
-from apps.buchhaltung.services.miet_zahlung_service import ruecklastschrift_miet_zahlung
-from apps.buchhaltung.tests.miet_lastschrift_hilfen import EINZUG, MAERZ, LsIstBasis
-from apps.konten.models import Personenkonto
+from apps.buchhaltung.services.miet_zahlung_service import (
+    belaste_ruecklastschriftgebuehr, ruecklastschrift_miet_zahlung,
+)
+from apps.buchhaltung.tests.miet_lastschrift_hilfen import D, EINZUG, MAERZ, LsIstBasis
+from apps.konten.models import Konto, Personenkonto
 from apps.personen.models import Mietvertrag, Person
 
 URL = '/api/v1/reset-testdaten/'
@@ -26,6 +28,13 @@ class ResetTestdatenTest(LsIstBasis):
         lauf = self.lauf()
         z = self.zahlung_zu(lauf)
         ruecklastschrift_miet_zahlung(z, self.user, 'AM04', date(2027, 3, 3), self.bank_konto)
+        # Stufe 4d-2: Weiterbelastung (MietSollstellung -> PROTECT -> MietZahlung und Kontoumsatz)
+        Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41941', kontoname='RLG', kontoart='standard')
+        belaste_ruecklastschriftgebuehr(
+            z, D('5.00'), date(2027, 3, 3), 'keine_deckung', self.user,
+            gebuehr_kontoumsatz=self.neuer_kontoumsatz('-5.00', date(2027, 3, 3)),
+        )
+        self.assertTrue(MietSollstellung.objects.filter(typ='ruecklastschriftgebuehr').exists())
         self.zahle('100.00')
         # Ist-Versteuerung bucht bei der Sollstellung nichts: eine Soll-artige Buchung mit Verweis nachstellen
         ss = MietSollstellung.objects.filter(personenkonto=self.mv.personenkonto).first()

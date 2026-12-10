@@ -80,6 +80,7 @@ def miet_sollstellung_detail(personenkonto, sollstellung_id) -> dict | None:
     } for p in sorted(ss.positionen.all(), key=lambda p: p.ba.nr)]
     return {
         'opos_nr': ss.opos_nr,
+        'sollstellungs_typ': ss.typ,
         'periode': str(ss.periode),
         'leistung_von': str(ss.leistung_von),
         'leistung_bis': str(ss.leistung_bis),
@@ -224,18 +225,27 @@ def _miet_eintraege(ss_qs) -> list[dict]:
     (Nebenbuch) ist nur die OP-Spalte und wirkt nicht auf den Saldo. Stornierte
     Sollstellungen werden mit `storniert=True` ausgeliefert und wirken nicht auf den Saldo.
     """
+    from apps.buchhaltung.services.miet_sollstellung_service import ist_nebenforderung, nebenforderung_text
+
     eintraege = []
     for ss in ss_qs:
         ist_storniert = ss.storniert_am is not None
+        # Nebenforderungen (Mahngebuehr, Verzugszinsen, Ruecklastschriftgebuehr): Text und Datum
+        # mit dem Entstehungsdatum statt der Periode.
+        if ist_nebenforderung(ss):
+            datum, text = ss.faellig_am, nebenforderung_text(ss.typ, ss.faellig_am)
+        else:
+            datum, text = ss.periode, f"Miete {ss.periode.strftime('%m/%Y')}"
         eintraege.append({
-            '_datum': ss.periode,
+            '_datum': datum,
             '_sort2': ss.erstellt_am,
             'id': str(ss.id),
             'typ': 'sollstellung',
+            'sollstellungs_typ': ss.typ,
             'opos_nr': ss.opos_nr,
             'bu_nr': ss.opos_nr,
-            'buchungsdatum': str(ss.periode),
-            'buchungstext': f"Miete {ss.periode.strftime('%m/%Y')}",
+            'buchungsdatum': str(datum),
+            'buchungstext': text,
             'soll': float(ss.summe_brutto),
             'haben': None,
             'netto': float(ss.summe_netto),

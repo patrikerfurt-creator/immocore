@@ -717,6 +717,9 @@ class MietSollstellungSerializer(serializers.ModelSerializer):
     mietvertrag_id = serializers.UUIDField(read_only=True)
     personenkonto_id = serializers.UUIDField(read_only=True)
     lauf_id = serializers.UUIDField(read_only=True)
+    mahnung_id = serializers.UUIDField(read_only=True)
+    bezug_zahlung_id = serializers.UUIDField(read_only=True)
+    gebuehr_kontoumsatz_id = serializers.UUIDField(read_only=True)
     vertragsnummer = serializers.CharField(source='mietvertrag.vertragsnummer', read_only=True)
     mieter_name = serializers.CharField(source='mietvertrag.mieter.name', read_only=True)
     einheit_nr = serializers.CharField(source='mietvertrag.einheit.einheit_nr', read_only=True)
@@ -736,6 +739,7 @@ class MietSollstellungSerializer(serializers.ModelSerializer):
             'summe_netto', 'summe_ust', 'summe_brutto', 'ist_betrag',
             'status', 'storniert_am', 'storniert_von_name', 'storniert_grund',
             'lauf_id', 'erstellt_am', 'positionen',
+            'mahnung_id', 'bezug_zahlung_id', 'gebuehr_kontoumsatz_id', 'grund_code', 'beleg_hinweis',
         ]
         read_only_fields = fields
 

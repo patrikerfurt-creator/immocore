@@ -187,7 +187,9 @@ class Buchung(models.Model):
     )
     steuer_kz = models.CharField(
         max_length=20, blank=True, default='',
-        help_text="Steuerschlüssel: '' (keiner), 'ust_pflichtig', 'ust_frei_4_12'.",
+        help_text="Steuerschlüssel: '' (keiner), 'ust_pflichtig', 'ust_frei_4_12', "
+                  "'nicht_steuerbar' (Nebenforderungen Mieter: Mahngebühr, Verzugszinsen, Rücklastschriftgebühr; "
+                  "ust_satz leer).",
     )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
@@ -1797,7 +1799,10 @@ class MietSollstellung(models.Model):
     werden bei der Anlage eingefroren und danach nicht mehr verändert.
     """
     TYP_CHOICES = [
-        ('miete', 'Miete'),
+        ('miete',                   'Miete'),
+        ('mahngebuehr',             'Mahngebühr'),
+        ('verzugszinsen',           'Verzugszinsen'),
+        ('ruecklastschriftgebuehr', 'Rücklastschriftgebühr (Weiterbelastung)'),
     ]
     BUCHUNGSMETHODE_CHOICES = [
         ('soll', 'Soll-Versteuerung (Sachbuchung bei Sollstellung)'),
@@ -1811,7 +1816,29 @@ class MietSollstellung(models.Model):
     lauf          = models.ForeignKey(
         MietSollstellungslauf, on_delete=models.PROTECT, null=True, blank=True, related_name='sollstellungen',
     )
-    typ           = models.CharField(max_length=20, choices=TYP_CHOICES, default='miete')
+    typ           = models.CharField(max_length=30, choices=TYP_CHOICES, default='miete')
+    # Nebenforderungen (Stufe 4d-2): Bezug je Typ. Mahngebuehr/Verzugszinsen -> mahnung,
+    # Ruecklastschriftgebuehr -> bezug_zahlung (Check-Constraints unten). Angelegt wird nur ueber
+    # ``miet_sollstellung_service.lege_nebenforderung_an``.
+    mahnung       = models.ForeignKey(
+        'Mahnung', on_delete=models.PROTECT, null=True, blank=True, related_name='miet_sollstellungen',
+        help_text='Nur Mahngebühr/Verzugszinsen: die auslösende Mahnung.',
+    )
+    bezug_zahlung = models.ForeignKey(
+        'MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='nebenforderungen',
+        help_text='Nur Rücklastschriftgebühr: die zurückgegebene Lastschrift-Zahlung.',
+    )
+    gebuehr_kontoumsatz = models.ForeignKey(
+        'Kontoumsatz', on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Nur Rücklastschriftgebühr: Bankumsatz, der die belastete Gebühr nachweist (Beleg).',
+    )
+    grund_code    = models.CharField(
+        max_length=40, blank=True,
+        help_text='Nur Rücklastschriftgebühr: Grund, den der Mieter zu vertreten hat (Nachweis, § 280 BGB).',
+    )
+    beleg_hinweis = models.TextField(
+        blank=True, help_text='Nur Rücklastschriftgebühr ohne Bankumsatz: Beleg-Hinweis zur tatsächlich belasteten Bankgebühr.',
+    )
     periode       = models.DateField(help_text='Monatserster.')
     leistung_von  = models.DateField()
     leistung_bis  = models.DateField()
@@ -1868,8 +1895,42 @@ class MietSollstellung(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['mietvertrag', 'periode'],
-                condition=Q(storniert_am__isnull=True),
+                condition=Q(storniert_am__isnull=True, typ='miete'),
                 name='uniq_miet_ss_vertrag_periode_aktiv',
+            ),
+            # Nebenforderungen (4d-2): Bezug je Typ, ohne USt, nie aus einem Mietlauf.
+            models.CheckConstraint(
+                condition=(
+                    Q(typ__in=['mahngebuehr', 'verzugszinsen'], mahnung__isnull=False)
+                    | (~Q(typ__in=['mahngebuehr', 'verzugszinsen']) & Q(mahnung__isnull=True))
+                ),
+                name='ck_miet_ss_typ_mahnung',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(typ='ruecklastschriftgebuehr', bezug_zahlung__isnull=False)
+                    | (~Q(typ='ruecklastschriftgebuehr') & Q(bezug_zahlung__isnull=True))
+                ),
+                name='ck_miet_ss_typ_bezug_zahlung',
+            ),
+            models.CheckConstraint(
+                condition=Q(typ='miete') | (Q(summe_ust=0) & Q(lauf__isnull=True)),
+                name='ck_miet_ss_nebenford_ohne_ust_lauf',
+            ),
+            models.UniqueConstraint(
+                fields=['mahnung', 'typ'],
+                condition=Q(storniert_am__isnull=True, mahnung__isnull=False),
+                name='uniq_miet_ss_mahnung_typ_aktiv',
+            ),
+            models.UniqueConstraint(
+                fields=['bezug_zahlung'],
+                condition=Q(storniert_am__isnull=True, typ='ruecklastschriftgebuehr'),
+                name='uniq_miet_ss_rlg_zahlung_aktiv',
+            ),
+            models.UniqueConstraint(
+                fields=['gebuehr_kontoumsatz'],
+                condition=Q(storniert_am__isnull=True, gebuehr_kontoumsatz__isnull=False),
+                name='uniq_miet_ss_rlg_kontoumsatz_aktiv',
             ),
             models.CheckConstraint(
                 condition=Q(summe_brutto=models.F('summe_netto') + models.F('summe_ust')),

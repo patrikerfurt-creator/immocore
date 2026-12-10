@@ -19,6 +19,7 @@ kontonummer;kontoname;abrechnungsart;direktes_buchen;verteilerschluessel;kontoar
 41950;Erlöse Abrechnung VJ;950;nein;;standard;nein;
 49600;Sonstige Erlöse;900;nein;;standard;nein;
 49700;Erlöse Versicherungsentschädigungen;900;nein;;standard;nein;
+49800;Zinserträge aus Verzug (Mieter);;nein;;standard;nein;
 50100;Hausmeister;900;nein;010;standard;nein;
 50110;Hausreinigung;900;nein;010;standard;nein;
 50120;Winterdienst;900;nein;010;standard;nein;

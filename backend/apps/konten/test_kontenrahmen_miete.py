@@ -30,6 +30,7 @@ NEUE_KONTEN = {
     '1576': 'Abziehbare Vorsteuer',
     '1780': 'USt-Zahllast / -Vorauszahlung',
     '1650': 'Erhaltene Mietkautionen (Treuhand)',
+    '49800': 'Zinserträge aus Verzug (Mieter)',      # Stufe 4d-2: Verzugszinsen Mieter
 }
 WEG_SPEZIFISCH = ['09911', '18911', '41900', '41911', '41930', '49500', '49911', '57911']
 NEUTRAL = ['13600', '13650', '13700', '14600', '15900', '16000', '18000', '19000', '39000',

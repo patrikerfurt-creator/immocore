@@ -8,6 +8,9 @@ Aufbau (eine Funktion = eine Aufgabe):
 * ``storniere_miet_zahlung`` Storno der ganzen Zahlung (Kopf + Teilbuchungen + Verrechnungen).
 * ``ruecklastschrift_miet_zahlung`` Ruecklastschrift einer Lastschrift-Zahlung (Stufe 4c): wie Storno,
                              aber der Kopf wird gegen die BANK (nicht 13650) gegengebucht.
+* ``belaste_ruecklastschriftgebuehr`` Weiterbelastung der Bankgebuehr einer Ruecklastschrift an den Mieter
+                             (Nebenforderung typ 'ruecklastschriftgebuehr', Stufe 4d-2);
+                             ``storniere_ruecklastschriftgebuehr`` nimmt sie zurueck.
 * ``hebe_zuordnung_auf``     "Umbuchung": Kopf bleibt, Zuordnungen werden gedreht, Betrag wird Guthaben.
 * ``verrechne_guthaben``     Guthaben (nicht zugeordneter Rest) auf offene Sollstellungen verrechnen.
 * ``miet_guthaben_uebersicht`` Lese-Hilfe: Guthaben auf USt-pflichtigen Vertraegen (J2-Warnliste).
@@ -45,13 +48,24 @@ from django.utils import timezone
 
 from apps.buchhaltung.services import miet_sollstellung_service as ss_service
 from apps.buchhaltung.services.miet_sollstellung_service import (
-    BA_MIETE, BA_NKVZ, BA_STORNO, KONTO_UST,
+    BA_MIETE, BA_NKVZ, BA_STORNO, KONTO_UST, STEUER_KZ_NICHT_STEUERBAR,
 )
 
 BA_EINGANG = '020'
 KONTO_LASTSCHRIFT = '13650'     # Forderungen aus Lastschrift (Kopf der Lastschrift-Zahlung)
 TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
 TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
+# § 367 Abs. 1 BGB: Kosten -> Zinsen -> Hauptforderung. Stufe je MietSollstellung.typ (Design 4d, M1).
+TILGUNGSSTUFE_JE_TYP = {
+    'miete': TILGUNGSSTUFE_HAUPTFORDERUNG,
+    'mahngebuehr': 'kosten',
+    'ruecklastschriftgebuehr': 'kosten',
+    'verzugszinsen': 'zinsen',
+}
+# Rücklastschriftgebühr: Gründe, die der Mieter zu vertreten hat (§ 280 Abs. 1 BGB).
+RLG_GRUND_CODES = (
+    'keine_deckung', 'widerspruch_unberechtigt', 'konto_erloschen', 'sonstiges_vom_mieter_zu_vertreten',
+)
 
 # Fallback, falls Buchungsart.tilgungs_prioritaet leer ist (Seed: Migration 0066). Kleiner = zuerst.
 _DEFAULT_PRIORITAET = {BA_NKVZ: 10, BA_MIETE: 20}
@@ -229,9 +243,21 @@ def _position_sortierung(pos) -> tuple:
     return (prio, pos.ba.nr)
 
 
+def tilgungsstufe_von(ss) -> str:
+    """Tilgungsstufe (§ 367 Abs. 1 BGB) einer Sollstellung nach ihrem Typ; unbekannter Typ -> KeyError (laut)."""
+    return TILGUNGSSTUFE_JE_TYP[ss.typ]
+
+
 def _sollstellung_sortierung(ss, stichtag: date) -> tuple:
-    """Faellige (faellig_am <= Stichtag) vor nicht faelligen, dann aelteste zuerst (§ 366 Abs. 2 BGB)."""
-    return (0 if ss.faellig_am <= stichtag else 1, ss.faellig_am, ss.periode, ss.opos_nr, str(ss.id))
+    """Faellige (faellig_am <= Stichtag) vor nicht faelligen, dann Kosten -> Zinsen -> Hauptforderung
+    (§ 367 Abs. 1 BGB), dann aelteste zuerst (§ 366 Abs. 2 BGB).
+
+    Solange nur typ 'miete' existiert, ist der Rang fuer alle gleich: Reihenfolge wie in Stufe 4a.
+    """
+    return (
+        0 if ss.faellig_am <= stichtag else 1, TILGUNGSSTUFE_RANG[tilgungsstufe_von(ss)],
+        ss.faellig_am, ss.periode, ss.opos_nr, str(ss.id),
+    )
 
 
 def berechne_zuordnungsteile(pos_brutto: Decimal, pos_ust: Decimal, netto_rest: Decimal,
@@ -338,12 +364,25 @@ def _buche_ist_teil(zahlung, ss, pos, betrag: Decimal, haben_konto, rahmen: _Rah
 
 def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decimal,
                          rahmen: _Rahmen, user, vertragsnr: str):
-    """Ist-Methode: Erloesbuchung (netto) und USt-Buchung einer Zuordnung. Betrag 0,00 wird nie gebucht."""
-    if ss.umsatzsteuer_option:
+    """Ist-Methode: Erloesbuchung (netto) und USt-Buchung einer Zuordnung. Betrag 0,00 wird nie gebucht.
+
+    Steuerschluessel zuerst nach ``ss.typ``: Nebenforderungen (Mahngebuehr, Verzugszinsen,
+    Ruecklastschriftgebuehr) sind ``nicht_steuerbar`` (ohne Satz, nie USt-Buchung, Text mit
+    Entstehungsdatum); erst danach nach ``umsatzsteuer_option`` der Miete.
+    """
+    if ss_service.ist_nebenforderung(ss):
+        if ust_teil > 0:
+            raise ValidationError(
+                f'Inkonsistente Nebenforderung {ss.opos_nr}: ein USt-Anteil ist nicht zulässig.'
+            )
+        kz, satz = STEUER_KZ_NICHT_STEUERBAR, None
+        text = f'Zahlung {ss_service.nebenforderung_text(ss.typ, ss.faellig_am, vertragsnr)}'
+    elif ss.umsatzsteuer_option:
         kz, satz = 'ust_pflichtig', pos.ust_satz
+        text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'
     else:
         kz, satz = 'ust_frei_4_12', None
-    text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'
+        text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'
     buchung_netto = buchung_ust = None
     if netto_teil > 0:
         erloes = _konto_strikt(rahmen.wj, pos.erloeskonto.kontonummer,
@@ -391,7 +430,7 @@ def _tilge(zahlung, verfuegbar: Decimal, ziele: list, user, rahmen: _Rahmen,
                 b_netto, b_ust = _buche_ist_zuordnung(zahlung, ss, pos, netto_teil, ust_teil, rahmen, user, vertragsnr)
             MietZahlungZuordnung.objects.create(
                 zahlung=zahlung, sollstellung=ss, position=pos, betrag=teil,
-                netto_teil=netto_teil, ust_teil=ust_teil, tilgungsstufe=TILGUNGSSTUFE_HAUPTFORDERUNG,
+                netto_teil=netto_teil, ust_teil=ust_teil, tilgungsstufe=tilgungsstufe_von(ss),
                 verrechnet_am=verrechnet_am, buchung_netto=b_netto, buchung_ust=b_ust,
             )
             pos.ist_betrag_split += teil
@@ -458,8 +497,9 @@ def erfasse_miet_zahlung(
     es wird strikt im Kontensatz des Wirtschaftsjahres des Zahlungsdatums aufgeloest.
     ``betrag``: Decimal > 0 (float -> TypeError). ``zahlungsdatum``: Datum; sein Wirtschaftsjahr muss
     existieren und offen sein. ``sollstellungs_ids``: optionale Bestimmung des Mieters (nur diese
-    Sollstellungen, Rest = Guthaben); ohne Angabe gilt die Tilgungsreihenfolge (Hauptforderung,
-    faellige vor nicht faelligen, aelteste zuerst, innerhalb Sollstellung nach tilgungs_prioritaet).
+    Sollstellungen, Rest = Guthaben); ohne Angabe gilt die Tilgungsreihenfolge: faellige vor nicht
+    faelligen, dann Kosten (Mahngebuehr, Ruecklastschriftgebuehr) -> Zinsen -> Hauptforderung (Miete,
+    § 367 Abs. 1 BGB), dann aelteste zuerst, innerhalb Sollstellung nach tilgungs_prioritaet.
 
     Idempotent ueber ``idempotenz_schluessel``: existiert die Zahlung schon, wird sie unveraendert
     zurueckgegeben. Ein ``kontoumsatz`` darf nur einmal verknuepft werden und wird auf 'verbucht'
@@ -806,6 +846,120 @@ def ruecklastschrift_miet_zahlung(zahlung, user, grund: str, ruecklastschrift_da
         _verbuche_kontoumsatz(ku, kopf_gegen, user)
     zahlung.refresh_from_db()
     return z
+
+
+# ---------------------------------------------------------------------------
+# Weiterbelastung der Ruecklastschriftgebuehr (Stufe 4d-2)
+# ---------------------------------------------------------------------------
+
+MSG_RLG_NUR_MIETER_VERTRETEN = (
+    'Die Bankgebühr einer Rücklastschrift darf nur weiterbelastet werden, wenn der Mieter die Rückgabe zu '
+    'vertreten hat (z. B. keine Deckung, unberechtigter Widerspruch, erloschenes Konto) — nicht bei einem '
+    'Fehler des Vermieters (falscher Betrag, kein gültiges Mandat, Einzug vor Fälligkeit bzw. ohne '
+    'Vorankündigung).'
+)
+
+
+def _pruefe_rlg_kontoumsatz(ku, z, betrag: Decimal) -> None:
+    """Beleg der Bankgebuehr: Abbuchung (negativ) im Objekt der Zahlung, Betrag <= belastete Gebuehr, nur einmal."""
+    from apps.buchhaltung.models import MietSollstellung
+
+    if ku.objekt_id is not None and ku.objekt_id != z.objekt_id:
+        raise ValidationError('Der Kontoumsatz gehört nicht zum Objekt der Zahlung.')
+    if ku.betrag >= 0:
+        raise ValidationError('Der Kontoumsatz ist keine Gebührenbelastung (Betrag muss negativ sein).')
+    if betrag > -ku.betrag:
+        raise ValidationError(
+            f'Der weiterbelastete Betrag ({betrag} €) übersteigt die tatsächlich belastete Bankgebühr '
+            f'({-ku.betrag} €) — Aufschläge sind nicht zulässig.'
+        )
+    if MietSollstellung.objects.filter(
+        gebuehr_kontoumsatz=ku, storniert_am__isnull=True, typ='ruecklastschriftgebuehr',
+    ).exists():
+        raise ValidationError('Dieser Kontoumsatz ist bereits für eine Gebührenweiterbelastung verwendet worden.')
+
+
+@transaction.atomic
+def belaste_ruecklastschriftgebuehr(zahlung, betrag, datum, grund_code: str, user,
+                                    gebuehr_kontoumsatz=None, beleg_hinweis: str = ''):
+    """Belastet dem Mieter die Bankgebuehr einer Ruecklastschrift weiter (Nebenforderung 'ruecklastschriftgebuehr').
+
+    Voraussetzungen: ``zahlung.quelle == 'lastschrift'`` und ``status == 'zurueckgegeben'``;
+    ``grund_code`` aus ``RLG_GRUND_CODES`` (Pflicht — der Mieter muss die Rueckgabe zu vertreten haben,
+    § 280 Abs. 1 BGB, NICHT bei Vermieterfehler); ``0 < betrag <=`` tatsaechlich belastete Bankgebuehr,
+    ohne Aufschlag: mit ``gebuehr_kontoumsatz`` (negativer Bankumsatz) gilt ``betrag <= -ku.betrag``, ohne
+    ihn ist ein ``beleg_hinweis`` Pflicht. Hoechstens eine aktive Weiterbelastung je Zahlung (und je
+    Kontoumsatz). ``datum`` (Default heute): nicht vor dem Zahlungsdatum, nicht in der Zukunft.
+
+    Die Bankgebuehr selbst wird NICHT gebucht oder saldiert (bleibt Aufwand im E-Banking-Zweig). Buchung
+    und Tilgung der Nebenforderung siehe ``lege_nebenforderung_an`` und ``_buche_ist_zuordnung``.
+    Rueckgabe: die ``MietSollstellung`` der Weiterbelastung.
+    """
+    from apps.buchhaltung.models import MietSollstellung, MietZahlung
+
+    betrag = _geld(betrag, 'betrag')
+    datum = _datum(datum, 'datum') if datum is not None else _heute()
+    if user is None:
+        raise ValidationError('Für die Gebührenweiterbelastung ist ein Benutzer erforderlich.')
+    if grund_code not in RLG_GRUND_CODES:
+        raise ValidationError(
+            f'Der Grund (grund_code) ist Pflicht und muss einer von {", ".join(RLG_GRUND_CODES)} sein. '
+            + MSG_RLG_NUR_MIETER_VERTRETEN
+        )
+    if betrag <= 0:
+        raise ValidationError('Der weiterbelastete Betrag muss größer als 0 sein.')
+    beleg_hinweis = (beleg_hinweis or '').strip()
+    if gebuehr_kontoumsatz is None and not beleg_hinweis:
+        raise ValidationError(
+            'Als Nachweis der belasteten Bankgebühr ist ein Kontoumsatz oder ein Beleg-Hinweis erforderlich.'
+        )
+
+    # Sperrreihenfolge: Personenkonto -> Kontoumsatz -> Zahlung -> (neue Sollstellung)
+    pk_id = MietZahlung.objects.values_list('personenkonto_id', flat=True).get(pk=zahlung.pk)
+    _sperre_personenkonto(pk_id)
+    ku = _sperre_kontoumsatz(gebuehr_kontoumsatz.pk) if gebuehr_kontoumsatz is not None else None
+    z = (
+        MietZahlung.objects.select_for_update(of=('self',))
+        .select_related('objekt', 'personenkonto', 'mietvertrag').get(pk=zahlung.pk)
+    )
+
+    if z.quelle != 'lastschrift':
+        raise ValidationError('Nur bei einer Rücklastschrift (Lastschrift-Zahlung) kann eine Gebühr weiterbelastet werden.')
+    if z.status != 'zurueckgegeben':
+        raise ValidationError(
+            'Die Gebühr kann nur für eine zurückgegebene Lastschrift weiterbelastet werden — '
+            'zuerst die Rücklastschrift buchen.'
+        )
+    if datum < z.zahlungsdatum:
+        raise ValidationError('Das Weiterbelastungsdatum darf nicht vor dem Einzugsdatum liegen.')
+    if datum > _heute():
+        raise ValidationError('Das Weiterbelastungsdatum darf nicht in der Zukunft liegen.')
+    if MietSollstellung.objects.filter(
+        bezug_zahlung=z, typ='ruecklastschriftgebuehr', storniert_am__isnull=True,
+    ).exists():
+        raise ValidationError('Für diese Rücklastschrift wurde die Gebühr bereits weiterbelastet.')
+    if ku is not None:
+        _pruefe_rlg_kontoumsatz(ku, z, betrag)
+
+    return ss_service.lege_nebenforderung_an(
+        z.mietvertrag, 'ruecklastschriftgebuehr', betrag, datum, user,
+        bezug_zahlung=z, grund_code=grund_code, beleg_hinweis=beleg_hinweis, gebuehr_kontoumsatz=ku,
+    )
+
+
+@transaction.atomic
+def storniere_ruecklastschriftgebuehr(sollstellung, grund: str, user):
+    """Nimmt eine Weiterbelastung zurueck (nur typ 'ruecklastschriftgebuehr', nur solange ``ist_betrag == 0``).
+
+    Service-Pfad ohne REST-Endpunkt; Soll-Methode mit Gegenbuchung (``nicht_steuerbar``). Ist die Gebuehr
+    schon (teilweise) bezahlt, zuerst die Zuordnung aufheben bzw. die Zahlung stornieren. Danach ist eine
+    neue Weiterbelastung der Zahlung moeglich.
+    """
+    grund = _pflicht_grund(grund)
+    if sollstellung.typ != 'ruecklastschriftgebuehr':
+        raise ValidationError('Das ist keine Rücklastschriftgebühr.')
+    _sperre_personenkonto(sollstellung.personenkonto_id)
+    return ss_service.storniere_nebenforderung(sollstellung, user, grund)
 
 
 # ---------------------------------------------------------------------------

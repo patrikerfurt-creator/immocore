@@ -68,16 +68,19 @@ def reset_testdaten(request):
         # MietZahlung          → PROTECT → Buchung (Kopf, storno_buchung), LastschriftLauf, Kontoumsatz
         # Buchung.miet_zahlung / miet_sollstellung → PROTECT → MietZahlung / MietSollstellung
         #   (Zyklus MietZahlung <-> Buchung: Buchung-Referenzen zuerst lösen)
-        # MietSollstellungPosition → PROTECT → MietSollstellung; MietSollstellung → PROTECT → MietSollstellungslauf
+        # MietSollstellungPosition → PROTECT → MietSollstellung; MietSollstellung → PROTECT → MietSollstellungslauf,
+        #   MietZahlung (bezug_zahlung), Kontoumsatz (gebuehr_kontoumsatz), Mahnung (mahnung)
         counts['auto_lauf_protokolle'],    _ = AutoLaufProtokoll.objects.all().delete()
         # Mietmodelle vor Buchung / LastschriftLauf / Kontoumsatz (Mietvertraege, Personenkonten bleiben)
         counts['miet_zahlung_zuordnungen'], _ = MietZahlungZuordnung.objects.all().delete()
         Buchung.objects.filter(Q(miet_zahlung__isnull=False) | Q(miet_sollstellung__isnull=False)).update(
             miet_zahlung=None, miet_sollstellung=None,
         )
-        counts['miet_zahlungen'],          _ = MietZahlung.objects.all().delete()
+        # Sollstellungen VOR den Zahlungen: Nebenforderungen (Stufe 4d-2) halten MietSollstellung.bezug_zahlung
+        # (PROTECT -> MietZahlung) und gebuehr_kontoumsatz (PROTECT -> Kontoumsatz).
         counts['miet_sollstellung_positionen'], _ = MietSollstellungPosition.objects.all().delete()
         counts['miet_sollstellungen'],     _ = MietSollstellung.objects.all().delete()
+        counts['miet_zahlungen'],          _ = MietZahlung.objects.all().delete()
         counts['miet_sollstellungslaeufe'], _ = MietSollstellungslauf.objects.all().delete()
         # WiederkehrendeBuchungOP → PROTECT → KreditorOP + Buchung: muss vor KreditorOP kommen
         counts['wkz_ops'],                 _ = WiederkehrendeBuchungOP.objects.all().delete()
