@@ -2,7 +2,7 @@
 
 **Projekt:** IMMOCORE
 **Stand:** 2026-12-08
-**Status:** Spezifikationsentwurf v0.5 (Stufe 1–3 gebaut; Stufe 2: Kontenrahmen Miete; Stufe 3: Miet-Sollstellung, Festlegungen in § 7.6)
+**Status:** Spezifikationsentwurf v0.6 (Stufe 1–3 und 4a/4b-min/4e-min gebaut; Stufe 3: Miet-Sollstellung, § 7.6; Stufe 4: Zahlung, § 7.7; J2 vor Prod offen)
 **Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
@@ -347,9 +347,29 @@ Soll  1776 Umsatzsteuer             228,00
 
 **Lauf/Storno.** Eigener Service `miet_sollstellungslauf_service` (`simuliere`, `fuehre_aus`, `storniere_lauf`), Savepoint je Vertrag, rückwirkende Läufe erlaubt, nicht in abgeschlossene Wirtschaftsjahre. Storno nur ohne Zahlung; bei Soll mit Gegenbuchungen (BA 098), die im Saldo nicht als Zahlung zählen. REST: `/api/v1/miet-laeufe/`, `/api/v1/miet-sollstellungen/`.
 
-**Zahlungssperren (Stufe 1B)** bleiben unverändert (400, Text „Zahlungsverkehr ist erst ab Stufe 4 verfügbar").
+**Zahlungssperren (Stufe 1B):** In Stufe 3 unverändert; Zahlungseingang und E-Banking-Debitor wurden in Stufe 4a geöffnet (§ 7.7).
 
-**Deploy-Hinweis:** Stufe 3 erst zusammen mit Stufe 4 auf Prod (sonst unzahlbare Mieter-OPs) oder Mietlauf per Flag sperren — **noch nicht entschieden**.
+**Deploy-Hinweis:** Entschieden (J1, § 7.7): Stufe 3 geht nur zusammen mit Stufe 4a/4b-min/4e-min auf Prod, ohne Flag.
+
+### 7.7 Festlegungen Stufe 4a/4b-min/4e-min (Zahlung, vom Nutzer freigegeben 2026-12-10)
+
+**Schnitt.** Prod-fähig ist Stufe 3 + 4a (Zahlung) + 4b-min (E-Banking manuell) + 4e-min (UI, Mieter-OP-Liste), gemeinsam und ohne Flag (J1). Bis zu 4c zahlen Mieter per Überweisung/Dauerauftrag, bis 4d wird manuell gemahnt. Folgen später: 4c SEPA-Lastschrift (inkl. Rücklastschrift und Fix `sepa_mandat.py`: Mieter-Mandate dürfen nie als WEG-Sammelmandat gelten), 4b Erkennung (nur Vorschlag), 4d Mahnwesen (Quellen-Abstraktion, Karenz, `schuldner_typ`), 4f Rest (Guthaben-Auszahlung, Altrückstände, Kaution, Auto-Buchung, camt054).
+
+**Datenmodell.** Eigene Modelle `MietZahlung` (Kopf je Geldeingang, Status aktiv/storniert/zurückgegeben, Guthaben = Betrag − zugeordnet) und `MietZahlungZuordnung` (Zeilen je Sollstellung/Position mit `netto_teil`/`ust_teil`, nie gelöscht); `Buchung.miet_zahlung`. Zahlungsbuchungen setzen **nie** `miet_sollstellung` (sonst würde der Sollstellungs-Storno sie doppelt umdrehen). Belegnummern `MZ-JJJJ-NNNNNN`.
+
+**Buchung.** Soll-Methode: nur Kopf Bank an Personenkonto (BA 020), Erlös schon bei der Sollstellung. Ist-Methode: zusätzlich Teilbuchungen Personenkonto an 41500/41600 (netto) und 1776 (USt) mit Steuerschlüssel. USt-Anteil je Position anteilig (`round(teil·ust/brutto)`, ROUND_HALF_UP), die letzte Teilzahlung bucht den exakten Rest. Tilgung: Bestimmung des Mieters (§ 366 Abs. 1) vor Default (fällige vor nicht fälligen, älteste zuerst; innerhalb der Sollstellung 016 NK-VZ vor 015 Miete, Seed `tilgungs_prioritaet`). Konten werden im Wirtschaftsjahr des Zahlungsdatums aufgelöst; fehlen sie, harter Fehler. Eine Überzahlung (oder Zahlung ohne offene Sollstellung) wird **Guthaben**, nie BA 900.
+
+**Saldo (J3).** Mieter-Haben = Summe aktiver Zahlungen nach Zahlungsdatum; Soll = Brutto der nicht stornierten Sollstellungen; negativ = Rückstand. Kontoauszug mit Zahlungszeilen, `ist_betrag` als OP-Spalte.
+
+**J2 — OFFEN / vor Prod-Deploy mit Steuerberater abzustimmen.** Guthaben auf steuerpflichtigen Verträgen wird im Default ohne USt geführt, USt entsteht erst bei der Verrechnung (UI-Warnung, Endpunkt `miet-zahlungen/guthaben-uebersicht/` als Monatsendliste für Stufe 5). Eine Vorauszahlung löst die USt nach § 13 Abs. 1 Nr. 1a/1b UStG aber bereits mit der Vereinnahmung aus. **Nicht als prod-fest behandeln.**
+
+**Storno.** `storniere_miet_zahlung` (Gegenbuchungen BA 098, Datum max(Original, heute), Konten strikt im Stornojahr) und `hebe_zuordnung_auf` (Kopf bleibt, Betrag wird Guthaben). Bezahlte Sollstellungen sind erst danach stornierbar. E-Banking-Storno einer Mietzahlung storniert die ganze Zahlung; der generische Buchungs-Storno bleibt gesperrt.
+
+**Riegel.** `verbuche()` lehnt Eingänge auf 41500/41600/1776 (in Mietobjekten) und auf Konten aus `MietSollstellungPosition` hart ab, unabhängig von `direktes_buchen`; gelernte BankMatchRegeln darauf werden ignoriert. Folge: Erstattungen vom Finanzamt auf 1776 sind über E-Banking so nicht buchbar (offen).
+
+**Sperren Stufe 1B.** Zahlungseingang und E-Banking-Debitor sind für Mieter geöffnet; Abgang, Saldovortrag, Dialogbuchung und `verrechne_eingang_manuell` bleiben gesperrt.
+
+**REST.** `/api/v1/miet-zahlungen/` (Liste, stornieren, zuordnung-aufheben, verrechnen, guthaben-uebersicht), `personenkonten/<id>/zahlungseingang/` (Mieter), `miet-sollstellungen/offene-posten/` (+ `-export`).
 
 ---
 
