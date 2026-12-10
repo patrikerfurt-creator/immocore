@@ -303,6 +303,66 @@ class VerbucheRiegelTest(ApiBasis):
         self.assertEqual(BankMatchRegel.objects.count(), 0)
 
 
+class FesteListeNurFuerMietobjekteTest(ApiBasis):
+    """4a-2: Die feste Liste 41500/41600/1776 gilt nur in ZH/SEV-Objekten; WEG-Objekte bleiben unberuehrt (F8)."""
+
+    def weg_umfeld(self):
+        from apps.objekte.models import Bankkonto
+        weg = lege_objekt('990414', typ='WEG', pflichtig=False)
+        wj = lege_wj(weg, mit_konten=False)
+        bank = Konto.objects.create(wirtschaftsjahr=wj, kontonummer='18000', kontoname='Bank', kontoart='standard')
+        eigenes = Konto.objects.create(
+            wirtschaftsjahr=wj, kontonummer='1776', kontoname='Eigenes Sachkonto', direktes_buchen=True,
+        )
+        bankkonto = Bankkonto.objects.create(
+            objekt=weg, konto_typ='bewirtschaftung', bezeichnung='Giro WEG', iban='DE89370400440532013000',
+        )
+        return weg, wj, bank, eigenes, bankkonto
+
+    def test_weg_objekt_mit_eigenem_konto_1776_eingang_erlaubt(self):
+        weg, wj, bank, eigenes, bankkonto = self.weg_umfeld()
+        self.assertFalse(ist_miet_erloes_konto(eigenes))
+        self.assertFalse(ist_miet_erloes_konto(eigenes, weg.id))
+        ku = Kontoumsatz.objects.create(
+            objekt=weg, bankkonto=bankkonto, sha256_hash='weg-hash-1', betrag=D('90.00'),
+            buchungsdatum=date(2027, 2, 1), auftraggeber_name='X', verwendungszweck='Sonstiges',
+        )
+        b = verbuche(ku, self.user, gegenkonto=eigenes)
+        self.assertEqual((b.soll_konto.kontonummer, b.haben_konto.kontonummer, b.betrag), ('18000', '1776', D('90.00')))
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+
+    def test_weg_objekt_41500_41600_ebenfalls_nicht_betroffen(self):
+        weg, wj, bank, eigenes, bankkonto = self.weg_umfeld()
+        for nr in ('41500', '41600'):
+            konto = Konto.objects.create(wirtschaftsjahr=wj, kontonummer=nr, kontoname='WEG-Konto', direktes_buchen=True)
+            self.assertFalse(ist_miet_erloes_konto(konto), nr)
+
+    def test_zh_objekt_eingang_auf_liste_gesperrt(self):
+        for nr in ('41500', '41600', '1776'):
+            konto = self.konto(nr)
+            self.assertTrue(ist_miet_erloes_konto(konto), nr)
+            self.assertTrue(ist_miet_erloes_konto(konto, self.objekt.id), nr)
+            with self.assertRaises(ValidationError):
+                verbuche(self.neuer_kontoumsatz('100.00'), self.user, gegenkonto=konto)
+
+    def test_sev_objekt_ebenfalls_gesperrt(self):
+        sev = lege_objekt('990415', typ='SEV')
+        wj = lege_wj(sev)
+        self.assertTrue(ist_miet_erloes_konto(Konto.objects.get(wirtschaftsjahr=wj, kontonummer='41500')))
+
+    def test_unbekanntes_objekt_vorsichtshalber_gesperrt(self):
+        ohne_jahr = Konto(kontonummer='1776', kontoname='lose')
+        self.assertTrue(ist_miet_erloes_konto(ohne_jahr))
+
+    def test_positionsabfrage_bleibt_unabhaengig(self):
+        """Ein Konto, das eine Sollstellungsposition nutzt, bleibt auch im Mietobjekt gesperrt (Nummer ausserhalb der Liste)."""
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        eigenes = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41510', kontoname='Sondererloes')
+        MietSollstellungPosition.objects.filter(sollstellung=ss, ba__nr='015').update(erloeskonto=eigenes)
+        self.assertTrue(ist_miet_erloes_konto(eigenes))
+
+
 class AutoBookingRiegelTest(ApiBasis):
     """BankMatchRegel-Auto-Booking: gelernte Regel auf ein Mieterloeskonto bucht nie automatisch."""
 

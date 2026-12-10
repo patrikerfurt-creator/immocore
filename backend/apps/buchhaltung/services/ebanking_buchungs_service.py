@@ -25,12 +25,32 @@ MSG_EINGANG_NUR_UEBER_MIETERKONTO = 'Mietzahlungen nur über das Mieterkonto buc
 MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO = 'Mietzahlungen werden am Mieterkonto storniert.'
 
 
+def _objekt_typ_des_kontos(konto, objekt_id=None):
+    """Objekttyp (ZH/SEV/WEG ...) des Objekts, zu dem das Konto gehoert; None wenn nicht ermittelbar."""
+    from apps.objekte.models import Objekt
+
+    if konto.wirtschaftsjahr_id is not None:
+        objekt_id = konto.wirtschaftsjahr.objekt_id
+    if objekt_id is None:
+        return None
+    return Objekt.objects.filter(pk=objekt_id).values_list('objekt_typ', flat=True).first()
+
+
 def ist_miet_erloes_konto(konto, objekt_id=None) -> bool:
-    """True, wenn ``konto`` ein Mieterloes-/USt-Konto ist (Vergleich ueber Kontonummer im Objekt)."""
+    """True, wenn ``konto`` ein Mieterloes-/USt-Konto ist (Vergleich ueber Kontonummer im Objekt).
+
+    Die FESTE Liste (41500/41600/1776) gilt nur in Mietobjekten (ZH/SEV); in WEG-Objekten sind
+    diese Nummern ganz normale Sachkonten (F8). Ist der Objekttyp nicht ermittelbar, gilt die Liste
+    vorsichtshalber. Die Positionsabfrage (Konten, die eine Sollstellungsposition als
+    Erloes-/USt-Konto nutzt) bleibt unabhaengig davon bestehen.
+    """
     if konto is None:
         return False
     if konto.kontonummer in MIET_ERLOES_KONTONUMMERN:
-        return True
+        from apps.buchhaltung.services.miet_sollstellung_service import MIETOBJEKT_TYPEN
+        objekt_typ = _objekt_typ_des_kontos(konto, objekt_id)
+        if objekt_typ is None or objekt_typ in MIETOBJEKT_TYPEN:
+            return True
     if konto.wirtschaftsjahr_id is not None:
         objekt_id = konto.wirtschaftsjahr.objekt_id
     if objekt_id is None:

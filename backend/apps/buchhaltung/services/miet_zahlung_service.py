@@ -1,0 +1,812 @@
+"""
+Miet-Zahlung (ZH/SEV, Stufe 4a-2) — Erfassung, Tilgung, Storno, Zuordnung aufheben, Guthaben verrechnen.
+
+Aufbau (eine Funktion = eine Aufgabe):
+
+* ``erfasse_miet_zahlung``   Geldeingang eines Mieters: Kopfbuchung, Tilgung der Sollstellungen,
+                             Ist-Erloes/-USt, Guthaben.
+* ``storniere_miet_zahlung`` Storno der ganzen Zahlung (Kopf + Teilbuchungen + Verrechnungen).
+* ``hebe_zuordnung_auf``     "Umbuchung": Kopf bleibt, Zuordnungen werden gedreht, Betrag wird Guthaben.
+* ``verrechne_guthaben``     Guthaben (nicht zugeordneter Rest) auf offene Sollstellungen verrechnen.
+* ``miet_guthaben_uebersicht`` Lese-Hilfe: Guthaben auf USt-pflichtigen Vertraegen (J2-Warnliste).
+
+Buchungslogik (Design Stufe 4, C/D)
+-----------------------------------
+Kopfbuchung (immer): Soll Bank / Haben None, ``personenkonto`` gesetzt, BA 020, Betrag = gesamter
+Eingang inklusive Guthaben, Belegnummer ``MZ-JJJJ-NNNNNN``. Bei Methode 'soll' gibt es darueber
+hinaus KEINE Hauptbuchung (die Erloese stehen schon aus der Sollstellung); der Nebenbuch-Anteil
+liegt in ``MietZahlungZuordnung``. Bei Methode 'ist' je Zuordnung Teilbuchungen "Personenkonto an
+Erloeskonto" (netto) und "Personenkonto an 1776" (USt), Buchungsdatum = Zahlungsdatum, Konten
+strikt im Kontensatz des Wirtschaftsjahres des Zahlungsdatums (N5: fehlt eines -> harter Fehler).
+
+Zahlungsbuchungen tragen NIE ``miet_sollstellung`` (N2), sondern ``miet_zahlung`` — der Storno einer
+Sollstellung dreht damit nie Zahlungsbuchungen. Ueberzahlung / Zahlung ohne offene Sollstellung:
+der Rest bleibt Guthaben an der Zahlung (kein Zuordnungssatz, nie BA 900, keine USt; J2-Default:
+USt erst bei Verrechnung).
+
+Sperrreihenfolge in allen schreibenden Funktionen (kein Deadlock):
+Personenkonto -> Kontoumsatz -> Zahlung -> MietSollstellungen (faellig_am, periode, opos_nr, id)
+-> Positionen; alles in ``transaction.atomic``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Optional
+from uuid import UUID
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from apps.buchhaltung.services import miet_sollstellung_service as ss_service
+from apps.buchhaltung.services.miet_sollstellung_service import (
+    BA_MIETE, BA_NKVZ, BA_STORNO, KONTO_UST,
+)
+
+BA_EINGANG = '020'
+TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
+TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
+
+# Fallback, falls Buchungsart.tilgungs_prioritaet leer ist (Seed: Migration 0066). Kleiner = zuerst.
+_DEFAULT_PRIORITAET = {BA_NKVZ: 10, BA_MIETE: 20}
+_KEINE_PRIORITAET = 99
+
+# Kontoumsatz-Status, in denen ein Umsatz noch als Mietzahlung erfasst werden darf.
+_KONTOUMSATZ_OFFEN = ('importiert', 'erkannt', 'vorschlag', 'unklar')
+
+_CENT = Decimal('0.01')
+_NULL = Decimal('0.00')
+
+
+# ---------------------------------------------------------------------------
+# Fehler
+# ---------------------------------------------------------------------------
+
+class MietZahlungFehler(ValidationError):
+    """Basis der fachlichen Fehler der Mietzahlung (deutsche Meldung)."""
+
+
+class KontoumsatzBereitsVerbucht(MietZahlungFehler):
+    """Der Kontoumsatz ist schon mit einer Mietzahlung verknuepft bzw. nicht mehr offen."""
+
+
+class KontoFehltImWirtschaftsjahr(MietZahlungFehler):
+    """Ein Erloes-/USt-/Bankkonto fehlt im Kontensatz des Buchungsjahres (N5, kein stiller Fallback)."""
+
+
+class SollstellungNichtZuordenbar(MietZahlungFehler):
+    """Eine explizit gewaehlte Sollstellung gehoert nicht zum Vertrag, ist storniert oder bereits bezahlt."""
+
+
+# ---------------------------------------------------------------------------
+# Kleine Helfer
+# ---------------------------------------------------------------------------
+
+def _auf_cent(betrag: Decimal) -> Decimal:
+    return betrag.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _geld(wert, name: str) -> Decimal:
+    """Decimal mit hoechstens 2 Nachkommastellen; float ist verboten (wie in Stufe 3)."""
+    if isinstance(wert, float):
+        raise TypeError(f'{name}: float ist nicht erlaubt (Decimal verwenden).')
+    try:
+        betrag = wert if isinstance(wert, Decimal) else Decimal(str(wert))
+    except ArithmeticError:
+        raise ValidationError(f'{name}: kein gültiger Betrag.')
+    if not betrag.is_finite() or betrag != _auf_cent(betrag):
+        raise ValidationError(f'{name}: Beträge dürfen höchstens zwei Nachkommastellen haben.')
+    return betrag
+
+
+def _datum(wert, name: str) -> date:
+    if isinstance(wert, datetime):
+        return wert.date()
+    if not isinstance(wert, date):
+        raise ValidationError(f'{name}: ein Datum ist erforderlich.')
+    return wert
+
+
+def _uuid(wert, name: str) -> Optional[UUID]:
+    if wert is None or wert == '':
+        return None
+    try:
+        return wert if isinstance(wert, UUID) else UUID(str(wert))
+    except ValueError:
+        raise ValidationError(f'{name}: keine gültige ID.')
+
+
+def _heute() -> date:
+    """Heutiges Datum ueber den Sollstellungs-Service (Tests verschieben es dort zentral)."""
+    return ss_service._heute()
+
+
+def _satz_text(satz: Decimal) -> str:
+    return f'{satz.normalize():f}'
+
+
+def _offenes_wj(objekt, datum: date, zweck: str):
+    """Wirtschaftsjahr des Datums; fehlt es oder ist es abgeschlossen -> Fehler."""
+    from apps.objekte.models import Wirtschaftsjahr
+
+    wj = Wirtschaftsjahr.objects.filter(objekt=objekt, jahr=datum.year).first()
+    if wj is None:
+        raise ValidationError(
+            f'Für das Objekt existiert kein Wirtschaftsjahr {datum.year} ({zweck} {datum:%d.%m.%Y}).'
+        )
+    if wj.status != 'offen':
+        raise ValidationError(
+            f'Das Wirtschaftsjahr {datum.year} ist abgeschlossen — {zweck} {datum:%d.%m.%Y} '
+            'kann nicht gebucht werden.'
+        )
+    return wj
+
+
+def _konto_strikt(wj, kontonummer: str, bezeichnung: str):
+    """Konto im Kontensatz genau dieses Wirtschaftsjahres; fehlt es, harter Fehler (N5)."""
+    from apps.konten.models import Konto
+
+    konto = Konto.objects.filter(wirtschaftsjahr=wj, kontonummer=kontonummer).first()
+    if konto is None:
+        raise KontoFehltImWirtschaftsjahr(
+            f'Konto {kontonummer} ({bezeichnung}) fehlt im Wirtschaftsjahr {wj.jahr}. '
+            'Bitte den Kontenrahmen Miete nachziehen (Management-Command kontenrahmen_miete_nachziehen).'
+        )
+    return konto
+
+
+def _buchungsart(nr: str):
+    from apps.buchhaltung.models import Buchungsart
+
+    ba = Buchungsart.objects.filter(nr=nr).first()
+    if ba is None:
+        raise ValidationError(f'Buchungsart {nr} fehlt (Datenmigration nicht gelaufen?).')
+    return ba
+
+
+# ---------------------------------------------------------------------------
+# Sperren (Reihenfolge siehe Modul-Docstring)
+# ---------------------------------------------------------------------------
+
+def _sperre_personenkonto(personenkonto_id):
+    from apps.konten.models import Personenkonto
+
+    return (
+        Personenkonto.objects.select_for_update(of=('self',))
+        .select_related('objekt', 'mietvertrag').get(pk=personenkonto_id)
+    )
+
+
+def _sperre_kontoumsatz(kontoumsatz_id):
+    from apps.buchhaltung.models import Kontoumsatz
+
+    return Kontoumsatz.objects.select_for_update().get(pk=kontoumsatz_id)
+
+
+def _sperre_sollstellungen(mietvertrag_id, ids=None) -> list:
+    """Nicht stornierte Sollstellungen des Vertrags, in Sperr-Reihenfolge (faellig_am, periode, opos_nr, id)."""
+    from apps.buchhaltung.models import MietSollstellung
+
+    qs = MietSollstellung.objects.select_for_update(of=('self',)).filter(
+        mietvertrag_id=mietvertrag_id, storniert_am__isnull=True,
+    )
+    if ids is not None:
+        qs = qs.filter(pk__in=ids)
+    return list(qs.order_by('faellig_am', 'periode', 'opos_nr', 'id'))
+
+
+def _sperre_positionen(sollstellungen) -> dict:
+    """Positionen der Sollstellungen (gesperrt) je Sollstellungs-ID."""
+    from apps.buchhaltung.models import MietSollstellungPosition
+
+    je_ss: dict = {ss.id: [] for ss in sollstellungen}
+    qs = (
+        MietSollstellungPosition.objects.select_for_update(of=('self',))
+        .select_related('ba', 'erloeskonto', 'ust_konto')
+        .filter(sollstellung_id__in=list(je_ss))
+        .order_by('sollstellung_id', 'id')
+    )
+    for pos in qs:
+        je_ss[pos.sollstellung_id].append(pos)
+    return je_ss
+
+
+# ---------------------------------------------------------------------------
+# Tilgungsreihenfolge und Rechenregel (reine Funktionen)
+# ---------------------------------------------------------------------------
+
+def _position_sortierung(pos) -> tuple:
+    """Innerhalb einer Sollstellung nach ``Buchungsart.tilgungs_prioritaet`` (kleiner = zuerst, wie WEG)."""
+    prio = pos.ba.tilgungs_prioritaet
+    if prio is None:
+        prio = _DEFAULT_PRIORITAET.get(pos.ba.nr, _KEINE_PRIORITAET)
+    return (prio, pos.ba.nr)
+
+
+def _sollstellung_sortierung(ss, stichtag: date) -> tuple:
+    """Faellige (faellig_am <= Stichtag) vor nicht faelligen, dann aelteste zuerst (§ 366 Abs. 2 BGB)."""
+    return (0 if ss.faellig_am <= stichtag else 1, ss.faellig_am, ss.periode, ss.opos_nr, str(ss.id))
+
+
+def berechne_zuordnungsteile(pos_brutto: Decimal, pos_ust: Decimal, netto_rest: Decimal,
+                             ust_rest: Decimal, teil: Decimal) -> tuple[Decimal, Decimal]:
+    """Zerlegt einen Zuordnungsbetrag ``teil`` einer Position in (netto_teil, ust_teil) — Design C.
+
+    * ``teil`` == Restbrutto (netto_rest + ust_rest): Restregel, die Position wird exakt aufgeloest.
+    * sonst ``ust_teil = q(teil * pos_ust / pos_brutto)`` (ROUND_HALF_UP), begrenzt auf
+      ``0 <= ust_teil <= ust_rest``; ``netto_teil = teil - ust_teil``; ueberschreitet das den
+      Netto-Rest, wird ``netto_teil = netto_rest`` und ``ust_teil = teil - netto_rest``.
+
+    Rein rechnerisch, kein DB-Zugriff. Voraussetzung: ``0 < teil <= netto_rest + ust_rest``.
+    """
+    if teil <= 0 or teil > netto_rest + ust_rest:
+        raise ValueError('teil muss > 0 und <= Restbrutto sein.')
+    if teil == netto_rest + ust_rest:
+        return netto_rest, ust_rest
+    ust_teil = _auf_cent(teil * pos_ust / pos_brutto)
+    ust_teil = max(Decimal('0.00'), min(ust_teil, ust_rest, teil))
+    netto_teil = teil - ust_teil
+    if netto_teil > netto_rest:
+        netto_teil = netto_rest
+        ust_teil = teil - netto_rest
+    return netto_teil, ust_teil
+
+
+def _getilgt_je_position(position_ids) -> dict:
+    """Summe aktiver Zuordnungen je Position: {position_id: (netto_teil, ust_teil)}."""
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    zeilen = (
+        MietZahlungZuordnung.objects.filter(position_id__in=list(position_ids), storniert_am__isnull=True)
+        .values('position_id').annotate(n=Sum('netto_teil'), u=Sum('ust_teil'))
+    )
+    return {z['position_id']: (z['n'], z['u']) for z in zeilen}
+
+
+# ---------------------------------------------------------------------------
+# Zielmenge der Tilgung
+# ---------------------------------------------------------------------------
+
+def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
+    """Sperrt Sollstellungen + Positionen und liefert [(Sollstellung, [Positionen])] in Tilgungsreihenfolge.
+
+    Ohne ``sollstellungs_ids``: alle nicht stornierten Sollstellungen mit Rest > 0. Mit expliziter
+    Auswahl (Bestimmung des Mieters, § 366 Abs. 1 BGB): nur diese; fremde, stornierte oder bereits
+    ausgeglichene Sollstellungen sind ein Fehler.
+    """
+    from apps.buchhaltung.models import MietSollstellung
+
+    ids = None
+    if sollstellungs_ids:
+        ids = {_uuid(i, 'sollstellungs_ids') for i in sollstellungs_ids}
+    sollstellungen = _sperre_sollstellungen(mietvertrag_id, ids)
+    if ids is not None:
+        gefunden = {ss.id for ss in sollstellungen}
+        fehlend = ids - gefunden
+        if fehlend:
+            for ss in MietSollstellung.objects.filter(pk__in=fehlend):
+                grund = ('ist storniert' if ss.storniert_am is not None
+                         else 'gehört nicht zu diesem Mietvertrag')
+                raise SollstellungNichtZuordenbar(f'Sollstellung {ss.opos_nr} {grund}.')
+            raise SollstellungNichtZuordenbar('Eine gewählte Sollstellung existiert nicht.')
+        for ss in sollstellungen:
+            if ss.ist_betrag >= ss.summe_brutto:
+                raise SollstellungNichtZuordenbar(f'Sollstellung {ss.opos_nr} ist bereits vollständig bezahlt.')
+    else:
+        sollstellungen = [ss for ss in sollstellungen if ss.ist_betrag < ss.summe_brutto]
+
+    positionen = _sperre_positionen(sollstellungen)
+    sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
+    return [
+        (ss, sorted(positionen[ss.id], key=_position_sortierung))
+        for ss in sollstellungen
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Buchungen
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _Rahmen:
+    """Buchungsrahmen einer Tilgung: Buchungsdatum, Wirtschaftsjahr dieses Datums, Beleg, Parent."""
+    datum: date
+    wj: object
+    belegnr: str
+    parent: Optional[object]   # Kopfbuchung bei Zahlung, None bei eigenstaendiger Verrechnung
+
+
+def _buche_ist_teil(zahlung, ss, pos, betrag: Decimal, haben_konto, rahmen: _Rahmen, user,
+                    text: str, kz: str, satz):
+    from apps.buchhaltung.models import Buchung
+
+    return Buchung.objects.create(
+        objekt=zahlung.objekt, buchungsart=pos.ba, betrag=betrag,
+        soll_konto=None, haben_konto=haben_konto, personenkonto=zahlung.personenkonto,
+        parent_buchung=rahmen.parent, miet_zahlung=zahlung,
+        belegnr=rahmen.belegnr, buchungsdatum=rahmen.datum, belegdatum=rahmen.datum,
+        buchungstext=text, wirtschaftsjahr=rahmen.wj, status='festgeschrieben', erstellt_von=user,
+        steuer_kz=kz, ust_satz=satz,
+    )
+
+
+def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decimal,
+                         rahmen: _Rahmen, user, vertragsnr: str):
+    """Ist-Methode: Erloesbuchung (netto) und USt-Buchung einer Zuordnung. Betrag 0,00 wird nie gebucht."""
+    if ss.umsatzsteuer_option:
+        kz, satz = 'ust_pflichtig', pos.ust_satz
+    else:
+        kz, satz = 'ust_frei_4_12', None
+    text = f'Zahlung {ss_service._BA_TEXT[pos.ba.nr]} {ss.periode:%m/%Y} {vertragsnr}'
+    buchung_netto = buchung_ust = None
+    if netto_teil > 0:
+        erloes = _konto_strikt(rahmen.wj, pos.erloeskonto.kontonummer,
+                               f'Erlöse {ss_service._BA_TEXT[pos.ba.nr]}')
+        buchung_netto = _buche_ist_teil(zahlung, ss, pos, netto_teil, erloes, rahmen, user, text, kz, satz)
+    if ust_teil > 0:
+        ust_nr = pos.ust_konto.kontonummer if pos.ust_konto_id else KONTO_UST
+        ust_konto = _konto_strikt(rahmen.wj, ust_nr, 'Umsatzsteuer (Verbindlichkeit)')
+        buchung_ust = _buche_ist_teil(
+            zahlung, ss, pos, ust_teil, ust_konto, rahmen, user,
+            f'{text} — USt {_satz_text(pos.ust_satz)} %' if pos.ust_satz is not None else text, kz, satz,
+        )
+    return buchung_netto, buchung_ust
+
+
+# ---------------------------------------------------------------------------
+# Tilgung (gemeinsamer Kern von Erfassung und Verrechnung)
+# ---------------------------------------------------------------------------
+
+def _tilge(zahlung, verfuegbar: Decimal, ziele: list, user, rahmen: _Rahmen,
+           verrechnet_am: Optional[date] = None) -> Decimal:
+    """Ordnet ``verfuegbar`` der Reihe nach den Positionen zu; liefert den zugeordneten Betrag.
+
+    Je Zuordnung: Rechenregel (netto/USt), ``MietZahlungZuordnung``, bei Methode 'ist' die
+    Hauptbuch-Teilbuchungen, Caches (Position, Sollstellung inkl. Status, Zahlung).
+    """
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    getilgt = _getilgt_je_position(p.id for _, positionen in ziele for p in positionen)
+    vertragsnr = zahlung.mietvertrag.vertragsnummer
+    zugeordnet = _NULL
+    for ss, positionen in ziele:
+        geaendert = False
+        for pos in positionen:
+            if verfuegbar <= 0:
+                break
+            n_get, u_get = getilgt.get(pos.id, (_NULL, _NULL))
+            netto_rest, ust_rest = pos.netto - n_get, pos.ust_betrag - u_get
+            if netto_rest + ust_rest <= 0:
+                continue
+            teil = min(verfuegbar, netto_rest + ust_rest)
+            netto_teil, ust_teil = berechne_zuordnungsteile(pos.brutto, pos.ust_betrag, netto_rest, ust_rest, teil)
+            b_netto = b_ust = None
+            if ss.buchungsmethode == 'ist':
+                b_netto, b_ust = _buche_ist_zuordnung(zahlung, ss, pos, netto_teil, ust_teil, rahmen, user, vertragsnr)
+            MietZahlungZuordnung.objects.create(
+                zahlung=zahlung, sollstellung=ss, position=pos, betrag=teil,
+                netto_teil=netto_teil, ust_teil=ust_teil, tilgungsstufe=TILGUNGSSTUFE_HAUPTFORDERUNG,
+                verrechnet_am=verrechnet_am, buchung_netto=b_netto, buchung_ust=b_ust,
+            )
+            pos.ist_betrag_split += teil
+            pos.save(update_fields=['ist_betrag_split'])
+            ss.ist_betrag += teil
+            verfuegbar -= teil
+            zugeordnet += teil
+            geaendert = True
+        if geaendert:
+            ss.status_cached = ss.status
+            ss.save(update_fields=['ist_betrag', 'status_cached'])
+    return zugeordnet
+
+
+# ---------------------------------------------------------------------------
+# Erfassung
+# ---------------------------------------------------------------------------
+
+def _pruefe_kontoumsatz(ku, personenkonto, betrag: Decimal) -> None:
+    """Kontoumsatz unter Sperre: noch nicht verknuepft, offen, Eingang, gleicher Betrag, gleiches Objekt."""
+    from apps.buchhaltung.models import MietZahlung
+
+    if MietZahlung.objects.filter(kontoumsatz=ku).exists():
+        raise KontoumsatzBereitsVerbucht('Dieser Kontoumsatz ist bereits mit einer Mietzahlung verknüpft.')
+    if ku.status not in _KONTOUMSATZ_OFFEN:
+        raise KontoumsatzBereitsVerbucht(
+            f'Der Kontoumsatz hat den Status „{ku.get_status_display()}“ und kann nicht als '
+            'Mietzahlung erfasst werden.'
+        )
+    if ku.objekt_id is not None and ku.objekt_id != personenkonto.objekt_id:
+        raise ValidationError('Der Kontoumsatz gehört nicht zum Objekt des Mieterkontos.')
+    if ku.betrag <= 0:
+        raise ValidationError('Der Kontoumsatz ist kein Zahlungseingang.')
+    if ku.betrag != betrag:
+        raise ValidationError(
+            f'Der Betrag ({betrag} €) weicht vom Kontoumsatz ({ku.betrag} €) ab.'
+        )
+
+
+def _verbuche_kontoumsatz(ku, kopf, user) -> None:
+    ku.status = 'verbucht'
+    ku.buchung = kopf
+    ku.verbucht_am = timezone.now()
+    ku.verbucht_von = user
+    ku.save(update_fields=['status', 'buchung', 'verbucht_am', 'verbucht_von'])
+
+
+def _offener_status(ku) -> str:
+    """Status, in den ein Kontoumsatz nach Storno zurueckfaellt (offen bzw. erkannt/Vorschlag)."""
+    if ku.erkennungs_quelle and ku.erkennungs_quelle != 'keine':
+        return 'erkannt' if (ku.erkennungs_konfidenz or 0) >= 1 else 'vorschlag'
+    return 'importiert'
+
+
+@transaction.atomic
+def erfasse_miet_zahlung(
+    personenkonto, bank_sachkonto, betrag, zahlungsdatum, user, buchungstext: str = '',
+    sollstellungs_ids=None, idempotenz_schluessel=None, kontoumsatz=None,
+    quelle: str = 'manuell', lastschrift_lauf=None,
+):
+    """Erfasst einen Geldeingang eines Mieters und tilgt dessen offene Sollstellungen.
+
+    ``personenkonto``: Mieterkonto mit Mietvertrag. ``bank_sachkonto``: Bank-Sachkonto (18xxx);
+    es wird strikt im Kontensatz des Wirtschaftsjahres des Zahlungsdatums aufgeloest.
+    ``betrag``: Decimal > 0 (float -> TypeError). ``zahlungsdatum``: Datum; sein Wirtschaftsjahr muss
+    existieren und offen sein. ``sollstellungs_ids``: optionale Bestimmung des Mieters (nur diese
+    Sollstellungen, Rest = Guthaben); ohne Angabe gilt die Tilgungsreihenfolge (Hauptforderung,
+    faellige vor nicht faelligen, aelteste zuerst, innerhalb Sollstellung nach tilgungs_prioritaet).
+
+    Idempotent ueber ``idempotenz_schluessel``: existiert die Zahlung schon, wird sie unveraendert
+    zurueckgegeben. Ein ``kontoumsatz`` darf nur einmal verknuepft werden und wird auf 'verbucht'
+    gesetzt. Nicht zugeordneter Rest ist Guthaben (``MietZahlung.guthaben``), nie BA 900.
+
+    Rueckgabe: die ``MietZahlung``. Jede Verletzung ist ein ``ValidationError`` und hinterlaesst
+    nichts (atomar).
+    """
+    from apps.buchhaltung.models import Buchung, MietZahlung
+
+    betrag = _geld(betrag, 'betrag')
+    zahlungsdatum = _datum(zahlungsdatum, 'zahlungsdatum')
+    schluessel = _uuid(idempotenz_schluessel, 'idempotenz_schluessel')
+    if user is None:
+        raise ValidationError('Für die Zahlung ist ein Benutzer erforderlich.')
+    if quelle not in dict(MietZahlung.QUELLE_CHOICES):
+        raise ValidationError(f'Unbekannte Quelle „{quelle}“.')
+    if betrag <= 0:
+        raise ValidationError('Der Zahlungsbetrag muss größer als 0 sein.')
+
+    # 1. Sperre: Personenkonto
+    pk = _sperre_personenkonto(personenkonto.pk)
+    if not pk.ist_mieterkonto or pk.mietvertrag_id is None:
+        raise ValidationError('Mietzahlungen gibt es nur für Mieterkonten mit Mietvertrag.')
+
+    if schluessel is not None:
+        vorhanden = MietZahlung.objects.filter(idempotenz_schluessel=schluessel).first()
+        if vorhanden is not None:
+            if vorhanden.personenkonto_id != pk.pk:
+                raise ValidationError('Der Idempotenzschlüssel gehört zu einer Zahlung eines anderen Mieterkontos.')
+            return vorhanden
+
+    # 2. Sperre: Kontoumsatz
+    ku = None
+    if kontoumsatz is not None:
+        ku = _sperre_kontoumsatz(kontoumsatz.pk)
+        _pruefe_kontoumsatz(ku, pk, betrag)
+
+    objekt = pk.objekt
+    wj = _offenes_wj(objekt, zahlungsdatum, 'die Zahlung vom')
+    if bank_sachkonto is None:
+        raise ValidationError('Für die Zahlung ist ein Bank-Sachkonto erforderlich.')
+    if bank_sachkonto.wirtschaftsjahr_id is None or bank_sachkonto.wirtschaftsjahr.objekt_id != objekt.pk:
+        raise ValidationError('Das Bank-Sachkonto gehört nicht zum Objekt des Mieterkontos.')
+    bank = _konto_strikt(wj, bank_sachkonto.kontonummer, bank_sachkonto.kontoname or 'Bank')
+
+    # 3./4. Sperre: Sollstellungen, Positionen
+    ziele = _lade_zielmenge(pk.mietvertrag_id, sollstellungs_ids, zahlungsdatum)
+
+    from apps.buchhaltung.services.zahlungsbeleg_service import naechste_zahlungsbelegnr
+    belegnr = naechste_zahlungsbelegnr(objekt, zahlungsdatum.year)
+    kopf = Buchung.objects.create(
+        objekt=objekt, buchungsart=_buchungsart(BA_EINGANG), betrag=betrag,
+        soll_konto=bank, haben_konto=None, personenkonto=pk,
+        belegnr=belegnr, buchungsdatum=zahlungsdatum, belegdatum=zahlungsdatum,
+        buchungstext=buchungstext or 'Mietzahlung', wirtschaftsjahr=wj,
+        status='festgeschrieben', erstellt_von=user,
+    )
+    zahlung = MietZahlung.objects.create(
+        objekt=objekt, personenkonto=pk, mietvertrag=pk.mietvertrag, buchung=kopf,
+        betrag=betrag, zahlungsdatum=zahlungsdatum, quelle=quelle, kontoumsatz=ku,
+        lastschrift_lauf=lastschrift_lauf, idempotenz_schluessel=schluessel,
+        betrag_zugeordnet=_NULL, status='aktiv', erstellt_von=user,
+    )
+    kopf.miet_zahlung = zahlung
+    kopf.save(update_fields=['miet_zahlung'])
+
+    rahmen = _Rahmen(datum=zahlungsdatum, wj=wj, belegnr=belegnr, parent=kopf)
+    zugeordnet = _tilge(zahlung, betrag, ziele, user, rahmen)
+    if zugeordnet:
+        zahlung.betrag_zugeordnet = zugeordnet
+        zahlung.save(update_fields=['betrag_zugeordnet'])
+    if ku is not None:
+        _verbuche_kontoumsatz(ku, kopf, user)
+    return zahlung
+
+
+# ---------------------------------------------------------------------------
+# Storno / Zuordnung aufheben
+# ---------------------------------------------------------------------------
+
+def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool):
+    """Gegenbuchung je noch nicht gegengebuchtem Original der Zahlung (Beine vertauscht).
+
+    ``mit_kopf=False`` laesst die Kopfbuchung aus (Zuordnung aufheben). BA 098, ``storno_von`` =
+    Original, ``miet_zahlung`` gesetzt (nie ``miet_sollstellung``), Steuerschluessel uebernommen,
+    Datum = max(Original, heute) im offenen WJ dieses Datums, Konten strikt in diesem WJ.
+    Liefert die Gegenbuchung des Kopfes (oder None).
+    """
+    from apps.buchhaltung.models import Buchung
+
+    originale = (
+        Buchung.objects.filter(miet_zahlung=zahlung, storno_von__isnull=True, stornobuchungen__isnull=True)
+        .select_related('soll_konto', 'haben_konto')
+        .order_by('erstellt_am', 'id')
+    )
+    ba_sto = _buchungsart(BA_STORNO)
+    kopf_gegen = None
+    for orig in originale:
+        ist_kopf = orig.pk == zahlung.buchung_id
+        if ist_kopf and not mit_kopf:
+            continue
+        datum = max(orig.buchungsdatum, heute)
+        wj = _offenes_wj(zahlung.objekt, datum, 'das Storno vom')
+
+        def spiegel(konto):
+            if konto is None:
+                return None
+            return _konto_strikt(wj, konto.kontonummer, konto.kontoname)
+
+        gegen = Buchung.objects.create(
+            objekt=orig.objekt, buchungsart=ba_sto, betrag=orig.betrag,
+            soll_konto=spiegel(orig.haben_konto), haben_konto=spiegel(orig.soll_konto),
+            personenkonto=orig.personenkonto,
+            belegnr=orig.belegnr, buchungsdatum=datum, belegdatum=datum,
+            buchungstext=f'Storno: {orig.buchungstext}',
+            wirtschaftsjahr=wj, status='festgeschrieben', erstellt_von=user,
+            storno_von=orig, miet_zahlung=zahlung,
+            steuer_kz=orig.steuer_kz, ust_satz=orig.ust_satz,
+        )
+        if ist_kopf:
+            kopf_gegen = gegen
+    return kopf_gegen
+
+
+def _sperre_zahlung(zahlung):
+    """Sperrt Personenkonto -> Kontoumsatz -> Zahlung; liefert (Zahlung, Kontoumsatz oder None)."""
+    from apps.buchhaltung.models import MietZahlung
+
+    pk_id, ku_id = MietZahlung.objects.values_list('personenkonto_id', 'kontoumsatz_id').get(pk=zahlung.pk)
+    _sperre_personenkonto(pk_id)
+    ku = _sperre_kontoumsatz(ku_id) if ku_id else None
+    z = MietZahlung.objects.select_for_update().select_related('objekt', 'personenkonto').get(pk=zahlung.pk)
+    return z, ku
+
+
+def _drehe_zuordnungen_zurueck(zahlung, grund: str, user) -> int:
+    """Storniert alle aktiven Zuordnungen der Zahlung und fuehrt die Caches zurueck; liefert die Anzahl."""
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    zuordnungen = list(MietZahlungZuordnung.objects.filter(zahlung=zahlung, storniert_am__isnull=True))
+    if not zuordnungen:
+        return 0
+    ss_ids = {z.sollstellung_id for z in zuordnungen}
+    sollstellungen = {ss.id: ss for ss in _sperre_sollstellungen_nach_ids(ss_ids)}
+    positionen = {
+        pos.pk: pos for liste in _sperre_positionen(list(sollstellungen.values())).values() for pos in liste
+    }
+
+    je_position: dict = {}
+    je_ss: dict = {}
+    for z in zuordnungen:
+        je_position[z.position_id] = je_position.get(z.position_id, _NULL) + z.betrag
+        je_ss[z.sollstellung_id] = je_ss.get(z.sollstellung_id, _NULL) + z.betrag
+    for pos_id, summe in je_position.items():
+        pos = positionen[pos_id]
+        pos.ist_betrag_split -= summe
+        pos.save(update_fields=['ist_betrag_split'])
+    for ss_id, summe in je_ss.items():
+        ss = sollstellungen[ss_id]
+        ss.ist_betrag -= summe
+        ss.status_cached = ss.status
+        ss.save(update_fields=['ist_betrag', 'status_cached'])
+
+    jetzt = timezone.now()
+    MietZahlungZuordnung.objects.filter(pk__in=[z.pk for z in zuordnungen]).update(
+        storniert_am=jetzt, storniert_von=user, storno_grund=grund,
+    )
+    return len(zuordnungen)
+
+
+def _sperre_sollstellungen_nach_ids(ss_ids) -> list:
+    """Sollstellungen (auch stornierte) nach IDs, gesperrt in der Sperr-Reihenfolge."""
+    from apps.buchhaltung.models import MietSollstellung
+
+    return list(
+        MietSollstellung.objects.select_for_update(of=('self',)).filter(pk__in=list(ss_ids))
+        .order_by('faellig_am', 'periode', 'opos_nr', 'id')
+    )
+
+
+def _pflicht_grund(grund) -> str:
+    grund = (grund or '').strip()
+    if not grund:
+        raise ValidationError('Ein Grund ist erforderlich.')
+    return grund
+
+
+@transaction.atomic
+def storniere_miet_zahlung(zahlung, grund: str, user):
+    """Storniert eine aktive Mietzahlung vollstaendig.
+
+    Alle aktiven Zuordnungen (auch Guthaben-Verrechnungen) werden storniert und die Caches
+    (Position, Sollstellung inkl. Status, ``betrag_zugeordnet``) zurueckgefuehrt. Hauptbuch: je
+    Original (Kopf, Teilbuchungen, Verrechnungen) eine Gegenbuchung mit vertauschten Beinen
+    (BA 098, ``storno_von``, ``miet_zahlung``; Datum = max(Original, heute) im offenen
+    Wirtschaftsjahr des Stornodatums). Fehlt dort ein Konto, bricht alles ab, nichts wird
+    geschrieben. Ein verknuepfter Kontoumsatz wird geloest und faellt auf offen/erkannt zurueck.
+
+    ``grund`` ist Pflicht; nur Zahlungen mit Status 'aktiv'. Die Sollstellungen bleiben bestehen
+    (danach ggf. stornierbar). Rueckgabe: die stornierte ``MietZahlung``.
+    """
+    grund = _pflicht_grund(grund)
+    z, ku = _sperre_zahlung(zahlung)
+    if z.status != 'aktiv':
+        raise ValidationError('Nur aktive Mietzahlungen können storniert werden.')
+
+    _drehe_zuordnungen_zurueck(z, grund, user)
+    kopf_gegen = _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=True)
+
+    z.status = 'storniert'
+    z.storniert_am = timezone.now()
+    z.storniert_von = user
+    z.storniert_grund = grund
+    z.storno_buchung = kopf_gegen
+    z.betrag_zugeordnet = _NULL
+    felder = ['status', 'storniert_am', 'storniert_von', 'storniert_grund', 'storno_buchung', 'betrag_zugeordnet']
+    if ku is not None:
+        if ku.status == 'verbucht' and ku.buchung_id == z.buchung_id:
+            ku.status = _offener_status(ku)
+            ku.buchung = None
+            ku.verbucht_am = None
+            ku.verbucht_von = None
+            ku.save(update_fields=['status', 'buchung', 'verbucht_am', 'verbucht_von'])
+        z.kontoumsatz = None     # Verknuepfung loesen: der Umsatz kann neu zugeordnet werden
+        felder.append('kontoumsatz')
+    z.save(update_fields=felder)
+    zahlung.refresh_from_db()
+    return z
+
+
+@transaction.atomic
+def hebe_zuordnung_auf(zahlung, grund: str, user):
+    """"Umbuchung" innerhalb eines Mieters: dreht alle aktiven Zuordnungen der Zahlung zurueck.
+
+    Die Kopfbuchung bleibt; der Betrag wird Guthaben (danach ``verrechne_guthaben`` fuer die
+    neue Zuordnung). Methode 'ist': nur die Teil-/Verrechnungsbuchungen werden gegengebucht
+    (BA 098, wie beim Storno). Caches werden zurueckgefuehrt. Nur bei aktiver Zahlung mit
+    mindestens einer aktiven Zuordnung. Rueckgabe: die ``MietZahlung``.
+    """
+    grund = _pflicht_grund(grund)
+    z, _ku = _sperre_zahlung(zahlung)
+    if z.status != 'aktiv':
+        raise ValidationError('Nur bei aktiven Mietzahlungen kann die Zuordnung aufgehoben werden.')
+    if _drehe_zuordnungen_zurueck(z, grund, user) == 0:
+        raise ValidationError('Die Zahlung hat keine aktive Zuordnung.')
+    _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=False)
+    z.betrag_zugeordnet = _NULL
+    z.save(update_fields=['betrag_zugeordnet'])
+    zahlung.refresh_from_db()
+    return z
+
+
+# ---------------------------------------------------------------------------
+# Guthaben verrechnen
+# ---------------------------------------------------------------------------
+
+@transaction.atomic
+def verrechne_guthaben(zahlung, user, verrechnungsdatum: Optional[date] = None, sollstellungs_ids=None):
+    """Verrechnet das Guthaben (``betrag - betrag_zugeordnet``) einer aktiven Zahlung auf offene Sollstellungen.
+
+    Gleiche Tilgungs- und Rechenregel wie bei der Erfassung (faellig bezogen auf das
+    Verrechnungsdatum). Zuordnungen tragen ``verrechnet_am``. Methode 'soll': keine Hauptbuchung.
+    Methode 'ist': EIGENSTAENDIGE Buchungen (ohne Parent, ``miet_zahlung`` gesetzt) "Personenkonto an
+    Erloeskonto bzw. 1776" zum Verrechnungsdatum, Konten strikt im Wirtschaftsjahr dieses Datums
+    (J2-Default: die USt auf Guthaben entsteht erst hier). ``verrechnungsdatum`` Default heute,
+    nicht vor dem Zahlungsdatum. Rueckgabe: die ``MietZahlung``.
+    """
+    z, _ku = _sperre_zahlung(zahlung)
+    if z.status != 'aktiv':
+        raise ValidationError('Nur aktive Mietzahlungen können verrechnet werden.')
+    guthaben = z.betrag - z.betrag_zugeordnet
+    if guthaben <= 0:
+        raise ValidationError('Die Zahlung hat kein Guthaben.')
+    verrechnungsdatum = _datum(verrechnungsdatum, 'verrechnungsdatum') if verrechnungsdatum else _heute()
+    if verrechnungsdatum < z.zahlungsdatum:
+        raise ValidationError('Das Verrechnungsdatum darf nicht vor dem Zahlungsdatum liegen.')
+    wj = _offenes_wj(z.objekt, verrechnungsdatum, 'die Verrechnung vom')
+
+    ziele = _lade_zielmenge(z.mietvertrag_id, sollstellungs_ids, verrechnungsdatum)
+    if not ziele:
+        raise ValidationError('Es gibt keine offene Sollstellung, auf die das Guthaben verrechnet werden könnte.')
+    rahmen = _Rahmen(datum=verrechnungsdatum, wj=wj, belegnr=z.buchung.belegnr, parent=None)
+    zugeordnet = _tilge(z, guthaben, ziele, user, rahmen, verrechnet_am=verrechnungsdatum)
+    if zugeordnet:
+        z.betrag_zugeordnet += zugeordnet
+        z.save(update_fields=['betrag_zugeordnet'])
+    zahlung.refresh_from_db()
+    return z
+
+
+# ---------------------------------------------------------------------------
+# Lese-Hilfe: Guthaben auf USt-pflichtigen Vertraegen (J2)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MietGuthaben:
+    """Guthaben einer Mietzahlung auf einem Vertrag mit USt-Option (Warnliste zum Monatsende)."""
+    zahlung_id: UUID
+    personenkonto_id: UUID
+    kontonummer: str
+    mietvertrag_id: UUID
+    vertragsnummer: str
+    mieter: str
+    zahlungsdatum: date
+    betrag: Decimal
+    guthaben: Decimal
+    ust_satz: Decimal
+    buchungsmethode: str       # 'soll' | 'ist' (Objekt-Methode)
+
+
+def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
+    """Guthaben (nicht zugeordneter Rest) aktiver Mietzahlungen auf Vertraegen mit USt-Option (nur lesend).
+
+    Stand zum ``stichtag``: beruecksichtigt werden Zahlungen mit Zahlungsdatum <= Stichtag, die
+    zum Stichtag noch nicht storniert waren; Zuordnungen zaehlen ab ihrem Wirksamkeitsdatum
+    (``verrechnet_am`` bzw. Zahlungsdatum) und entfallen, wenn sie am Stichtag schon storniert waren.
+    Liefert nur Zahlungen mit Guthaben > 0, sortiert nach Zahlungsdatum.
+    """
+    from apps.buchhaltung.models import MietZahlung
+
+    zahlungen = (
+        MietZahlung.objects.filter(
+            objekt=objekt, zahlungsdatum__lte=stichtag, mietvertrag__umsatzsteuer_option=True,
+        )
+        .select_related('personenkonto', 'mietvertrag__mieter')
+        .prefetch_related('zuordnungen')
+        .order_by('zahlungsdatum', 'erstellt_am')
+    )
+    methode = 'soll' if (objekt.umsatzsteuer_pflichtig and objekt.versteuerung == 'soll') else 'ist'
+    ergebnis = []
+    for z in zahlungen:
+        if z.storniert_am is not None and z.storniert_am.date() <= stichtag:
+            continue
+        zugeordnet = _NULL
+        for zu in z.zuordnungen.all():
+            wirksam = zu.verrechnet_am or z.zahlungsdatum
+            if wirksam > stichtag:
+                continue
+            if zu.storniert_am is not None and zu.storniert_am.date() <= stichtag:
+                continue
+            zugeordnet += zu.betrag
+        guthaben = z.betrag - zugeordnet
+        if guthaben <= 0:
+            continue
+        mv = z.mietvertrag
+        ergebnis.append(MietGuthaben(
+            zahlung_id=z.id, personenkonto_id=z.personenkonto_id, kontonummer=z.personenkonto.kontonummer,
+            mietvertrag_id=mv.id, vertragsnummer=mv.vertragsnummer, mieter=str(mv.mieter),
+            zahlungsdatum=z.zahlungsdatum, betrag=z.betrag, guthaben=guthaben,
+            ust_satz=mv.ust_satz, buchungsmethode=methode,
+        ))
+    return ergebnis

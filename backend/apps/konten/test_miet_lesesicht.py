@@ -1,6 +1,7 @@
 """Stufe 3c: Lese-Seite der Miet-Sollstellung (Saldo, Kontoauszug, Detail) und WEG-Regression (F8).
 
-Mieterkonto: Soll = Brutto der nicht stornierten Sollstellungen, Haben = ist_betrag (Nebenbuch).
+Mieterkonto: Soll = Brutto der nicht stornierten Sollstellungen, Haben = Summe der aktiven Mietzahlungen
+(seit Stufe 4a-2; vorher ist_betrag). `ist_betrag` ist nur noch die OP-Zuordnung je Sollstellung.
 Eigentuemerkonten bleiben unveraendert; Buchungen mit `miet_sollstellung` zaehlen nie als Zahlung (Z2).
 """
 from datetime import date
@@ -8,10 +9,11 @@ from decimal import Decimal
 
 from rest_framework.test import APIClient
 
-from apps.buchhaltung.models import Buchung, HausgeldSollstellung, MietSollstellung
+from apps.buchhaltung.models import Buchung, HausgeldSollstellung
 from apps.buchhaltung.services.miet_sollstellung_service import (
     legt_miet_sollstellung_an, storniere_miet_sollstellung,
 )
+from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung
 from apps.buchhaltung.tests.miet_basis import D, MietBasis, lege_objekt, lege_wj
 from apps.konten.models import Konto, Personenkonto
 from apps.konten.services.personenkonto_service import (
@@ -60,10 +62,10 @@ class _Basis(MietBasis):
 class MieterSaldoTest(_Basis):
 
     def test_saldo_summe_nicht_stornierter_brutto_minus_ist(self):
-        ss_feb = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
         legt_miet_sollstellung_an(self.mv, MAERZ, user=self.user)
         self.assertEqual(self.saldo(self.m_pk)['saldo'], D('-2856.00'))
-        MietSollstellung.objects.filter(pk=ss_feb.pk).update(ist_betrag=D('428.00'))
+        erfasse_miet_zahlung(self.m_pk, self.bank, D('428.00'), date(2027, 2, 10), self.user)
         s = self.saldo(self.m_pk)
         self.assertEqual((s['soll'], s['haben'], s['saldo']), (D('2856.00'), D('428.00'), D('-2428.00')))
 
@@ -134,12 +136,14 @@ class MieterKontoauszugTest(_Basis):
         self.assertEqual(auszug['saldo_gesamt'], -1428.0)     # nur der Maerz zaehlt
         self.assertEqual(maerz['saldo'], -1428.0)
 
-    def test_teilzahlung_ist_betrag_in_haben_und_status(self):
-        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
-        MietSollstellung.objects.filter(pk=ss.pk).update(ist_betrag=D('428.00'))
-        zeile, = baue_kontoauszug(self.m_pk)['positionen']
-        self.assertEqual((zeile['haben'], zeile['soll'], zeile['status'], zeile['saldo']),
-                         (428.0, 1428.0, 'teilbezahlt', -1000.0))
+    def test_teilzahlung_steht_als_zahlungszeile_und_ist_betrag_als_op_spalte(self):
+        legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        erfasse_miet_zahlung(self.m_pk, self.bank, D('428.00'), date(2027, 2, 10), self.user)
+        zeile, zahlung = baue_kontoauszug(self.m_pk)['positionen']
+        # Sollstellungszeile: haben leer (nicht Teil der Saldorechnung), ist_betrag = OP-Spalte
+        self.assertEqual((zeile['typ'], zeile['haben'], zeile['soll'], zeile['status'], zeile['ist_betrag'], zeile['saldo']),
+                         ('sollstellung', None, 1428.0, 'teilbezahlt', 428.0, -1428.0))
+        self.assertEqual((zahlung['haben'], zahlung['soll'], zahlung['saldo']), (428.0, None, -1000.0))
 
     def test_endpunkt(self):
         legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
