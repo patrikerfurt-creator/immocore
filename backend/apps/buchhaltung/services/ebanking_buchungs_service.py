@@ -372,8 +372,23 @@ def _versuche_op_ausgleich(ku, buchung, kreditorkonto, explizit_op_id=None):
 
 
 def _storniere_miet_zahlung_hook(ku, begruendung: str, storniert_von):
-    """Platzhalter (4a-1): lehnt ab. Wird in 4a-3 durch den Aufruf von storniere_miet_zahlung ersetzt."""
-    raise ValidationError(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO)
+    """E-Banking-Storno einer Mietzahlung: Umleitung auf ``storniere_miet_zahlung`` (Stufe 4a-3).
+
+    Der generische Buchungs-Storno bleibt gesperrt (Riegel); hier wird die ganze Mietzahlung
+    (Kopf, Teilbuchungen, Zuordnungen, Kontoumsatz-Verknuepfung) ueber den Mietzahlungs-Service
+    gedreht. Der Kontoumsatz faellt danach auf offen/erkannt zurueck (nicht 'storniert').
+    Rueckgabe: die Storno-Gegenbuchung der Kopfbuchung.
+    """
+    from apps.buchhaltung.models import MietZahlung
+    from apps.buchhaltung.services.miet_zahlung_service import storniere_miet_zahlung
+
+    zahlung = getattr(ku, 'miet_zahlung', None)
+    if zahlung is None and ku.buchung_id:
+        zahlung = MietZahlung.objects.filter(buchung_id=ku.buchung_id).first()
+    if zahlung is None:
+        raise ValidationError(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO)
+    zahlung = storniere_miet_zahlung(zahlung, (begruendung or '').strip() or 'E-Banking-Storno', storniert_von)
+    return zahlung.storno_buchung
 
 
 @transaction.atomic
@@ -391,7 +406,7 @@ def storniere(ku, begruendung: str, storniert_von):
     if not original:
         raise ValidationError("Keine Buchung zum Stornieren gefunden.")
 
-    # Mietzahlungen: Storno nur am Mieterkonto (Hook, wird in 4a-3 auf storniere_miet_zahlung umgeleitet).
+    # Mietzahlungen: Umleitung auf den Mietzahlungs-Storno (der generische Storno bleibt gesperrt).
     if original.miet_zahlung_id or hasattr(ku, 'miet_zahlung'):
         return _storniere_miet_zahlung_hook(ku, begruendung, storniert_von)
 

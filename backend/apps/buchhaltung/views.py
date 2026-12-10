@@ -22,7 +22,7 @@ from .models import (
     BankImport, Jahresabrechnung, EinzelAbrechnung,
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung,
-    MietSollstellungslauf, MietSollstellung,
+    MietSollstellungslauf, MietSollstellung, MietZahlung,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -42,7 +42,7 @@ from .serializers import (
     HausgeldSollstellungslaufSerializer,
     HausgeldSollstellungSerializer, HausgeldSollstellungListSerializer,
     ManuelleSollstellungCreateSerializer,
-    MietSollstellungslaufSerializer, MietSollstellungSerializer,
+    MietSollstellungslaufSerializer, MietSollstellungSerializer, MietZahlungSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
 )
@@ -2065,6 +2065,26 @@ def _miet_objekt(data):
     return objekt
 
 
+def _miet_heute():
+    """Heutiges Datum ueber den Miet-Service (dort zentral fuer Tests verschiebbar)."""
+    from .services.miet_sollstellung_service import _heute
+    return _heute()
+
+
+def _miet_datum(wert, name, default=None):
+    """'YYYY-MM-DD' -> date. Leer: ``default`` (sonst 400). Ungueltig: DRF-ValidationError (400)."""
+    from datetime import datetime
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    if wert is None or (isinstance(wert, str) and not wert.strip()):
+        if default is not None:
+            return default
+        raise DRFValidationError({'error': f'{name} fehlt (Format YYYY-MM-DD).'})
+    try:
+        return datetime.strptime(str(wert).strip(), '%Y-%m-%d').date()
+    except ValueError:
+        raise DRFValidationError({'error': f'{name}: ungültiges Datum „{wert}“ (Format YYYY-MM-DD).'})
+
+
 def _miet_grund(data):
     """Storno-Begruendung (Pflicht, nicht leer)."""
     from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -2212,6 +2232,133 @@ class MietSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
         except DjVE as e:
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(MietSollstellungSerializer(self.get_queryset().get(pk=ss.pk)).data)
+
+    def _offene_posten_ergebnis(self, request):
+        from .services.miet_op_service import offene_posten_miete
+        p = request.query_params
+        objekt = _miet_objekt({'objekt': p.get('objekt')})
+        stichtag = _miet_datum(p.get('stichtag'), 'stichtag', default=_miet_heute())
+        flag = (p.get('nur_ueberfaellig') or '').strip().lower()
+        if flag not in ('', 'true', 'false', '1', '0'):
+            from rest_framework.exceptions import ValidationError as DRFValidationError
+            raise DRFValidationError({'error': 'nur_ueberfaellig muss true oder false sein.'})
+        nur_ueberfaellig = flag in ('true', '1')
+        return objekt, stichtag, nur_ueberfaellig, offene_posten_miete(objekt, stichtag, nur_ueberfaellig)
+
+    @action(detail=False, methods=['get'], url_path='offene-posten')
+    def offene_posten(self, request):
+        """Mieter-OP-Liste. Query: objekt (Pflicht), stichtag (Default heute), nur_ueberfaellig."""
+        objekt, stichtag, nur_ueberfaellig, ergebnis = self._offene_posten_ergebnis(request)
+        return Response(_dezimal_als_text({
+            'objekt_id': objekt.id, 'stichtag': stichtag, 'nur_ueberfaellig': nur_ueberfaellig, **ergebnis,
+        }))
+
+    @action(detail=False, methods=['get'], url_path='offene-posten-export')
+    def offene_posten_export(self, request):
+        """CSV der Mieter-OP-Liste (Semikolon, UTF-8 mit BOM, Betraege mit Komma). Query wie offene-posten."""
+        from .services.miet_op_service import offene_posten_csv
+        _objekt, stichtag, _nur, ergebnis = self._offene_posten_ergebnis(request)
+        response = HttpResponse(
+            offene_posten_csv(ergebnis).encode('utf-8-sig'),
+            content_type='text/csv; charset=utf-8-sig',
+        )
+        response['Content-Disposition'] = f'attachment; filename="mieter-offene-posten-{stichtag:%Y-%m-%d}.csv"'
+        return response
+
+
+_MIET_ZAHLUNG_STATUS = ('aktiv', 'storniert', 'zurueckgegeben')
+
+
+class MietZahlungViewSet(viewsets.ReadOnlyModelViewSet):
+    """Mietzahlungen (ZH/SEV): Liste/Detail, Storno, Zuordnung aufheben, Guthaben verrechnen, Guthaben-Uebersicht."""
+    serializer_class   = MietZahlungSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        qs = MietZahlungSerializer.mit_relationen(MietZahlung.objects.all())
+        p = self.request.query_params
+        if v := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := p.get('personenkonto'):
+            qs = qs.filter(personenkonto_id=_miet_uuid(v, 'personenkonto'))
+        if v := p.get('mietvertrag'):
+            qs = qs.filter(mietvertrag_id=_miet_uuid(v, 'mietvertrag'))
+        if v := p.get('status'):
+            if v not in _MIET_ZAHLUNG_STATUS:
+                raise DRFValidationError({'error': f'status muss einer von {", ".join(_MIET_ZAHLUNG_STATUS)} sein.'})
+            qs = qs.filter(status=v)
+        if v := p.get('von'):
+            qs = qs.filter(zahlungsdatum__gte=_miet_datum(v, 'von'))
+        if v := p.get('bis'):
+            qs = qs.filter(zahlungsdatum__lte=_miet_datum(v, 'bis'))
+        return qs.order_by('-zahlungsdatum', '-erstellt_am')
+
+    def _antwort(self, zahlung):
+        return Response(MietZahlungSerializer(self.get_queryset().get(pk=zahlung.pk)).data)
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Zahlung vollstaendig stornieren. Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_zahlung_service import storniere_miet_zahlung
+        zahlung = self.get_object()
+        grund = _miet_grund(request.data)
+        try:
+            storniere_miet_zahlung(zahlung, grund, request.user)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._antwort(zahlung)
+
+    @action(detail=True, methods=['post'], url_path='zuordnung-aufheben')
+    def zuordnung_aufheben(self, request, pk=None):
+        """Zuordnung aufheben (Betrag wird Guthaben). Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_zahlung_service import hebe_zuordnung_auf
+        zahlung = self.get_object()
+        grund = _miet_grund(request.data)
+        try:
+            hebe_zuordnung_auf(zahlung, grund, request.user)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._antwort(zahlung)
+
+    @action(detail=True, methods=['post'], url_path='verrechnen')
+    def verrechnen(self, request, pk=None):
+        """Guthaben verrechnen. Body: {verrechnungsdatum?, sollstellungs_ids?}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.miet_zahlung_service import verrechne_guthaben
+        zahlung = self.get_object()
+        datum = request.data.get('verrechnungsdatum') or None
+        datum = _miet_datum(datum, 'verrechnungsdatum') if datum else None
+        ids = request.data.get('sollstellungs_ids') or None
+        if ids is not None and not isinstance(ids, list):
+            raise DRFValidationError({'error': 'sollstellungs_ids muss eine Liste sein.'})
+        try:
+            verrechne_guthaben(zahlung, request.user, verrechnungsdatum=datum, sollstellungs_ids=ids)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return self._antwort(zahlung)
+
+    @action(detail=False, methods=['get'], url_path='guthaben-uebersicht')
+    def guthaben_uebersicht(self, request):
+        """Guthaben auf USt-pflichtigen Vertraegen. Query: objekt (Pflicht), stichtag (Default heute)."""
+        from decimal import Decimal
+        from .services.miet_zahlung_service import miet_guthaben_uebersicht
+        p = request.query_params
+        objekt = _miet_objekt({'objekt': p.get('objekt')})
+        stichtag = _miet_datum(p.get('stichtag'), 'stichtag', default=_miet_heute())
+        zeilen = [{
+            'zahlung_id': g.zahlung_id, 'personenkonto_id': g.personenkonto_id, 'kontonummer': g.kontonummer,
+            'mietvertrag_id': g.mietvertrag_id, 'vertragsnummer': g.vertragsnummer, 'mieter_name': g.mieter,
+            'zahlungsdatum': g.zahlungsdatum, 'betrag': g.betrag, 'guthaben': g.guthaben,
+            'ust_satz': g.ust_satz, 'buchungsmethode': g.buchungsmethode,
+        } for g in miet_guthaben_uebersicht(objekt, stichtag)]
+        return Response(_dezimal_als_text({
+            'objekt_id': objekt.id, 'stichtag': stichtag, 'guthaben': zeilen,
+            'summe_guthaben': sum((z['guthaben'] for z in zeilen), Decimal('0.00')),
+        }))
 
 
 class AutoLaufProtokollViewSet(viewsets.ReadOnlyModelViewSet):
@@ -2377,6 +2524,10 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     {'error': 'Personenkonto nicht gefunden oder gehört nicht zum Objekt.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Stufe 4a-3: Mieterkonten laufen ueber den Miet-Zahlungs-Service (eigener Zweig,
+            # der WEG-Zweig darunter bleibt unveraendert).
+            if personenkonto.ist_mieterkonto:
+                return self._verbuche_mieterzahlung(request, ku, personenkonto, notiz)
             # Stufe 1: Mieterkonten sind reine Stammdaten — vor jeder Datenänderung abweisen.
             if personenkonto.vertrag_id is None:
                 return Response(
@@ -2464,6 +2615,39 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     import logging as _log
                     _log.getLogger(__name__).warning("Regel-Lernen fehlgeschlagen: %s", exc)
 
+        ku.refresh_from_db()
+        return Response(BankBuchungSerializer(ku, context={'request': request}).data)
+
+    def _verbuche_mieterzahlung(self, request, ku, personenkonto, notiz):
+        """Debitor-Verbuchung auf ein Mieterkonto: Kontoumsatz -> MietZahlung (quelle 'ebanking').
+
+        Die Sperre des Kontoumsatzes (select_for_update) und die Statuspruefung unter Sperre liegen
+        im Service, damit die Sperrreihenfolge Personenkonto -> Kontoumsatz gewahrt bleibt.
+        """
+        from django.core.exceptions import ValidationError as DjValidationError
+        from django.db import transaction as db_tx
+        from .services.ebanking_buchungs_service import _ermittle_bank_sachkonto
+        from .services.miet_zahlung_service import erfasse_miet_zahlung
+
+        bank_konto = _ermittle_bank_sachkonto(ku)
+        if not bank_konto:
+            return Response(
+                {'error': 'Kein Bank-Sachkonto (18xxx) im Wirtschaftsjahr des Umsatzdatums gefunden.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            with db_tx.atomic():
+                erfasse_miet_zahlung(
+                    personenkonto, bank_konto, ku.betrag, ku.buchungsdatum, request.user,
+                    buchungstext=ku.verwendungszweck or 'E-Banking Zahlungseingang',
+                    kontoumsatz=ku, quelle='ebanking',
+                )
+                if notiz:
+                    ku.refresh_from_db()
+                    ku.notiz = notiz
+                    ku.save(update_fields=['notiz'])
+        except DjValidationError as exc:
+            return Response({'error': _miet_fehlertext(exc)}, status=status.HTTP_400_BAD_REQUEST)
         ku.refresh_from_db()
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 

@@ -14,6 +14,7 @@ from .models import (
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung, SollstellungSplit,
     MietSollstellungslauf, MietSollstellung, MietSollstellungPosition,
+    MietZahlung, MietZahlungZuordnung,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -289,7 +290,7 @@ class BankBuchungSerializer(serializers.ModelSerializer):
                 return None
             person = pko.eigentuemer
             name = person.firmenname or f"{person.vorname or ''} {person.nachname or ''}".strip()
-            ev = pko.vertrag
+            ev = pko.vertragsanker   # EV bzw. Mietvertrag (beide haben eine Einheit)
             return {
                 'id': str(pko.pk),
                 'nummer': pko.kontonummer,
@@ -762,3 +763,63 @@ class MietSollstellungslaufSerializer(serializers.ModelSerializer):
 
     def get_storniert_von_name(self, obj):
         return _benutzer_name(obj.storniert_von)
+
+
+# ---------------------------------------------------------------------------
+# Miet-Zahlung (ZH/SEV, Stufe 4a-3) — read-only
+# ---------------------------------------------------------------------------
+
+class MietZahlungZuordnungSerializer(serializers.ModelSerializer):
+    sollstellung_id = serializers.UUIDField(read_only=True)
+    opos_nr = serializers.CharField(source='sollstellung.opos_nr', read_only=True)
+    periode = serializers.DateField(source='sollstellung.periode', read_only=True)
+    ba_nr = serializers.CharField(source='position.ba.nr', read_only=True)
+    ba_kuerzel = serializers.CharField(source='position.ba.kuerzel', read_only=True)
+
+    class Meta:
+        model = MietZahlungZuordnung
+        fields = [
+            'id', 'sollstellung_id', 'opos_nr', 'periode', 'ba_nr', 'ba_kuerzel',
+            'betrag', 'netto_teil', 'ust_teil', 'tilgungsstufe', 'verrechnet_am', 'storniert_am',
+        ]
+        read_only_fields = fields
+
+
+class MietZahlungSerializer(serializers.ModelSerializer):
+    objekt_id = serializers.UUIDField(read_only=True)
+    personenkonto_id = serializers.UUIDField(read_only=True)
+    mietvertrag_id = serializers.UUIDField(read_only=True)
+    vertragsnummer = serializers.CharField(source='mietvertrag.vertragsnummer', read_only=True)
+    mieter_name = serializers.CharField(source='mietvertrag.mieter.name', read_only=True)
+    belegnr = serializers.CharField(source='buchung.belegnr', read_only=True)
+    guthaben = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    kontoumsatz_id = serializers.UUIDField(read_only=True)
+    storniert_grund = serializers.CharField(read_only=True)
+    storniert_von_name = serializers.SerializerMethodField()
+    zuordnungen = MietZahlungZuordnungSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = MietZahlung
+        fields = [
+            'id', 'objekt_id', 'personenkonto_id', 'mietvertrag_id', 'vertragsnummer', 'mieter_name',
+            'belegnr', 'zahlungsdatum', 'betrag', 'betrag_zugeordnet', 'guthaben', 'quelle', 'status',
+            'kontoumsatz_id', 'idempotenz_schluessel',
+            'storniert_am', 'storniert_grund', 'storniert_von_name', 'erstellt_am', 'zuordnungen',
+        ]
+        read_only_fields = fields
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)
+
+    @staticmethod
+    def mit_relationen(qs):
+        """Queryset mit allen fuer die Ausgabe noetigen Relationen (vermeidet N+1)."""
+        from django.db.models import Prefetch
+        return qs.select_related(
+            'buchung', 'mietvertrag__mieter', 'storniert_von',
+        ).prefetch_related(Prefetch(
+            'zuordnungen',
+            queryset=MietZahlungZuordnung.objects.select_related(
+                'sollstellung', 'position__ba',
+            ).order_by('erstellt_am', 'id'),
+        ))

@@ -1,8 +1,9 @@
 """
 Stufe 1 Mietbuchhaltung (B1/B2): Mieterkonten sind reine Stammdaten.
 
-- Buchungssperren: jede Buchungsaktion auf einem Mieterkonto wird hart abgewiesen
-  (Service: ValidationError, API: HTTP 400) — es entsteht keine Buchung.
+- Buchungssperren: Abgang, Saldovortrag, Dialogbuchung und der WEG-Zuordnungsservice weisen
+  Mieterkonten hart ab (Service: ValidationError, API: HTTP 400) — es entsteht keine Buchung.
+  Zahlungseingang und E-Banking-Debitor sind seit Stufe 4a-3 geoeffnet (positive Tests unten).
 - Null-Sicherung: Debitorenliste (mit-saldo), Kontoauszug und die zentrale
   Hilfsfunktion `sollstellungen_fuer` vertragen Mieterkonten ohne Eigentumsverhaeltnis.
 """
@@ -15,7 +16,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.buchhaltung.models import (
-    Buchung, Buchungsart, HausgeldSollstellung, Kontoumsatz,
+    Buchung, Buchungsart, HausgeldSollstellung, Kontoumsatz, MietZahlung,
 )
 from apps.buchhaltung.services.zahlungs_zuordnung_service import verrechne_eingang_manuell
 from apps.konten.models import Konto, Personenkonto
@@ -118,17 +119,43 @@ class ZahlungszuordnungSperreTest(_Basis):
         self.assertEqual(b.buchungsart.nr, '900')
         self.assertEqual(b.personenkonto, self.ev_pk)
 
-    def test_endpunkt_zahlungseingang_liefert_400(self):
+    def test_endpunkt_zahlungseingang_mieterkonto_legt_zahlung_an(self):
+        """Stufe 4a-3 (vorher 400): Zahlungseingang auf Mieterkonto -> MietZahlung, ohne Sollstellung 100 % Guthaben."""
         vorher = self._buchungen()
         resp = self.client.post(f'/api/v1/personenkonten/{self.m_pk.id}/zahlungseingang/', {
             'bank_sachkonto_id': str(self.bank.id), 'betrag': '100',
             'buchungsdatum': '2026-03-01',
         }, format='json')
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(resp.data['error'], MELDUNG)
-        self.assertEqual(self._buchungen(), vorher)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data['betrag'], '100.00')
+        self.assertEqual(resp.data['guthaben'], '100.00')
+        self.assertEqual(resp.data['zuordnungen'], [])
+        zahlung = MietZahlung.objects.get(pk=resp.data['id'])
+        self.assertEqual(zahlung.personenkonto_id, self.m_pk.id)
+        self.assertEqual(self._buchungen(), vorher + 1)   # nur die Kopfbuchung
+        self.assertEqual(zahlung.buchung.buchungsart.nr, '020')
 
-    def test_kontoumsatz_verbuchen_debitor_auf_mieterkonto_liefert_400(self):
+    def test_endpunkt_zahlungseingang_eigentuemer_pfad_unveraendert(self):
+        """Eigentuemer-Konto geht weiter an verrechne_eingang_manuell (Antwortform buchung_id/betrag/nachricht)."""
+        from unittest import mock
+        with mock.patch(
+            'apps.buchhaltung.services.zahlungs_zuordnung_service.verrechne_eingang_manuell',
+        ) as dienst:
+            dienst.return_value = Buchung.objects.create(
+                objekt=self.objekt, betrag=D('100'), soll_konto=self.bank,
+                buchungsdatum=date(2026, 3, 1), personenkonto=self.ev_pk,
+            )
+            resp = self.client.post(f'/api/v1/personenkonten/{self.ev_pk.id}/zahlungseingang/', {
+                'bank_sachkonto_id': str(self.bank.id), 'betrag': '100',
+                'buchungsdatum': '2026-03-01',
+            }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(set(resp.data), {'buchung_id', 'betrag', 'nachricht'})
+        self.assertEqual(dienst.call_count, 1)
+        self.assertFalse(MietZahlung.objects.exists())
+
+    def test_kontoumsatz_verbuchen_debitor_auf_mieterkonto_legt_zahlung_an(self):
+        """Stufe 4a-3 (vorher 400): E-Banking-Debitor auf Mieterkonto -> MietZahlung quelle 'ebanking', Umsatz verbucht."""
         ku = Kontoumsatz.objects.create(
             objekt=self.objekt, sha256_hash='a' * 64, betrag=D('100'),
             buchungsdatum=date(2026, 3, 1), status='erkannt',
@@ -137,11 +164,37 @@ class ZahlungszuordnungSperreTest(_Basis):
         resp = self.client.post(f'/api/v1/e-banking/bank-buchungen/{ku.id}/verbuchen/', {
             'buchungs_typ': 'debitor', 'personenkonto_id': str(self.m_pk.id),
         }, format='json')
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(resp.data['error'], MELDUNG)
-        self.assertEqual(self._buchungen(), vorher)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._buchungen(), vorher + 1)
         ku.refresh_from_db()
-        self.assertEqual(ku.status, 'erkannt')
+        self.assertEqual(ku.status, 'verbucht')
+        zahlung = MietZahlung.objects.get(kontoumsatz=ku)
+        self.assertEqual((zahlung.quelle, zahlung.betrag, zahlung.guthaben), ('ebanking', D('100'), D('100')))
+        self.assertEqual(ku.buchung_id, zahlung.buchung_id)
+
+
+    def test_kontoumsatz_verbuchen_debitor_eigentuemer_pfad_unveraendert(self):
+        """Eigentuemer-Konto: weiter verrechne_eingang_manuell, keine MietZahlung (WEG-Regression)."""
+        from unittest import mock
+        ku = Kontoumsatz.objects.create(
+            objekt=self.objekt, sha256_hash='b' * 64, betrag=D('100'),
+            buchungsdatum=date(2026, 3, 1), status='erkannt',
+        )
+        with mock.patch(
+            'apps.buchhaltung.services.zahlungs_zuordnung_service.verrechne_eingang_manuell',
+        ) as dienst:
+            dienst.return_value = Buchung.objects.create(
+                objekt=self.objekt, betrag=D('100'), soll_konto=self.bank,
+                buchungsdatum=date(2026, 3, 1), personenkonto=self.ev_pk,
+            )
+            resp = self.client.post(f'/api/v1/e-banking/bank-buchungen/{ku.id}/verbuchen/', {
+                'buchungs_typ': 'debitor', 'personenkonto_id': str(self.ev_pk.id),
+            }, format='json')
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(dienst.call_count, 1)
+        ku.refresh_from_db()
+        self.assertEqual(ku.status, 'verbucht')
+        self.assertFalse(MietZahlung.objects.exists())
 
 
 class AbgangSaldovortragBuchungSperreTest(_Basis):

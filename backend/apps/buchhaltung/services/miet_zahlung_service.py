@@ -95,10 +95,10 @@ def _geld(wert, name: str) -> Decimal:
         raise TypeError(f'{name}: float ist nicht erlaubt (Decimal verwenden).')
     try:
         betrag = wert if isinstance(wert, Decimal) else Decimal(str(wert))
-    except ArithmeticError:
+        if not betrag.is_finite() or betrag != _auf_cent(betrag):
+            raise ValidationError(f'{name}: Beträge dürfen höchstens zwei Nachkommastellen haben.')
+    except ArithmeticError:     # z.B. '1e400' (quantize ueberlaeuft), 'abc'
         raise ValidationError(f'{name}: kein gültiger Betrag.')
-    if not betrag.is_finite() or betrag != _auf_cent(betrag):
-        raise ValidationError(f'{name}: Beträge dürfen höchstens zwei Nachkommastellen haben.')
     return betrag
 
 

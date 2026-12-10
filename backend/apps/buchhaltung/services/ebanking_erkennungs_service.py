@@ -689,6 +689,19 @@ def fuehre_erkennung_aus(ku):
             status='aktiv',
         ).first()
 
+        # Mieter-Erloeskonten: Eingaenge duerfen nie ueber eine gelernte Regel dorthin laufen
+        # (Riegel in verbuche()). Regel dann ueberspringen statt je Lauf einen Fehler zu loggen;
+        # der Umsatz bleibt offen (spaetere Stufen / manuelle Zuordnung am Mieterkonto).
+        if regel and ku.betrag > 0:
+            from apps.buchhaltung.services.ebanking_buchungs_service import ist_miet_erloes_konto
+            from apps.konten.services import konto_im_jahr as _konto_im_jahr
+            if ist_miet_erloes_konto(_konto_im_jahr(regel.gegenkonto, ku.buchungsdatum.year), ku.objekt_id):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s auf Mieter-Erloeskonto bei Eingang ignoriert (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
         if regel:
             # BankMatchRegel.gegenkonto zeigt auf ein Konto EINES Wirtschafts-
             # jahres. Ohne Auflösung bucht eine gelernte Regel nach dem Jahres-

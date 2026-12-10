@@ -266,14 +266,15 @@ class WegRegressionTest(_Basis):
 
 
 class Stufe1bSperrenBleibenTest(_Basis):
-    """Zahlungs-/Buchungssperren fuer Mieterkonten bleiben auch mit Sollstellungen bestehen (400)."""
+    """Abgang/Saldovortrag/Dialogbuchung auf Mieterkonten bleiben auch mit Sollstellungen gesperrt (400).
 
-    def test_zahlungseingang_und_abgang_und_saldovortrag_400(self):
+    Der Zahlungseingang ist seit Stufe 4a-3 geoeffnet (siehe ``test_zahlungseingang_tilgt_sollstellung``).
+    """
+
+    def test_abgang_und_saldovortrag_400(self):
         legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
         vorher = Buchung.objects.count()
         for aktion, body in (
-            ('zahlungseingang', {'bank_sachkonto_id': str(self.bank.id), 'betrag': '100.00',
-                                 'buchungsdatum': '2027-02-10'}),
             ('abgang', {'bank_sachkonto_id': str(self.bank.id), 'betrag': '100.00',
                         'buchungsdatum': '2027-02-10'}),
             ('saldovortrag', {'stichtag': '2027-01-01', 'richtung': 'soll',
@@ -282,6 +283,15 @@ class Stufe1bSperrenBleibenTest(_Basis):
             resp = self.client.post(f'/api/v1/personenkonten/{self.m_pk.id}/{aktion}/', body, format='json')
             self.assertEqual(resp.status_code, 400, f'{aktion}: {resp.content}')
         self.assertEqual(Buchung.objects.count(), vorher)
+
+    def test_zahlungseingang_tilgt_sollstellung(self):
+        ss = legt_miet_sollstellung_an(self.mv, FEB, user=self.user)
+        resp = self.client.post(f'/api/v1/personenkonten/{self.m_pk.id}/zahlungseingang/', {
+            'bank_sachkonto_id': str(self.bank.id), 'betrag': '100.00', 'buchungsdatum': '2027-02-10',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        ss.refresh_from_db()
+        self.assertEqual(ss.ist_betrag, D('100.00'))
 
     def test_buchung_api_auf_mieterkonto_400(self):
         resp = self.client.post('/api/v1/buchungen/', {

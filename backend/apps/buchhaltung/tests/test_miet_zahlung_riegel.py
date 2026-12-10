@@ -1,7 +1,7 @@
 """Stufe 4a-1: Schutzriegel um Buchungen/Konten der Mietbuchhaltung.
 
 (a) generischer Buchungs-Storno / neu_buchen / PUT / PATCH / DELETE auf Zahlungsbuchungen,
-(b) E-Banking-Storno, (c) verbuche()-Riegel fuer Eingaenge auf Mieterloes-/USt-Konten
+(b) E-Banking-Storno (seit 4a-3: Umleitung auf den Zahlungs-Storno), (c) verbuche()-Riegel fuer Eingaenge auf Mieterloes-/USt-Konten
 (inkl. Auto-Booking und BankMatchRegel-Lernen), (d) Sollstellungs-Storno dreht keine Zahlungsbuchungen.
 """
 from datetime import date
@@ -168,33 +168,58 @@ class EbankingStornoRiegelTest(ApiBasis):
         ku.save(update_fields=['buchung', 'status'])
         return ku, z
 
-    def test_service_lehnt_ab_ueber_buchung_fk(self):
+    def test_service_leitet_auf_zahlungs_storno_um_ueber_buchung_fk(self):
+        """Stufe 4a-3 (vorher Ablehnung): storniere() dreht die ganze Mietzahlung."""
         ku, z = self.verbuchter_umsatz()
         vorher = Buchung.objects.count()
-        with self.assertRaises(ValidationError) as ctx:
-            storniere(ku, 'Fehler', self.user)
-        self.assertEqual(ctx.exception.messages, ['Mietzahlungen werden am Mieterkonto storniert.'])
+        storno = storniere(ku, 'Fehler', self.user)
         self.assertEqual(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO, 'Mietzahlungen werden am Mieterkonto storniert.')
         ku.refresh_from_db()
-        z.buchung.refresh_from_db()
-        self.assertEqual(ku.status, 'verbucht')
-        self.assertEqual(z.buchung.status, 'festgeschrieben')
-        self.assertEqual(Buchung.objects.count(), vorher)
+        z.refresh_from_db()
+        self.assertEqual(z.status, 'storniert')
+        self.assertEqual(z.storniert_grund, 'Fehler')
+        self.assertEqual(storno.pk, z.storno_buchung_id)
+        self.assertEqual(storno.storno_von_id, z.buchung_id)
+        self.assertEqual(ku.status, 'importiert')      # wieder offen, nicht 'storniert'
+        self.assertIsNone(ku.buchung_id)
+        self.assertIsNone(z.kontoumsatz_id)
+        self.assertEqual(Buchung.objects.count(), vorher + 1)
 
-    def test_service_lehnt_ab_ueber_kontoumsatz_verknuepfung(self):
+    def test_service_leitet_auch_ueber_kontoumsatz_verknuepfung_um(self):
         """Auch wenn Buchung.miet_zahlung (noch) fehlt: die Verknuepfung Kontoumsatz -> MietZahlung genuegt."""
         ku, z = self.verbuchter_umsatz(ueber_fk=False)
         self.assertIsNone(z.buchung.miet_zahlung_id)
-        with self.assertRaises(ValidationError):
-            storniere(ku, 'Fehler', self.user)
+        storniere(ku, 'Fehler', self.user)
+        z.refresh_from_db()
+        self.assertEqual(z.status, 'storniert')
 
-    def test_view_400(self):
-        ku, _ = self.verbuchter_umsatz()
+    def test_leere_begruendung_nimmt_default(self):
+        ku, z = self.verbuchter_umsatz()
+        storniere(ku, '', self.user)
+        z.refresh_from_db()
+        self.assertEqual(z.storniert_grund, 'E-Banking-Storno')
+
+    def test_view_storno_leitet_um_gleiche_antwortform(self):
+        ku, z = self.verbuchter_umsatz()
         resp = self.client.post(f'{EBANKING}{ku.pk}/storno/', {'begruendung': 'Irrtum'}, format='json')
-        self.assertEqual(resp.status_code, 400, resp.data)
-        self.assertEqual(resp.data['error'], 'Mietzahlungen werden am Mieterkonto storniert.')
-        ku.refresh_from_db()
-        self.assertEqual(ku.status, 'verbucht')
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['id'], str(ku.pk))
+        self.assertEqual(resp.data['status'], 'importiert')
+        z.refresh_from_db()
+        self.assertEqual((z.status, z.storniert_grund), ('storniert', 'Irrtum'))
+
+    def test_view_storno_ohne_begruendung_400(self):
+        ku, z = self.verbuchter_umsatz()
+        resp = self.client.post(f'{EBANKING}{ku.pk}/storno/', {}, format='json')
+        self.assertEqual(resp.status_code, 400)
+        z.refresh_from_db()
+        self.assertEqual(z.status, 'aktiv')
+
+    def test_zahlung_bereits_storniert_dann_ablehnung(self):
+        ku, z = self.verbuchter_umsatz()
+        storniere(ku, 'Fehler', self.user)
+        with self.assertRaises(ValidationError):
+            storniere(ku, 'nochmal', self.user)     # Umsatz ist wieder offen -> kein Storno moeglich
 
     def test_normaler_umsatz_storno_unveraendert(self):
         ku = self.neuer_kontoumsatz('-50.00')
@@ -382,13 +407,20 @@ class AutoBookingRiegelTest(ApiBasis):
         ku = self.neuer_kontoumsatz('100.00')
         self.regel(self.konto('41500'), ku)
         vorher = Buchung.objects.count()
-        fuehre_erkennung_aus(ku)
+        with self.assertLogs('apps.buchhaltung.services.ebanking_erkennungs_service', level='INFO') as logs:
+            fuehre_erkennung_aus(ku)
         ku.refresh_from_db()
         self.assertNotEqual(ku.status, 'verbucht')
         self.assertIsNone(ku.buchung_id)
         self.assertEqual(Buchung.objects.count(), vorher)
         log = BankErkennungsLog.objects.filter(kontoumsatz=ku).first()
         self.assertFalse(log.auto_verbucht)
+        # Stufe 4a-3: Regel wird ignoriert (nicht angewandt, kein Fehler-Log je Lauf)
+        self.assertNotEqual(ku.erkennungs_quelle, 'bank_match_regel')
+        self.assertIsNone(ku.match_regel_id)
+        self.assertEqual(BankMatchRegel.objects.get().trefferzahl, 1)
+        self.assertTrue(any('ignoriert' in m for m in logs.output))
+        self.assertFalse(any('Auto-Booking Fehler' in m for m in logs.output))
 
     def test_regel_auf_erlaubtes_konto_bucht_weiter_automatisch(self):
         erlaubt = Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='41900', kontoname='Sonstige Erloese')

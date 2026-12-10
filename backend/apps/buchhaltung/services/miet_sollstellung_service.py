@@ -566,7 +566,7 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = ''):
     if ss.ist_betrag != 0:
         raise ValidationError(
             f'Die Sollstellung kann nicht storniert werden — es sind bereits {ss.ist_betrag} € '
-            'Zahlungen zugeordnet. Zuerst die Zahlungszuordnungen aufheben.'
+            'Zahlungen zugeordnet. Zuerst am Mieterkonto die Zuordnung aufheben oder die Zahlung stornieren.'
         )
     if ss.buchungsmethode == 'soll':
         _gegenbuchungen(ss, user, _heute())

@@ -296,6 +296,61 @@ def _mieterkonto_sperre(pk_obj):
     return None
 
 
+def _mieter_zahlungseingang(request, pk_obj):
+    """
+    Zahlungseingang auf einem Mieterkonto (Stufe 4a-3): leitet auf den Miet-Zahlungs-Service um.
+
+    Body wie beim Eigentuemer: { bank_sachkonto_id, betrag, buchungsdatum, buchungstext?,
+    sollstellungs_ids? (MietSollstellung-UUIDs), idempotenz_schluessel? }. ``wirtschaftsjahr_id`` entfaellt
+    (das Wirtschaftsjahr ergibt sich strikt aus dem Datum). Antwort: die MietZahlung (201).
+    """
+    from datetime import date
+    from decimal import Decimal, InvalidOperation
+    from django.core.exceptions import ValidationError as DjValidationError
+    from apps.buchhaltung.models import MietZahlung
+    from apps.buchhaltung.serializers import MietZahlungSerializer
+    from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung
+    from apps.konten.models import Konto
+
+    bank_konto_id = request.data.get('bank_sachkonto_id')
+    betrag_raw = request.data.get('betrag')
+    datum_raw = request.data.get('buchungsdatum')
+    if not bank_konto_id or not betrag_raw or not datum_raw:
+        return Response(
+            {'error': 'bank_sachkonto_id, betrag und buchungsdatum sind erforderlich'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        betrag = Decimal(str(betrag_raw))
+        if not betrag.is_finite() or betrag <= 0:
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        return Response({'error': 'Ungültiger Betrag'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        datum = date.fromisoformat(str(datum_raw).strip()[:10])
+    except ValueError:
+        return Response({'error': 'Ungültiges Buchungsdatum (Format YYYY-MM-DD).'}, status=status.HTTP_400_BAD_REQUEST)
+    ids = request.data.get('sollstellungs_ids') or None
+    if ids is not None and not isinstance(ids, list):
+        return Response({'error': 'sollstellungs_ids muss eine Liste sein.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        bank_konto = Konto.objects.get(pk=bank_konto_id)
+    except (Konto.DoesNotExist, ValueError, DjValidationError):
+        return Response({'error': 'Sachkonto nicht gefunden'}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        zahlung = erfasse_miet_zahlung(
+            personenkonto=pk_obj, bank_sachkonto=bank_konto, betrag=betrag, zahlungsdatum=datum,
+            user=request.user, buchungstext=request.data.get('buchungstext', '') or '',
+            sollstellungs_ids=ids, idempotenz_schluessel=request.data.get('idempotenz_schluessel') or None,
+            quelle='manuell',
+        )
+    except DjValidationError as exc:
+        return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+    zahlung = MietZahlungSerializer.mit_relationen(MietZahlung.objects.all()).get(pk=zahlung.pk)
+    return Response(MietZahlungSerializer(zahlung).data, status=status.HTTP_201_CREATED)
+
+
 def _filter_debitor(qs, params):
     """
     Optionale Filter `debitor_typ=eigentuemer|mieter` und `ust=true|false`.
@@ -540,6 +595,8 @@ class PersonenkontoViewSet(viewsets.ReadOnlyModelViewSet):
         from apps.objekte.models import Wirtschaftsjahr
 
         pk_obj = self.get_object()
+        if pk_obj.ist_mieterkonto:
+            return _mieter_zahlungseingang(request, pk_obj)
         if (sperre := _mieterkonto_sperre(pk_obj)) is not None:
             return sperre
 
