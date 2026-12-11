@@ -14,7 +14,7 @@ from .models import (
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung, SollstellungSplit,
     MietSollstellungslauf, MietSollstellung, MietSollstellungPosition,
-    MietZahlung, MietZahlungZuordnung,
+    MietZahlung, MietZahlungZuordnung, MietRuecklastschriftHinweis,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -890,3 +890,109 @@ class MietZahlungSerializer(serializers.ModelSerializer):
                 'sollstellung', 'position__ba',
             ).order_by('erstellt_am', 'id'),
         ))
+
+
+class _HinweisListSerializer(serializers.ListSerializer):
+    """Lädt die Kandidaten-Zahlungen aller Hinweise der Liste mit EINER Abfrage (kein N+1)."""
+
+    def to_representation(self, data):
+        iterable = list(data.all() if hasattr(data, 'all') else data)
+        self.child.lade_kandidaten(iterable)
+        return [self.child.to_representation(h) for h in iterable]
+
+
+class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
+    """Hinweis auf eine Mieter-Rücklastschrift (nur lesen).
+
+    Datenschutz: ``rohdaten`` (Klarnamen/IBAN der Datei) wird nie ausgegeben, die Konto-IBAN nur maskiert.
+    Kandidaten enthalten nur Belegnummer, Vertragsnummer, Betrag, Status und Einzugsdatum.
+    """
+    import_log_id = serializers.UUIDField(read_only=True)
+    objekt = serializers.SerializerMethodField()
+    konto_iban_maskiert = serializers.SerializerMethodField()
+    r_code_text = serializers.SerializerMethodField()
+    ergebnis_anzeige = serializers.CharField(source='get_ergebnis_display', read_only=True)
+    status_anzeige = serializers.CharField(source='get_status_display', read_only=True)
+    miet_zahlung = serializers.SerializerMethodField()
+    sollstellung = serializers.SerializerMethodField()
+    kandidaten = serializers.SerializerMethodField()
+    verworfen_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MietRuecklastschriftHinweis
+        list_serializer_class = _HinweisListSerializer
+        fields = [
+            'id', 'import_log_id', 'objekt', 'konto_iban_maskiert', 'e2e',
+            'r_code', 'r_code_text', 'r_zusatzinfo',
+            'betrag_original', 'betrag_buchung', 'gebuehr', 'waehrung', 'buchungsdatum', 'valutadatum',
+            'ergebnis', 'ergebnis_anzeige', 'begruendung', 'status', 'status_anzeige',
+            'miet_zahlung', 'sollstellung', 'kandidaten',
+            'verworfen_am', 'verworfen_von_name', 'verworfen_grund', 'erstellt_am',
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def mit_relationen(qs):
+        """Queryset mit allen für die Ausgabe nötigen Relationen (vermeidet N+1)."""
+        return qs.select_related(
+            'objekt', 'sollstellung', 'verworfen_von', 'miet_zahlung__buchung', 'miet_zahlung__mietvertrag__mieter',
+        )
+
+    # -- Kandidaten -------------------------------------------------------------------------------
+    def lade_kandidaten(self, hinweise):
+        """Merkt sich die Zahlungen aller Kandidaten der übergebenen Hinweise (eine Abfrage)."""
+        import uuid
+        ids = set()
+        for h in hinweise:
+            for k in h.kandidaten or []:
+                try:
+                    ids.add(uuid.UUID(str(k.get('zahlung_id'))))
+                except (ValueError, AttributeError, TypeError):
+                    continue
+        zahlungen = MietZahlung.objects.filter(pk__in=ids).select_related('buchung', 'mietvertrag') if ids else []
+        self._kandidaten_zahlungen = {str(z.pk): z for z in zahlungen}
+
+    def get_kandidaten(self, obj):
+        if not hasattr(self, '_kandidaten_zahlungen'):     # Einzelobjekt (Detail)
+            self.lade_kandidaten([obj])
+        ergebnis = []
+        for k in obj.kandidaten or []:
+            z = self._kandidaten_zahlungen.get(str(k.get('zahlung_id')))
+            ergebnis.append({
+                'zahlung_id': k.get('zahlung_id'),
+                'belegnr': z.buchung.belegnr if z else None,
+                'vertragsnummer': z.mietvertrag.vertragsnummer if z else None,
+                'betrag': k.get('betrag'),
+                'status': k.get('status'),
+                'einzugsdatum': k.get('einzugsdatum'),
+                'in_frage': bool(k.get('in_frage')),
+            })
+        return ergebnis
+
+    # -- Felder -------------------------------------------------------------------------------------
+    def get_objekt(self, obj):
+        return {'id': str(obj.objekt_id), 'bezeichnung': obj.objekt.bezeichnung} if obj.objekt_id else None
+
+    def get_konto_iban_maskiert(self, obj):
+        from .services.miet_erkennungs_service import maskiere_iban
+        return maskiere_iban(obj.konto_iban)
+
+    def get_r_code_text(self, obj):
+        from .services.camt054_r_code_text import r_code_text
+        return r_code_text(obj.r_code)
+
+    def get_miet_zahlung(self, obj):
+        z = obj.miet_zahlung
+        if z is None:
+            return None
+        return {
+            'id': str(z.pk), 'belegnr': z.buchung.belegnr, 'mieter_name': z.mietvertrag.mieter.name,
+            'vertragsnummer': z.mietvertrag.vertragsnummer, 'betrag': str(z.betrag), 'status': z.status,
+        }
+
+    def get_sollstellung(self, obj):
+        s = obj.sollstellung
+        return {'id': str(s.pk), 'opos_nr': s.opos_nr} if s is not None else None
+
+    def get_verworfen_von_name(self, obj):
+        return _benutzer_name(obj.verworfen_von)

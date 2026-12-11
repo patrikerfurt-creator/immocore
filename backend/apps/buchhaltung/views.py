@@ -23,7 +23,7 @@ from .models import (
     BankImport, Jahresabrechnung, EinzelAbrechnung,
     LastschriftLauf,
     HausgeldSollstellungslauf, HausgeldSollstellung,
-    MietSollstellungslauf, MietSollstellung, MietZahlung,
+    MietSollstellungslauf, MietSollstellung, MietZahlung, MietRuecklastschriftHinweis,
     AutoLaufProtokoll,
     SepaZahlungslauf,
 )
@@ -44,6 +44,7 @@ from .serializers import (
     HausgeldSollstellungSerializer, HausgeldSollstellungListSerializer,
     ManuelleSollstellungCreateSerializer,
     MietSollstellungslaufSerializer, MietSollstellungSerializer, MietZahlungSerializer,
+    MietRuecklastschriftHinweisSerializer,
     MietLastschriftLaufSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
@@ -581,6 +582,8 @@ class KontoumsatzViewSet(viewsets.ModelViewSet):
             'status':  log.status,
             'notiz':   log.notiz,
             'datei':   datei.name,
+            # Stufe 4f-1: Mieter-Rücklastschrift-Hinweise (aus den Log-Feldern; 0/0 ohne Mieter-Treffer)
+            'miet_hinweise': {'neu': log.anzahl_importiert, 'duplikate': log.anzahl_duplikate},
         }, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['get'], url_path='camt054-liste')
@@ -3155,3 +3158,49 @@ class SepaZahlungslaufViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         return SepaZahlungslauf.objects.select_related('erstellt_von').order_by('-erstellt_am')[:200]
+
+
+class MietRuecklastschriftHinweisViewSet(viewsets.ReadOnlyModelViewSet):
+    """Hinweise auf Mieter-Rücklastschriften aus der camt.054 (Stufe 4f-1c): Liste/Detail und Verwerfen.
+
+    Es wird NICHTS gebucht; das Bestätigen (Buchen) folgt in Stufe 4f-2.
+    """
+    serializer_class   = MietRuecklastschriftHinweisSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        qs = MietRuecklastschriftHinweisSerializer.mit_relationen(MietRuecklastschriftHinweis.objects.all())
+        p = self.request.query_params
+        if v := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := p.get('import_log'):
+            qs = qs.filter(import_log_id=_miet_uuid(v, 'import_log'))
+        if v := p.get('status'):
+            erlaubt = [c[0] for c in MietRuecklastschriftHinweis.STATUS_CHOICES]
+            if v not in erlaubt:
+                raise DRFValidationError({'error': f'status muss einer von {", ".join(erlaubt)} sein.'})
+            qs = qs.filter(status=v)
+        if v := p.get('ergebnis'):
+            erlaubt = [c[0] for c in MietRuecklastschriftHinweis.ERGEBNIS_CHOICES]
+            if v not in erlaubt:
+                raise DRFValidationError({'error': f'ergebnis muss einer von {", ".join(erlaubt)} sein.'})
+            qs = qs.filter(ergebnis=v)
+        return qs.order_by('-buchungsdatum', '-erstellt_am', 'id')
+
+    @action(detail=True, methods=['post'], url_path='verwerfen')
+    def verwerfen(self, request, pk=None):
+        """Offenen Hinweis verwerfen. Body: {grund} (Pflicht). Bucht nichts. 409, wenn nicht mehr 'offen'."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_ruecklastschrift_hinweis_verwerfen_service import (
+            HinweisNichtOffenFehler, verwerfe_hinweis,
+        )
+        hinweis = self.get_object()
+        grund = _miet_grund(request.data, 'das Verwerfen')
+        try:
+            verwerfe_hinweis(hinweis, request.user, grund)
+        except HinweisNichtOffenFehler as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_409_CONFLICT)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(MietRuecklastschriftHinweisSerializer(self.get_queryset().get(pk=hinweis.pk)).data)

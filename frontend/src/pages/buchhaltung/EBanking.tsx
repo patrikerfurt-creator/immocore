@@ -14,6 +14,7 @@ import type {
 import { istMieterkonto } from './mieterkonto'
 import { invalidiereMietZahlung } from './MietZahlungDialoge'
 import { MieterVorschlagBox } from './MieterVorschlagBox'
+import { MietRuecklastschriftHinweise } from './MietRuecklastschriftHinweise'
 import { hatMieterVorschlag, vorgewaehltesMieterkonto } from './mieterVorschlag'
 
 const EUR   = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
@@ -1036,6 +1037,9 @@ export function EBanking() {
       )}
 
       {/* camt.054-Tab */}
+      {tab === 'camt054' && (
+        <MietRuecklastschriftHinweise objektId={objektId} />
+      )}
       {tab === 'camt054' && (
         <div className="bg-white rounded-lg border overflow-hidden">
           <table className="w-full text-sm">
