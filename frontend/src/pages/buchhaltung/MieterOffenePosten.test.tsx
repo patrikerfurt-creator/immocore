@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { MieterOffenePosten, MIETER_OP_MAHNHINWEIS, MIETER_GUTHABEN_WARNUNG } from './MieterOffenePosten'
+import { MieterOffenePosten, MIETER_OP_MAHNHINWEIS, MIETER_OP_MAHNLINK_TEXT, MIETER_GUTHABEN_WARNUNG } from './MieterOffenePosten'
 import { mietZahlungApi } from '../../api/mietZahlung'
 import type { MietGuthabenUebersicht, MietOffenePostenAntwort } from '../../api/mietZahlung'
 import { useObjektStore } from '../../stores/objekt'
@@ -50,7 +51,7 @@ const GUTHABEN: MietGuthabenUebersicht = {
 
 function rendere() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={qc}><MieterOffenePosten /></QueryClientProvider>)
+  return render(<QueryClientProvider client={qc}><MemoryRouter><MieterOffenePosten /></MemoryRouter></QueryClientProvider>)
 }
 
 beforeEach(() => {
@@ -171,7 +172,9 @@ describe('MieterOffenePosten', () => {
   it('Mahnwesen-Hinweis', async () => {
     rendere()
     expect(screen.getByText(MIETER_OP_MAHNHINWEIS)).toBeInTheDocument()
-    expect(MIETER_OP_MAHNHINWEIS).toBe('Mahnwesen für Mieter folgt (manuell mahnen).')
+    expect(MIETER_OP_MAHNHINWEIS).not.toMatch(/folgt/)
+    expect(MIETER_OP_MAHNHINWEIS).toMatch(/Freigabe-Schalter/)
+    expect(screen.getByRole('link', { name: MIETER_OP_MAHNLINK_TEXT })).toHaveAttribute('href', '/buchhaltung/mahnwesen-mieter')
     await screen.findByText('OPOS-M-0001')
   })
 

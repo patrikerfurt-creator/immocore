@@ -9,6 +9,7 @@ from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.objekte.models import Wirtschaftsjahr, EinheitVerbrauch
 from apps.konten.models import KontoVerteilerSchluessel
@@ -53,7 +54,7 @@ from .services.ebanking_erkennungs_service import fuehre_erkennung_aus
 from .services.sepa_export import exportiere_sepa
 from .services.sepa_lastschrift import exportiere_lastschrift
 from .services.mahnwesen import simuliere_mahnlauf, fuehre_mahnlauf_aus
-from .services import miet_mahnwesen
+from .services import miet_mahnwesen, miet_mahnlauf_status
 from .services.zinsen import berechne_verzugszinsen
 
 
@@ -836,6 +837,14 @@ class MahnlaufViewSet(viewsets.ModelViewSet):
         except (ValueError, DjangoValidationError) as exc:
             return _fehler_400(exc)
         return Response(MahnlaufSerializer(lauf, context={'request': request}).data)
+
+
+class MietMahnlaufStatusView(APIView):
+    """GET /miet-mahnlaeufe/status/ - rein lesender Bereitschaftsstatus des Miet-Mahnwesens (Stufe 4f-0)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(miet_mahnlauf_status.ermittle_status())
 
 
 class MahnungViewSet(viewsets.ReadOnlyModelViewSet):
@@ -2781,7 +2790,7 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             # Stufe 1: Mieterkonten sind reine Stammdaten — vor jeder Datenänderung abweisen.
             if personenkonto.vertrag_id is None:
                 return Response(
-                    {'error': 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'},
+                    {'error': 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 

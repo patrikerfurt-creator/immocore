@@ -6,11 +6,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
 import {
   MietMahnwesen, simulationAusLauf, MIET_MAHN_RECHTSHINWEIS, MIET_MAHN_GATE_TITEL, MIET_MAHN_GATE_HINWEIS,
-  MIET_MAHN_AUSFUEHREN_TEXT,
+  MIET_MAHN_AUSFUEHREN_TEXT, MIET_MAHN_STATUS_TITEL, statusHinweise,
 } from './MietMahnwesen'
 import { mietMahnwesenApi } from '../../api/mietMahnwesen'
 import type {
-  MietMahnAusfuehrung, MietMahnlauf, MietMahnSimulation, MietMahnVertrag,
+  MietMahnAusfuehrung, MietMahnlauf, MietMahnSimulation, MietMahnStatus, MietMahnVertrag,
 } from '../../api/mietMahnwesen'
 import { useObjektStore } from '../../stores/objekt'
 
@@ -19,7 +19,7 @@ vi.mock('../../api/mietMahnwesen', async importOriginal => {
   return {
     ...orig,
     mietMahnwesenApi: {
-      simuliere: vi.fn(), freigeben: vi.fn(), ausfuehren: vi.fn(), verwerfen: vi.fn(), laeufe: vi.fn(),
+      simuliere: vi.fn(), freigeben: vi.fn(), ausfuehren: vi.fn(), verwerfen: vi.fn(), laeufe: vi.fn(), status: vi.fn(),
     },
   }
 })
@@ -115,8 +115,18 @@ function rendere() {
   )
 }
 
+const STATUS_OK: MietMahnStatus = {
+  gate_aktiv: true,
+  basiszins: { halbjahre_fehlend: [], letzte_quelle: 'Bundesbank' },
+  objekte_ohne_bundesland: [],
+  mahn_einstellung_vorhanden: true,
+  objekte_ohne_mahn_einstellung: [],
+  vorlagen: { mahnung_1_freigegeben: true, mahnung_2_freigegeben: true },
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  api.status.mockResolvedValue(STATUS_OK)
   useObjektStore.setState({ selectedId: 'o1', selectedName: 'Haus', selectedNummer: 'H1', selectedTyp: 'ZH' })
   api.laeufe.mockResolvedValue([])
   api.simuliere.mockResolvedValue(SIM)
@@ -367,5 +377,83 @@ describe('MietMahnwesen — bisherige Läufe', () => {
     })
     expect(sim).toMatchObject({ lauf_id: 'l1', status: 'freigegeben', stichtag: '2026-12-10', anzahl: 1, gesamt_gebuehren: 5 })
     expect(sim.vertraege).toHaveLength(2)
+  })
+})
+
+describe('MietMahnwesen — proaktiver Bereitschaftsstatus', () => {
+  it('kein Banner, wenn alles in Ordnung ist', async () => {
+    rendere()
+    await waitFor(() => expect(api.status).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(MIET_MAHN_STATUS_TITEL)).not.toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Bereitschaft Mahnwesen Mieter' })).not.toBeInTheDocument()
+  })
+
+  it('Banner bei ausgeschaltetem Gate (ohne dass eine Aktion nötig ist)', async () => {
+    api.status.mockResolvedValue({ ...STATUS_OK, gate_aktiv: false })
+    rendere()
+    const banner = await screen.findByRole('status', { name: 'Bereitschaft Mahnwesen Mieter' })
+    expect(within(banner).getByText(MIET_MAHN_STATUS_TITEL)).toBeInTheDocument()
+    expect(within(banner).getByText(/noch nicht freigeschaltet.*MIET_MAHNWESEN_AKTIV/)).toBeInTheDocument()
+    expect(api.simuliere).not.toHaveBeenCalled()
+  })
+
+  it('Banner bei fehlendem Basiszins nennt das Halbjahr und verlinkt die Pflege', async () => {
+    api.status.mockResolvedValue({ ...STATUS_OK, basiszins: { halbjahre_fehlend: ['2026-07'], letzte_quelle: null } })
+    rendere()
+    const banner = await screen.findByRole('status', { name: 'Bereitschaft Mahnwesen Mieter' })
+    expect(within(banner).getByText(/Basiszinssatz fehlt für das Halbjahr ab 01\.07\.2026/)).toBeInTheDocument()
+    expect(within(banner).getByRole('link', { name: 'Öffnen' })).toHaveAttribute('href', '/buchhaltung/basiszinssaetze')
+  })
+
+  it('Banner bei Objekten ohne Bundesland, ohne Mahn-Einstellung und nicht freigegebener Vorlage', async () => {
+    api.status.mockResolvedValue({
+      ...STATUS_OK,
+      objekte_ohne_bundesland: [{ id: 'o1', bezeichnung: 'Haus Eins' }],
+      mahn_einstellung_vorhanden: false,
+      objekte_ohne_mahn_einstellung: [{ id: 'o2', bezeichnung: 'Haus Zwei' }],
+      vorlagen: { mahnung_1_freigegeben: true, mahnung_2_freigegeben: false },
+    })
+    rendere()
+    const banner = await screen.findByRole('status', { name: 'Bereitschaft Mahnwesen Mieter' })
+    expect(within(banner).getByText(/Bundesland fehlt oder ist ungültig bei: Haus Eins/)).toBeInTheDocument()
+    expect(within(banner).getByText(/Mahn-Einstellung.*fehlt bei: Haus Zwei/)).toBeInTheDocument()
+    expect(within(banner).getByText(/Mahnvorlage nicht freigegeben: 2\. Mahnung/)).toBeInTheDocument()
+  })
+
+  it('null-Felder (Teilcheck nicht ermittelbar) erzeugen keinen Hinweis', () => {
+    expect(statusHinweise({
+      gate_aktiv: null, basiszins: null, objekte_ohne_bundesland: null, mahn_einstellung_vorhanden: null,
+      vorlagen: null,
+    })).toEqual([])
+    expect(statusHinweise(undefined)).toEqual([])
+  })
+
+  it('Statusfehler: kein Banner, Seite bleibt bedienbar', async () => {
+    api.status.mockRejectedValue(new Error('500'))
+    rendere()
+    await waitFor(() => expect(api.status).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: 'Mahnvorschlag erstellen' })).toBeInTheDocument()
+    expect(screen.queryByText(MIET_MAHN_STATUS_TITEL)).not.toBeInTheDocument()
+  })
+
+  it('reaktive Gate-Fehlermeldung bleibt zusätzlich bestehen', async () => {
+    api.status.mockResolvedValue({ ...STATUS_OK, gate_aktiv: false })
+    const e = new AxiosError('x')
+    e.response = {
+      status: 400, data: { error: 'Das Mahnwesen für Mietobjekte ist noch nicht freigeschaltet (MIET_MAHNWESEN_AKTIV).' },
+      statusText: '', headers: {}, config: {} as never,
+    }
+    api.simuliere.mockRejectedValue(e)
+    const user = userEvent.setup()
+    rendere()
+    await screen.findByRole('status', { name: 'Bereitschaft Mahnwesen Mieter' })
+    await user.click(screen.getByRole('button', { name: 'Mahnvorschlag erstellen' }))
+    expect(await screen.findByText(MIET_MAHN_GATE_TITEL)).toBeInTheDocument()
+  })
+
+  it('bei WEG-Objekt kein Statusabruf', () => {
+    useObjektStore.setState({ selectedTyp: 'WEG' })
+    rendere()
+    expect(api.status).not.toHaveBeenCalled()
   })
 })

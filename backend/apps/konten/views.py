@@ -277,12 +277,12 @@ def _sepa_mandat_data(mandat):
     }
 
 
-MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.'
+MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.'
 
 
 def _mieterkonto_sperre(pk_obj):
     """
-    Stufe-1-Sperre: Mieterkonten sind reine Stammdaten.
+    Sperre für Buchungswege, die Mieterkonten nicht kennen (Abgang, Saldovortrag; Zahlungseingang läuft seit 4a über den Miet-Zahlungs-Service).
 
     Gibt eine 400-Response zurück, wenn das Konto ein Mieterkonto ist
     (kein Eigentumsverhältnis-Anker), sonst None. Wird VOR jeder

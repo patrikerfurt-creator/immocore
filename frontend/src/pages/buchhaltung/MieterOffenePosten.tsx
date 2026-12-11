@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { mietZahlungApi } from '../../api/mietZahlung'
 import { apiFehler } from '../../api/fehler'
@@ -6,7 +7,9 @@ import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 import { NebenforderungBadge } from './NebenforderungBadge'
 
-export const MIETER_OP_MAHNHINWEIS = 'Mahnwesen für Mieter folgt (manuell mahnen).'
+export const MIETER_OP_MAHNHINWEIS =
+  'Das Mahnwesen für Mieter gibt es unter „Mahnwesen Mieter“, es ist aber noch hinter einem Freigabe-Schalter (Steuerberater/Anwalt); bis zur Freigabe bitte manuell mahnen.'
+export const MIETER_OP_MAHNLINK_TEXT = 'Zum Mahnwesen Mieter'
 export const MIETER_GUTHABEN_WARNUNG =
   'Die umsatzsteuerliche Behandlung von Guthaben auf steuerpflichtigen Verträgen (Vorauszahlung, Entstehung der USt mit Vereinnahmung) ist noch mit dem Steuerberater abzustimmen.'
 
@@ -97,7 +100,8 @@ export function MieterOffenePosten() {
       <h1 className="text-2xl font-bold text-gray-900">Mieter-Offene-Posten</h1>
 
       <div className="bg-amber-50 border border-amber-300 rounded px-4 py-3 text-sm text-amber-900">
-        {MIETER_OP_MAHNHINWEIS}
+        {MIETER_OP_MAHNHINWEIS}{' '}
+        <Link to="/buchhaltung/mahnwesen-mieter" className="underline font-medium">{MIETER_OP_MAHNLINK_TEXT}</Link>
       </div>
 
       <div className="bg-white border rounded-lg p-4 flex flex-wrap items-end gap-4">

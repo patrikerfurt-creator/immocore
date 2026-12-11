@@ -202,12 +202,39 @@ export interface BasiszinssatzInput {
   quelle: string
 }
 
+/** Objekt-Verweis im Bereitschaftsstatus. */
+export interface MietMahnStatusObjekt {
+  id: string
+  bezeichnung: string
+}
+
+/**
+ * Bereitschaftsstatus des Miet-Mahnwesens (GET /miet-mahnlaeufe/status/, rein lesend).
+ * `null` = der jeweilige Teilcheck konnte serverseitig nicht ermittelt werden (kein Hinweis anzeigen).
+ */
+export interface MietMahnStatus {
+  gate_aktiv: boolean | null
+  basiszins: {
+    /** Halbjahre als 'JJJJ-MM' (Halbjahresbeginn, z. B. '2026-07'). */
+    halbjahre_fehlend: string[] | null
+    letzte_quelle: string | null
+  } | null
+  objekte_ohne_bundesland: MietMahnStatusObjekt[] | null
+  mahn_einstellung_vorhanden: boolean | null
+  objekte_ohne_mahn_einstellung?: MietMahnStatusObjekt[] | null
+  vorlagen: { mahnung_1_freigegeben: boolean; mahnung_2_freigegeben: boolean } | null
+}
+
 /** Antwort des Backends zum Gate MIET_MAHNWESEN_AKTIV (Text nennt die Einstellung). */
 export function istGateFehler(text: string | null | undefined): boolean {
   return !!text && text.includes('MIET_MAHNWESEN')
 }
 
 export const mietMahnwesenApi = {
+  /** Proaktiver Bereitschaftsstatus (Gate, Basiszins, Bundesland, Einstellungen, Vorlagen); keine Schreibzugriffe. */
+  status: () =>
+    client.get<MietMahnStatus>('/miet-mahnlaeufe/status/').then(r => r.data),
+
   /** Legt einen Miet-Mahnlauf im Status „simulation“ an (schreibt keine Buchungen). Stichtag leer = heute. */
   simuliere: (objektId: string, stichtag?: string) =>
     client.post<MietMahnSimulation>('/mahnlaeufe/simulieren/', {

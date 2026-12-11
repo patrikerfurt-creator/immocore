@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   mietMahnwesenApi, istGateFehler,
   type MietMahnAusfuehrung, type MietMahnlauf, type MietMahnlaufStatus, type MietMahnProtokollStatus,
-  type MietMahnSimulation, type MietMahnVertrag, type MietMahnZinsZeile,
+  type MietMahnSimulation, type MietMahnStatus, type MietMahnVertrag, type MietMahnZinsZeile,
 } from '../../api/mietMahnwesen'
 import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
@@ -18,6 +18,86 @@ export const MIET_MAHN_GATE_HINWEIS =
   'Mahnwesen Mieter ist hinter einem Schalter und noch nicht freigegeben (Steuerberater/Anwalt).'
 export const MIET_MAHN_AUSFUEHREN_TEXT =
   'Es werden Mahngebühr und Verzugszinsen als Forderung auf dem Mieterkonto gebucht und Mahnschreiben als Entwurf angelegt; Versand erst nach Freigabe des Schreibens.'
+
+export const MIET_MAHN_STATUS_TITEL = 'Mahnwesen Mieter: noch nicht einsatzbereit'
+
+/** 'JJJJ-MM' (Halbjahresbeginn) -> 'ab 01.07.2026'. */
+function halbjahrText(s: string): string {
+  const [j, m] = s.split('-')
+  return j && m ? `ab 01.${m}.${j}` : s
+}
+
+const namen = (liste: { bezeichnung: string }[]) => liste.map(o => o.bezeichnung).join(', ')
+
+/**
+ * Hinweise aus dem Bereitschaftsstatus. `null`-Felder (Teilcheck nicht ermittelbar) und Abweichungen,
+ * die nicht eindeutig sind, erzeugen keinen Hinweis; leere Liste = kein Banner.
+ */
+export function statusHinweise(status: MietMahnStatus | null | undefined): { key: string; text: string; link?: string }[] {
+  if (!status) return []
+  const hinweise: { key: string; text: string; link?: string }[] = []
+  if (status.gate_aktiv === false) {
+    hinweise.push({
+      key: 'gate',
+      text: 'Das Mahnwesen Mieter ist noch nicht freigeschaltet (Schalter MIET_MAHNWESEN_AKTIV aus): Simulation, Freigabe und Ausführung werden abgelehnt.',
+    })
+  }
+  const fehlend = status.basiszins?.halbjahre_fehlend
+  if (fehlend && fehlend.length > 0) {
+    hinweise.push({
+      key: 'basiszins',
+      text: `Basiszinssatz fehlt für das Halbjahr ${fehlend.map(halbjahrText).join(', ')}. Ohne ihn lassen sich keine Verzugszinsen berechnen.`,
+      link: '/buchhaltung/basiszinssaetze',
+    })
+  }
+  const ohneBl = status.objekte_ohne_bundesland
+  if (ohneBl && ohneBl.length > 0) {
+    hinweise.push({
+      key: 'bundesland',
+      text: `Bundesland fehlt oder ist ungültig bei: ${namen(ohneBl)}. Ohne Bundesland lassen sich Werktage und Verzug nicht bestimmen.`,
+    })
+  }
+  if (status.mahn_einstellung_vorhanden === false) {
+    const ohne = status.objekte_ohne_mahn_einstellung
+    hinweise.push({
+      key: 'einstellung',
+      text: `Mahn-Einstellung (Mahngebühr, Stufenzahl) fehlt${ohne && ohne.length > 0 ? ` bei: ${namen(ohne)}` : ''}.`,
+    })
+  }
+  const v = status.vorlagen
+  if (v) {
+    const fehlende = [
+      ...(v.mahnung_1_freigegeben ? [] : ['1. Mahnung']),
+      ...(v.mahnung_2_freigegeben ? [] : ['2. Mahnung']),
+    ]
+    if (fehlende.length > 0) {
+      hinweise.push({
+        key: 'vorlagen',
+        text: `Mahnvorlage nicht freigegeben: ${fehlende.join(', ')}. Ohne freigegebene Vorlage blockiert die Ausführung.`,
+        link: '/korrespondenz/vorlagen',
+      })
+    }
+  }
+  return hinweise
+}
+
+export function MietMahnStatusBanner({ status }: { status: MietMahnStatus | null | undefined }) {
+  const hinweise = statusHinweise(status)
+  if (hinweise.length === 0) return null
+  return (
+    <div role="status" aria-label="Bereitschaft Mahnwesen Mieter" className="bg-amber-50 border border-amber-300 rounded px-4 py-3 text-sm text-amber-900 space-y-1">
+      <div className="font-semibold">{MIET_MAHN_STATUS_TITEL}</div>
+      <ul className="list-disc pl-5 space-y-0.5">
+        {hinweise.map(h => (
+          <li key={h.key}>
+            {h.text}
+            {h.link && <>{' '}<Link to={h.link} className="underline">Öffnen</Link></>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 const EUR = (v: string | number | null | undefined) =>
   Number(v ?? 0).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
@@ -392,6 +472,14 @@ export function MietMahnwesen() {
     enabled: aktiv,
   })
 
+  // Proaktiver Bereitschaftscheck (rein lesend); ein Ladefehler zeigt einfach kein Banner.
+  const statusQuery = useQuery({
+    queryKey: ['miet-mahnlauf-status'],
+    queryFn: () => mietMahnwesenApi.status(),
+    enabled: aktiv,
+    retry: false,
+  })
+
   function nachAenderung() {
     qc.invalidateQueries({ queryKey: ['miet-mahnlaeufe'] })
   }
@@ -489,6 +577,8 @@ export function MietMahnwesen() {
       <div className="bg-amber-50 border border-amber-300 rounded px-4 py-3 text-sm text-amber-900">
         {MIET_MAHN_RECHTSHINWEIS}
       </div>
+
+      <MietMahnStatusBanner status={statusQuery.data} />
 
       <div className="bg-white border rounded-lg p-4 flex flex-wrap items-end gap-4">
         <div>

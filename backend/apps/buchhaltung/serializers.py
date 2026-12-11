@@ -100,7 +100,7 @@ class BuchungSerializer(serializers.ModelSerializer):
         for feld, pk_obj in kandidaten:
             if pk_obj is not None and pk_obj.vertrag_id is None:
                 raise serializers.ValidationError({
-                    feld: 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.',
+                    feld: 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.',
                 })
 
         try:

@@ -8,7 +8,7 @@ from .views import (
     CamtImportEinstellungViewSet, CamtImportLogViewSet,
     ImportOrdnerEinstellungViewSet, KontoumsatzViewSet,
     EBankingBuchungViewSet, BankMatchRegelViewSet, KreditorOPViewSet,
-    MahnlaufViewSet, MahnungViewSet, MahnsperreViewSet,
+    MahnlaufViewSet, MietMahnlaufStatusView, MahnungViewSet, MahnsperreViewSet,
     ForderungsfallViewSet, BasiszinssatzViewSet,
     RAPPositionViewSet, RAPAufloesungViewSet,
     BankImportViewSet,
@@ -66,6 +66,7 @@ router.register(r'wkz-vorlagen', WKZVorlageViewSet, basename='wkz-vorlagen')
 router.register(r'wkz-ops', WKZOPViewSet, basename='wkz-ops')
 
 urlpatterns = router.urls + [
+    path('miet-mahnlaeufe/status/', MietMahnlaufStatusView.as_view(), name='miet-mahnlauf-status'),
     # Nested: /objekte/{objekt_pk}/wkz-vorlagen/ und /objekte/{objekt_pk}/wkz-forecast/
     path(
         'objekte/<str:objekt_pk>/wkz-vorlagen/',

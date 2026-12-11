@@ -464,7 +464,7 @@ class SperrtextTest(ApiBasis):
 
     def test_konstante_und_text(self):
         self.assertEqual(
-            MIETERKONTO_NICHT_BEBUCHBAR, 'Mieterkonten: Zahlungsverkehr ist erst ab Stufe 4 verfügbar.',
+            MIETERKONTO_NICHT_BEBUCHBAR, 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.',
         )
 
     def test_buchung_auf_mieterkonto_bleibt_400_mit_neuem_text(self):
