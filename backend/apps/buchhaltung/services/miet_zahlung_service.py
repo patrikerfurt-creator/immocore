@@ -13,6 +13,7 @@ Aufbau (eine Funktion = eine Aufgabe):
                              ``storniere_ruecklastschriftgebuehr`` nimmt sie zurueck.
 * ``hebe_zuordnung_auf``     "Umbuchung": Kopf bleibt, Zuordnungen werden gedreht, Betrag wird Guthaben.
 * ``verrechne_guthaben``     Guthaben (nicht zugeordneter Rest) auf offene Sollstellungen verrechnen.
+* ``tilgungsvorschau``       Lese-Hilfe (Stufe 4b): wie ein Eingang getilgt WUERDE (nur Anzeige, ohne Sperre).
 * ``miet_guthaben_uebersicht`` Lese-Hilfe: Guthaben auf USt-pflichtigen Vertraegen (J2-Warnliste).
 
 Buchungslogik (Design Stufe 4, C/D)
@@ -1062,3 +1063,77 @@ def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
             ust_satz=mv.ust_satz, buchungsmethode=methode,
         ))
     return ergebnis
+
+
+# ---------------------------------------------------------------------------
+# Lese-Hilfe: Tilgungsvorschau (Stufe 4b, nur Anzeige)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TilgungsVorschauZeile:
+    """Eine offene Sollstellung in Tilgungsreihenfolge mit dem vorgesehenen Betrag."""
+    sollstellung_id: UUID
+    opos_nr: str
+    typ: str
+    periode: date
+    faellig_am: date
+    rest: Decimal
+    vorgesehen: Decimal
+    im_verwendungszweck_genannt: bool = False
+
+
+@dataclass(frozen=True)
+class TilgungsVorschau:
+    """Ergebnis von ``tilgungsvorschau``: Zeilen, Guthaben-Rest und Hinweise (z.B. J2)."""
+    betrag: Decimal
+    zeilen: tuple
+    guthaben: Decimal
+    hinweise: tuple
+
+
+def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()) -> TilgungsVorschau:
+    """Zeigt, wie ``betrag`` bei Standard-Tilgung auf die offenen Sollstellungen verteilt WUERDE.
+
+    Reine Lesefunktion: keine Sperre, kein Schreiben. Filter und Reihenfolge wie ``_lade_zielmenge``
+    ohne ``sollstellungs_ids`` (nicht stornierte Sollstellungen mit Rest > 0, sortiert nach
+    ``_sollstellung_sortierung``: faellige zuerst, Kosten -> Zinsen -> Hauptforderung, aelteste zuerst).
+    ``referenzierte_opos_nrs`` werden nur markiert ("im Verwendungszweck genannt"); sie veraendern die
+    Verteilung NICHT (keine § 366-Bestimmung, Entscheidung Stufe 4f). Ein Rest nach der letzten Zeile
+    ist Guthaben; bei Vertrag mit USt-Option kommt der J2-Hinweis (USt entsteht erst bei Verrechnung).
+    """
+    from apps.buchhaltung.models import MietSollstellung
+    from apps.personen.models import Mietvertrag
+
+    betrag = _geld(betrag, 'betrag')
+    stichtag = _datum(stichtag, 'stichtag')
+    if betrag <= 0:
+        raise ValidationError('betrag: ein positiver Betrag ist erforderlich.')
+    genannt = {str(n) for n in (referenzierte_opos_nrs or ())}
+
+    sollstellungen = [
+        ss for ss in MietSollstellung.objects.filter(mietvertrag_id=mietvertrag_id, storniert_am__isnull=True)
+        if ss.ist_betrag < ss.summe_brutto
+    ]
+    sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
+
+    verfuegbar = betrag
+    zeilen = []
+    for ss in sollstellungen:
+        rest = ss.summe_brutto - ss.ist_betrag
+        teil = min(verfuegbar, rest)
+        verfuegbar -= teil
+        zeilen.append(TilgungsVorschauZeile(
+            sollstellung_id=ss.id, opos_nr=ss.opos_nr, typ=ss.typ, periode=ss.periode,
+            faellig_am=ss.faellig_am, rest=rest, vorgesehen=teil,
+            im_verwendungszweck_genannt=ss.opos_nr in genannt,
+        ))
+
+    hinweise = []
+    if verfuegbar > 0:
+        mv = Mietvertrag.objects.filter(pk=mietvertrag_id).only('umsatzsteuer_option').first()
+        if mv is not None and mv.umsatzsteuer_option:
+            hinweise.append(
+                'Guthaben auf einem Vertrag mit Umsatzsteuer-Option: Die USt entsteht erst bei der '
+                'Verrechnung des Guthabens (J2), nicht beim Zahlungseingang.'
+            )
+    return TilgungsVorschau(betrag=betrag, zeilen=tuple(zeilen), guthaben=verfuegbar, hinweise=tuple(hinweise))

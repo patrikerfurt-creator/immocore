@@ -4,6 +4,7 @@ E-Banking Erkennungspipeline (Phase B).
 Verarbeitet jeden neu importierten Kontoumsatz durch bis zu 5 Stufen:
   1a  EndToEndId-Match → Nebenbuch-Tilgung (Hausgeld)
   1b  IBAN-Match auf EigentumsVerhältnis → Nebenbuch-Tilgung (Hausgeld)
+  1m  Mieterzahlung (ZH/SEV): NUR Vorschlag, nie Buchung (miet_erkennungs_service)
   2   BankMatchRegel
   3   IBAN-Match auf Kreditor (Person, person_typ=300)
   4   KI-Vorschlag (Claude API, synchron; Phase D: async via Celery)
@@ -483,6 +484,9 @@ def fuehre_erkennung_aus(ku):
 
     log = BankErkennungsLog(kontoumsatz=ku, auto_verbucht=False)
 
+    # Idempotenz Stufe 4b: ein frueherer Mieter-Vorschlag darf nach erneutem Lauf nicht stehen bleiben.
+    ku.erkannt_personenkonto = None
+
     # ---- Stufe 1a: EndToEndId-Match ----
     if ku.end_to_end_id and ku.betrag > 0:
         try:
@@ -555,6 +559,25 @@ def fuehre_erkennung_aus(ku):
                     return ku
         except Exception as exc:
             logger.warning("E-Banking Stufe 1b2 (Sammellastschrift) Fehler: %s", exc)
+
+    # ---- Stufe 1m: Mieterzahlung erkennen (NUR Vorschlag, bucht nie) ----
+    # Nach 1a/1b/1b2 (Eigentuemer-Tilgung und Sammellastschrift haben Vorrang), vor Stufe 2/3/4.
+    # Savepoint: ein Fehler hier darf die Pipeline nicht abbrechen. Ohne Mieter-Treffer (None) laeuft der
+    # Eigentuemerpfad unveraendert weiter.
+    if ku.betrag > 0 and ku.objekt_id:
+        vorschlag = None
+        try:
+            from apps.buchhaltung.services import miet_erkennungs_service
+            with transaction.atomic():
+                vorschlag = miet_erkennungs_service.finde_mieter_vorschlag(ku)
+        except Exception as exc:
+            logger.warning("E-Banking Stufe 1m (Mieter-Erkennung) Fehler: %s", exc)
+            vorschlag = None
+
+        if vorschlag is not None:
+            _setze_mieter_vorschlag(ku, log, vorschlag)
+            _save_all(ku, log)
+            return ku
 
     # ---- Stufe 1b3: Sammelüberweisung (Ausgang) → 13600 ----
     # Spiegel zur Sammellastschrift: ein ausgehender Batch (Rechnungen + WKZ-
@@ -698,6 +721,17 @@ def fuehre_erkennung_aus(ku):
             if ist_miet_erloes_konto(_konto_im_jahr(regel.gegenkonto, ku.buchungsdatum.year), ku.objekt_id):
                 logger.info(
                     "E-Banking Stufe 2: Regel #%s auf Mieter-Erloeskonto bei Eingang ignoriert (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
+        # Stufe 4b (Defense in Depth): Eingang von einer Mieter-IBAN des Objekts nie ueber eine gelernte
+        # Regel (auto) buchen - Mieterzahlungen laufen nur ueber die Mieter-Erkennung/Bestaetigung.
+        if regel and ku.betrag > 0:
+            from apps.buchhaltung.services.miet_erkennungs_service import ist_mieter_iban
+            if ist_mieter_iban(ku):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s bei Eingang von Mieter-IBAN verworfen (Umsatz %s).",
                     regel.id, ku.pk,
                 )
                 regel = None
@@ -883,6 +917,37 @@ def fuehre_erkennung_aus(ku):
 # ---------------------------------------------------------------------------
 # Private Hilfsfunktionen
 # ---------------------------------------------------------------------------
+
+def _setze_mieter_vorschlag(ku, log, vorschlag):
+    """Ergebnis-Setter der Stufe 1m: immer Status 'vorschlag', nie gebucht, Konfidenz < 1.
+
+    Setzt die Altfelder (Gegenkonto, Eigentuemerverhaeltnis, Kreditor, Regel) zurueck, damit nach einem
+    erneuten Lauf keine Reste einer frueheren Erkennung stehen bleiben. Das Log traegt die Alternativen
+    und Signale; die IBAN steht nur maskiert darin.
+    """
+    from apps.buchhaltung.services.miet_erkennungs_service import maskiere_iban
+
+    ku.status                       = 'vorschlag'
+    ku.erkannt_personenkonto        = vorschlag.personenkonto
+    ku.erkannt_gegenkonto           = vorschlag.gegenkonto
+    ku.erkannt_eigentumsverhaeltnis = None
+    ku.erkannt_kreditor             = None
+    ku.match_regel                  = None
+    ku.erkennungs_quelle            = vorschlag.quelle
+    ku.erkennungs_konfidenz         = vorschlag.konfidenz
+    ku.erkennungs_begruendung       = vorschlag.begruendung
+    log.stufe_erreicht       = '1m'
+    log.quelle               = vorschlag.quelle
+    log.konfidenz            = vorschlag.konfidenz
+    log.gegenkonto_vorschlag = vorschlag.gegenkonto
+    log.auto_verbucht        = False
+    log.details_json         = {
+        'art': vorschlag.art,
+        'alternativen': [a.als_dict() for a in vorschlag.alternativen],
+        'signale': list(vorschlag.signale),
+        'iban': maskiere_iban(ku.auftraggeber_iban),
+    }
+
 
 def _save_all(ku, log):
     ku.save()

@@ -494,6 +494,18 @@ class Kontoumsatz(models.Model):
         ('iban_kreditor',    'IBAN-Match auf Kreditor'),
         ('ki',               'KI-Vorschlag'),
         ('keine',            'Keine Erkennung'),
+        # Altlücke (Stufe 4b E2): von der Pipeline längst gesetzt, bisher ohne Choice
+        ('iban_ev_abweichend', 'IBAN-Match auf Eigentümer, Betrag weicht ab'),
+        ('sammellastschrift',  'Sammellastschrift (Betrag = Lauf-Summe)'),
+        ('sammelueberweisung', 'Sammelüberweisung (Ausgang)'),
+        ('wkz_bankabgang',     'WKZ-Lastschrift-Bankabgang'),
+        ('kreditor_op_nr',     'Kreditor-OP-/Rechnungsnummer'),
+        ('zahllauf_clearing',  'Zahllauf-Clearing 13600'),
+        # Mieter-Erkennung (Stufe 4b): immer nur Vorschlag, nie automatische Buchung
+        ('miet_referenz',      'Mieter: Referenz (OPOS-/Vertragsnummer)'),
+        ('miet_iban',          'Mieter: IBAN/Betrag'),
+        ('miet_mehrdeutig',    'Mieter: mehrdeutig'),
+        ('miet_ls_einzel',     'Mieter: Einzelgutschrift einer Lastschrift (13650)'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
@@ -532,6 +544,11 @@ class Kontoumsatz(models.Model):
     )
     erkannt_kreditor = models.ForeignKey(
         'personen.Person', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='kontoumsaetze_erkannt'
+    )
+    # Stufe 4b: vorgeschlagenes Mieterkonto (nur Vorschlag; gebucht wird erst per Bestätigen)
+    erkannt_personenkonto = models.ForeignKey(
+        'konten.Personenkonto', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='kontoumsaetze_erkannt'
     )
     erkennungs_quelle = models.CharField(
