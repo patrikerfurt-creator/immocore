@@ -160,12 +160,12 @@ class MandatsregelnTest(LsBasis):
         with self.assertRaises(KeineEinziehbarenPositionen):
             self.lauf()
 
-    def test_frst_mandat_wie_weg_autopfad_ausgeschlossen(self):
+    def test_frst_mandat_wird_ab_4f3a_als_frst_position_eingezogen(self):
         self.mandat.sequence_type = 'FRST'
         self.mandat.save(update_fields=['sequence_type'])
         erg = kandidaten(self.objekt, EINZUG)
-        self.assertEqual(erg.positionen, [])
-        self.assertEqual(erg.ausgeschlossen[0]['grund_typ'], 'mandat_typ_frst')
+        self.assertEqual(erg.ausgeschlossen, [])
+        self.assertEqual([p['seq_typ'] for p in erg.positionen], ['FRST'])
 
     def test_mandat_ohne_iban_ausgeschlossen(self):
         self.mandat.iban = ''

@@ -2097,6 +2097,10 @@ class MietZahlung(models.Model):
     lastschrift_lauf = models.ForeignKey(
         LastschriftLauf, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_zahlungen',
     )
+    sepa_mandat = models.ForeignKey(
+        'personen.SEPAMandat', on_delete=models.PROTECT, null=True, blank=True, related_name='miet_zahlungen',
+        help_text='Mandat, unter dem die Lastschrift eingezogen wurde (Ableitung FRST/RCUR, 36-Monats-Verfall).',
+    )
     idempotenz_schluessel = models.UUIDField(null=True, blank=True, unique=True)
     betrag_zugeordnet = models.DecimalField(
         max_digits=12, decimal_places=2, default=0,

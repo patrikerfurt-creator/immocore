@@ -18,7 +18,8 @@ class SEPAMandatSerializer(serializers.ModelSerializer):
     SEPA-Mandat. ``mietvertrag`` macht es zum Mieter-Mandat (4c): nur bei Anlage
     setzbar, nie zugleich mit ``eigentumsverhaeltnis``, ``person`` muss der Mieter
     des Vertrags sein, je Vertrag höchstens ein aktives Mandat. Deaktiviert wird
-    per ``PATCH {aktiv: false}``.
+    per ``PATCH {aktiv: false}``. Ein neues Mieter-Mandat ohne angegebenen ``sequence_type``
+    startet als ``FRST``; die IBAN eines Mieter-Mandats bleibt änderbar (keine Sperre).
     """
 
     class Meta:
@@ -37,6 +38,9 @@ class SEPAMandatSerializer(serializers.ModelSerializer):
             for feld, wert in attrs.items():
                 setattr(merged, feld, wert)
         else:
+            if attrs.get('mietvertrag') is not None and 'sequence_type' not in attrs:
+                # Neues Mieter-Mandat startet als Erstlastschrift (4f-3a); EV-/Sammelmandate behalten RCUR.
+                attrs['sequence_type'] = 'FRST'
             merged = SEPAMandat(**attrs)
 
         if merged.mietvertrag_id is None:

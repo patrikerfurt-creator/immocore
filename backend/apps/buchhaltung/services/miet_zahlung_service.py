@@ -490,7 +490,7 @@ def _offener_status(ku) -> str:
 def erfasse_miet_zahlung(
     personenkonto, bank_sachkonto, betrag, zahlungsdatum, user, buchungstext: str = '',
     sollstellungs_ids=None, idempotenz_schluessel=None, kontoumsatz=None,
-    quelle: str = 'manuell', lastschrift_lauf=None,
+    quelle: str = 'manuell', lastschrift_lauf=None, sepa_mandat=None,
 ):
     """Erfasst einen Geldeingang eines Mieters und tilgt dessen offene Sollstellungen.
 
@@ -505,6 +505,7 @@ def erfasse_miet_zahlung(
     Idempotent ueber ``idempotenz_schluessel``: existiert die Zahlung schon, wird sie unveraendert
     zurueckgegeben. Ein ``kontoumsatz`` darf nur einmal verknuepft werden und wird auf 'verbucht'
     gesetzt. Nicht zugeordneter Rest ist Guthaben (``MietZahlung.guthaben``), nie BA 900.
+    ``sepa_mandat``: optional, das Mandat einer Lastschrift (Grundlage der FRST/RCUR-Ableitung).
 
     Rueckgabe: die ``MietZahlung``. Jede Verletzung ist ein ``ValidationError`` und hinterlaesst
     nichts (atomar).
@@ -562,7 +563,7 @@ def erfasse_miet_zahlung(
     zahlung = MietZahlung.objects.create(
         objekt=objekt, personenkonto=pk, mietvertrag=pk.mietvertrag, buchung=kopf,
         betrag=betrag, zahlungsdatum=zahlungsdatum, quelle=quelle, kontoumsatz=ku,
-        lastschrift_lauf=lastschrift_lauf, idempotenz_schluessel=schluessel,
+        lastschrift_lauf=lastschrift_lauf, sepa_mandat=sepa_mandat, idempotenz_schluessel=schluessel,
         betrag_zugeordnet=_NULL, status='aktiv', erstellt_von=user,
     )
     kopf.miet_zahlung = zahlung

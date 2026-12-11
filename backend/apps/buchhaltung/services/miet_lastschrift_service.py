@@ -16,11 +16,12 @@ Regeln (Design Stufe 4, F)
 * Nur ZH/SEV-Objekte. Je Mietvertrag EINE Position: Betrag = Summe der offenen RESTbetraege
   (``summe_brutto - ist_betrag``, nie ``summe_brutto``) aller nicht stornierten, faelligen
   (``faellig_am <= einzugsdatum``) Sollstellungen. E2E-ID = ``opos_nr`` der aeltesten Sollstellung
-  (faellig_am, periode, opos_nr), Sequenztyp 'RCUR'.
+  (faellig_am, periode, opos_nr), Sequenztyp = ``wirksame_sequenz(mandat)`` (FRST/RCUR, siehe dort).
 * Mandat: nur das vertragsgebundene aktive Mandat (``mandate_fuer_mietvertraege``; kein
   Sammelmandat, J6). Ausgeschlossen (mit Grund, nicht im Lauf): kein Mandat (-> ``ohne_mandat``),
-  Mandatsgeber ist nicht (mehr) der Mieter, keine IBAN, Mietvertrag beendet, FRST-Mandat
-  (identisch zum WEG-Autopfad: Erstlastschrift nicht unterstuetzt, manuelle Lastschrift noetig).
+  Mandatsgeber ist nicht (mehr) der Mieter, keine IBAN, Mietvertrag beendet, Mandat verfallen
+  (letzter aktiver Einzug unter dem Mandat > 36 Monate her). FRST-Mandate sind seit Stufe 4f-3a NICHT
+  mehr ausgeschlossen: die Position geht als FRST raus (eigener PmtInf-Block im pain.008).
 * Verbuchung bei Erzeugung (Datum = Einzugsdatum = Faelligkeit): Kopf Soll 13650 / Haben None (PK),
   danach Tilgung wie bei jeder Mietzahlung (Ist: Erloes-/USt-Teilbuchungen, Soll: nur Nebenbuch).
   Die Sollstellungen haben danach Rest 0 -> ein zweiter Lauf zieht nichts doppelt ein.
@@ -55,7 +56,9 @@ _IDEMPOTENZ_NAMENSRAUM = uuid.UUID('6f4c2e8a-3b1d-4a77-9c5e-0d2f7a1b9e34')
 # Gruende (grund_typ) der Ausschluss-/Ohne-Mandat-Eintraege
 GRUND_KEIN_MANDAT = 'kein_mandat'
 GRUND_MANDATSGEBER = 'mandatsgeber_nicht_mieter'
-GRUND_FRST = 'mandat_typ_frst'
+GRUND_FRST = 'mandat_typ_frst'   # nur noch fuer alte Lauf-JSONs (bis 4f-2); wird nicht mehr vergeben
+GRUND_MANDAT_VERFALLEN = 'mandat_verfallen'
+VERFALL_MONATE = 36
 GRUND_KEINE_IBAN = 'keine_iban'
 GRUND_BEENDET = 'vertrag_beendet'
 GRUND_NICHTS_OFFEN = 'keine_offenen_sollstellungen'
@@ -171,16 +174,56 @@ def _pruefe_glaeubiger(objekt, kreditor) -> None:
         raise ValidationError('Das Bewirtschaftungs-Bankkonto hat keine IBAN.')
 
 
-def _ausschlussgrund(mv, mandat) -> Optional[tuple]:
+def _letzter_aktiver_einzug(mandat) -> Optional[date]:
+    """Zahlungsdatum des juengsten aktiven Lastschrift-Einzugs unter diesem Mandat oder ``None``.
+
+    Stornierte und zurueckgegebene Zahlungen zaehlen nicht (Rücklastschrift -> Mandat wieder ohne Vor-Einzug).
+    """
+    from django.db.models import Max
+
+    from apps.buchhaltung.models import MietZahlung
+
+    return (
+        MietZahlung.objects.filter(sepa_mandat=mandat, quelle='lastschrift', status='aktiv')
+        .aggregate(letzter=Max('zahlungsdatum'))['letzter']
+    )
+
+
+def wirksame_sequenz(mandat) -> str:
+    """Sequenztyp (SEPA ``SeqTp``) des naechsten Einzugs unter ``mandat``: 'FRST' oder 'RCUR'.
+
+    'RCUR', wenn es einen aktiven Lastschrift-Einzug unter genau diesem Mandat gibt; sonst der
+    gespeicherte ``sequence_type`` (leer = 'FRST'; ein gesetztes 'RCUR' bei einem Bestandsmandat ohne
+    Vor-Einzug bleibt 'RCUR'). ``SEPAMandat.sequence_type`` wird nie automatisch umgeschrieben.
+    """
+    if _letzter_aktiver_einzug(mandat) is not None:
+        return 'RCUR'
+    return mandat.sequence_type or 'FRST'
+
+
+def _ist_verfallen(mandat, einzugsdatum: date) -> bool:
+    """Mandat verfallen: es gab einen aktiven Einzug und der juengste liegt > 36 Monate vor dem Einzugsdatum.
+
+    Genau 36 Monate sind noch zulaessig. Mandate ohne Vor-Einzug gelten nie als verfallen.
+    """
+    from dateutil.relativedelta import relativedelta
+
+    letzter = _letzter_aktiver_einzug(mandat)
+    return letzter is not None and letzter < einzugsdatum - relativedelta(months=VERFALL_MONATE)
+
+
+def _ausschlussgrund(mv, mandat, einzugsdatum: date) -> Optional[tuple]:
     """(grund_typ, Text), wenn der Vertrag trotz Mandat nicht einziehbar ist; sonst ``None``."""
     if mv.status == 'beendet':
         return GRUND_BEENDET, 'Mietvertrag ist beendet'
     if mandat.person_id != mv.mieter_id:
         return GRUND_MANDATSGEBER, 'Mandatsgeber nicht mehr Mieter'
-    if mandat.sequence_type != 'RCUR':
-        return GRUND_FRST, 'FRST-Mandat — Erstlastschrift wird nicht unterstützt, manuelle Lastschrift nötig'
     if not (mandat.iban or '').strip():
         return GRUND_KEINE_IBAN, 'Keine IBAN im SEPA-Mandat hinterlegt'
+    if _ist_verfallen(mandat, einzugsdatum):
+        return GRUND_MANDAT_VERFALLEN, (
+            f'Mandat verfallen — letzter Einzug mehr als {VERFALL_MONATE} Monate her, neues Mandat nötig'
+        )
     return None
 
 
@@ -254,7 +297,7 @@ def _ermittle(objekt, einzugsdatum: date, vertrag_ids: Optional[set]):
         if mandat is None:
             ohne_mandat.append(_eintrag(mv, sollstellungen, GRUND_KEIN_MANDAT, 'Kein aktives SEPA-Mandat'))
             continue
-        grund = _ausschlussgrund(mv, mandat)
+        grund = _ausschlussgrund(mv, mandat, einzugsdatum)
         if grund is not None:
             ausgeschlossen.append(_eintrag(mv, sollstellungen, *grund))
             continue
@@ -289,7 +332,7 @@ def _baue_position(kandidat: _Kandidat, einzugsdatum: date, kreditor) -> dict:
         'mandat_datum': mandat.unterzeichnet_am.isoformat(),
         'verwendungszweck': f'Miete {_periode_text(sollstellungen)} {mv.vertragsnummer}'[:140],
         'faelligkeitsdatum': einzugsdatum.isoformat(),
-        'seq_typ': 'RCUR',
+        'seq_typ': wirksame_sequenz(mandat),
         'kreditorkonto_iban': kreditor.iban if kreditor else '',
         'kreditorkonto_bic': (kreditor.bic if kreditor else '') or 'NOTPROVIDED',
     }
@@ -343,7 +386,7 @@ def _verbuche_position(lauf, kandidat: _Kandidat, position: dict, einzugsdatum: 
         buchungstext=f"SEPA-Lastschrift {position['verwendungszweck']}",
         sollstellungs_ids=[ss.pk for ss in kandidat.sollstellungen],
         idempotenz_schluessel=idempotenz_schluessel(lauf, mv.pk),
-        quelle='lastschrift', lastschrift_lauf=lauf,
+        quelle='lastschrift', lastschrift_lauf=lauf, sepa_mandat=kandidat.mandat,
     )
     if zahlung.betrag_zugeordnet != zahlung.betrag:
         # Darf nicht vorkommen (Betrag = Summe der Reste unter Sperre); lieber ausschliessen als Guthaben erzeugen.
