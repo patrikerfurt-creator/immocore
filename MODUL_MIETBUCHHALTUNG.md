@@ -2,7 +2,7 @@
 
 **Projekt:** IMMOCORE
 **Stand:** 2026-12-08
-**Status:** Spezifikationsentwurf v0.6 (Stufe 1–3 und 4a/4b-min/4e-min gebaut; Stufe 3: Miet-Sollstellung, § 7.6; Stufe 4: Zahlung, § 7.7; J2 vor Prod offen)
+**Status:** Spezifikationsentwurf v0.6 (Stufe 1–3, 4a/4b/4c/4d/4e-min gebaut; Stufe 3: Miet-Sollstellung, § 7.6; Stufe 4: Zahlung, § 7.7; 4b Erkennung § 7.10; J2 vor Prod offen)
 **Pfadkonvention:** Der Django-Code liegt unter `backend/`; alle Code-Pfade in diesem Dokument sind relativ zum Repo-Root angegeben (`backend/apps/...`).
 **Geltungsbereich:** Mietverwaltung (Objekttyp `ZH` / `SEV`), ergänzend zur WEG-Buchhaltung
 **Verweis:** baut auf `MODUL_BUCHHALTUNG.md` (WEG) auf; nutzt dieselbe Buchungs-Engine.
@@ -392,6 +392,32 @@ Design: `design_stufe4d.md` (Scratchpad der Sitzung). Das Mahnwesen Mieter ist *
 - **M1\*** Tilgung §367 BGB: Kosten → Zinsen → Hauptforderung; ausdrückliche Bestimmung des Mieters geht vor (Rechtsanwalt bei Wohnraum). **M2\*** Zinsertragskonto 49800 „Zinserträge aus Verzug (Mieter)“ (Steuerberater: V+V oder Kapitalvermögen). **M3** BA 023/024/941 → 41940/49800/41941 über Konstanten, Bestands-BAs unverändert. **M4\*** Mahngebühr 2,50 € je Mahnung, Warnung über 5 € (Anwalt). **M5** Zinsen bei jeder Mahnung kumulativ, Tag/365, Stichtag exklusiv, Bagatellgrenze 1 €. **M6\*** `Mietvertrag.schuldner_typ` Pflicht (verbraucher/unternehmer), `Objekt.vermieter_unternehmer` Default False; 9 Punkte über Basiszins nur, wenn beide Unternehmer, sonst 5 (§288 BGB; Anwalt). **M7** keine automatische 40-€-Pauschale (§288 Abs. 5). **M8** Fristen 7/14/10 Tage, höchstens 2 Stufen, Mindestrückstand 5 €, keine automatische Eskalation/Kündigungsandrohung. **M9** Karenz bis 3. Werktag (§556b), Feiertage nach Bundesland des Objekts. **M10** Verbraucher: Wirksamkeit = Gutschrift minus 1 Bankarbeitstag. **M11** Rücklastschriftgebühr nur manuell, nur bis zur tatsächlichen Bankgebühr, nur bei vom Mieter zu vertretender Rückgabe. **M12** Lastschrift zieht keine Gebühren/Zinsen ein. **M13\*** Schalter `MIET_MAHNWESEN_AKTIV` (Default aus). **M14** Freigabe durch denselben Nutzer zulässig, protokolliert. **M15\*** Nebenforderungen als eigene `MietSollstellung`-Typen (`mahngebuehr`, `verzugszinsen`, `ruecklastschriftgebuehr`), ohne USt (`steuer_kz='nicht_steuerbar'`), Buchungszeitpunkt folgt der Versteuerungsmethode (Steuerberater).
 - **Vor Merge/Prod offen:** Basiszinswerte gegen die Bundesbank prüfen (aus dem Gedächtnis eingetragen, Halbjahr 2026-07 fehlt); Umbau der Unique-Constraint an `MietSollstellung` (nur lockernd) auf Prod-Daten nur mit separater Freigabe; BGH-Zitat in der Stufe-4-Design-Notiz korrigieren (VIII ZR 129/09 = Samstag ist kein Werktag; VIII ZR 222/15 = bei Wohnraum genügt die rechtzeitige Überweisung).
 - **Bekannte WEG-Mängel (nur vermerkt, F8):** WEG-Mahnwesen bucht Gebühren/Zinsen als Nullbuchung auf `_fallback_konto`, rechnet Zinsen ohne Schuldnertyp und Halbjahreswechsel (stiller Rückfall 3,62 %), fängt Fehler im Mahnlauf ohne Savepoint ab; `sepa_fristen_service` kennt Feiertage nur vorwärts.
+
+### 7.10 Festlegungen Stufe 4b (Erkennung Mieterzahlungen, nur Vorschlag; Entwurf: Architekt, Stand 2026-12-11)
+
+**Grundsatz.** Die Erkennung **bucht für Mieter nie**: kein `erfasse_miet_zahlung`, kein `verrechne_eingang_manuell`, Status immer `vorschlag`, Konfidenz nie 1.00, kein Lernen und keine `BankMatchRegel` für Mieter (Auto-Buchung und Regeln erst Stufe 4f). Bestätigt wird über den vorhandenen Debitor-Weg (`verbuchen` mit `buchungs_typ='debitor'`); wählt der Nutzer ein anderes Konto, wird dieses gebucht (Abweichung nachvollziehbar über `erkannt_personenkonto` ≠ `MietZahlung.personenkonto`).
+
+**Pipeline.** Neue Stufe `1m` nach 1a/1b/1b2 und vor 1b3/1c/2/2b/3/4 (`ebanking_erkennungs_service`, Savepoint; Fehler brechen die Pipeline nicht). Nur Eingänge (`betrag>0`) mit gesetztem Objekt; Kandidaten = aktive Mieterkonten des Objekts. Ohne Mieter-Treffer läuft der Eigentümerpfad unverändert (F8). Ausgänge und Rücklastschrift-Rückbuchungen bleiben außen vor (4f).
+
+**Signale und Konfidenz.** (a) gültige `opos_nr` (Luhn) einer offenen `MietSollstellung` des Objekts in E2E/Verwendungszweck; (b) Vertragsnummer `MV-…` im Rohtext; (c) Auftraggeber-IBAN = `Person.ibans` oder aktive Mandats-IBAN des Vertrags (nur innerhalb der Kandidaten); (d) Betrag = Rest einer offenen Sollstellung oder Summe der fälligen Reste (nie allein). Name ist kein Signal. Konfidenz: Referenz + (IBAN/Betrag) 0.95; Referenz allein 0.90; IBAN + Betrag 0.90; IBAN allein 0.75; mehrdeutig 0.50 (Quelle `miet_mehrdeutig`, erste Alternative im Feld, im UI **nicht** vorselektiert). Eine Hausgeld-`opos_nr` ergibt keinen Mieter-Treffer.
+
+**Riegel `miet_ls_einzel`.** Verweist die E2E auf eine Sollstellung mit aktiver Lastschrift-Zuordnung (bei Lauferzeugung bereits auf 13650 verbucht), gibt es **keinen** Mieterkonto-Vorschlag, sondern Vorschlag Gegenkonto 13650 (Quelle `miet_ls_einzel`, Konfidenz 0.90) – sonst würde doppelt auf das Mieterkonto gebucht.
+
+**Stufe-2-Sperre.** Bei Eingang von einer Mieter-IBAN des Objekts (auch archivierte Konten/beendete Verträge, Mandats-IBAN) wird eine gelernte `BankMatchRegel` verworfen (Defense in Depth gegen `auto_verbuchen_aktiv`). Folge: Eingänge einer ehemaligen Mieter-IBAN, die zugleich Kreditor mit Regel ist, laufen nicht mehr über die Regel.
+
+**Persistenz.** `Kontoumsatz.erkannt_personenkonto` (buchhaltung 0072; Quellen-Choices `miet_referenz|miet_iban|miet_mehrdeutig|miet_ls_einzel`, dazu Nachtrag der bisher fehlenden Choices). `BankErkennungsLog` `stufe_erreicht='1m'` mit Alternativen/Signalen in `details_json` (IBAN maskiert, keine Klarnamen). Erneute Erkennung setzt Altfelder zurück.
+
+**Tilgungsvorschau (nur Anzeige).** `tilgungsvorschau()` (reine Lesefunktion, gleiche Filter/Sortierung wie die echte Tilgung); eine im Verwendungszweck genannte `opos_nr` wird nur markiert, **keine** § 366-Bestimmung. Verbucht wird mit Default-Tilgung (4a/4d, § 367).
+
+**API/UI.** `bank-buchungen` liefert `erkannt_personenkonto`, `erkannt_personenkonto_detail`, `mieter_alternativen`, `mieter_tilgungsvorschau` (read-only); Filter `mieter_vorschlag=1`. E-Banking-UI: Vorschlagsbox mit Ampel (≥0.90 grün, 0.75 gelb, sonst rot), klickbare Alternativen, Tilgungsvorschau, Vorselektion nur bei `miet_referenz`/`miet_iban`.
+
+**Offen / vor Prod.**
+- **H1 (Anwalt):** Gilt eine im Verwendungszweck genannte `opos_nr`/Vertragsnummer als Tilgungsbestimmung nach § 366 Abs. 1 BGB? In 4b: nein, nur Anzeige; Entscheidung in 4f.
+- **H2 (Datenschutz):** `Person.ibans` und Mandats-IBAN werden nun auch zur Zuordnung von Überweisungen genutzt (Einschätzung: Art. 6 Abs. 1 lit. b, Abs. 4 DSGVO; Name kein Signal, objektintern, IBAN maskiert) – vom Nutzer zu bestätigen. Nicht erkannte Mieterumsätze gehen weiterhin an die KI-Stufe 4 (Verwendungszweck + Name an die Anthropic-API; bestehend, 4b verringert das).
+- **Altlücke (nur vermerkt):** `erkennung-neu` sperrt Umsätze im Status `ignoriert` nicht (kann 1a/1b dann auto-buchen).
+- Test-Beobachtung: `Objekt.auto_verbuchen_aktiv` scheint in Test-Fixtures True zu sein (Bestandsverhalten, nicht geändert).
+- `miet_ls_einzel` erscheint nicht im Filter `mieter_vorschlag=1` (kein Mieterkonto); UI erkennt ihn über `erkennungs_quelle`.
+- Im Browser nicht visuell geprüft (nur tsc/jsdom-vitest).
 
 ---
 
