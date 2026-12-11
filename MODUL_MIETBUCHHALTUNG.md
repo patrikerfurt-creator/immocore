@@ -419,6 +419,16 @@ Design: `design_stufe4d.md` (Scratchpad der Sitzung). Das Mahnwesen Mieter ist *
 - `miet_ls_einzel` erscheint nicht im Filter `mieter_vorschlag=1` (kein Mieterkonto); UI erkennt ihn über `erkennungs_quelle`.
 - Im Browser nicht visuell geprüft (nur tsc/jsdom-vitest).
 
+### 7.11 Stufe 4f (Rest) – Schnitt, Reihenfolge-Vorschlag, gebaut: 4f-0 und 4f-1 (Stand 2026-12-11)
+
+**Gebaut (nicht finanzwirksam).** *4f-0:* Gate-Statusendpunkt `GET /api/v1/miet-mahnlaeufe/status/` (Gate, fehlender Basiszins im laufenden/vorherigen Halbjahr, Objekte ohne/ungültiges Bundesland, fehlende `MahnEinstellung`, Vorlagenfreigabe; rein lesend) mit Banner in „Mahnwesen Mieter“; veraltete Sperrtexte aktualisiert; Banner der Mieter-OP-Liste korrigiert. *4f-1:* camt.054-Parser (`camt054_parser.py`, ISO 20022 .02/.08, nur R-Transaktionen), Modell `MietRuecklastschriftHinweis` (Migration buchhaltung 0073, **kein** Kontoumsatz, weil sonst Doppelzählung mit camt.053 und Autobuchung durch die Erkennungspipeline), Zuordnung per E2E=`opos_nr` zu `MietZahlung` (Ergebnisse eindeutig/betrag_abweichend/mehrdeutig/bereits_zurueckgegeben/storniert/keine_lastschrift/doppelt), REST `miet-ruecklastschrift-hinweise` (nur Lesen + Verwerfen mit Pflichtgrund), Tabelle im Tab „camt.054“. **Es wird nichts gebucht**; Bestätigen/Buchen ist 4f-2. WEG-Pfad von `verarbeite_camt054` bit-identisch (Snapshot-Test). Neuer `CamtImportLog`-Status `miet_hinweise` (nur wenn alle R-Einträge Miete; gemischte Dateien bleiben `pending_mahnwesen_spec`).
+
+**Bewusst NICHT gebaut (Freigabe nötig).** UI-Upload-Routing (`camt-vorschau`/`scanMut` zeigt camt.054 weiter nur als Hinweis; Umstellung auf `camt054-upload` würde auch WEG-Dateien als pending-Log speichern), Ordner-Scan/`camt_watch` für camt.054, Basiszins-Datenmigration (Werte ungeprüft, nur Fixture).
+
+**Offen vor Prod (4f-1).** Parser nur gegen synthetische Standard-Fixtures geprüft: vor Prod mit 3–5 anonymisierten echten camt.054 der Hausbank verifizieren (Gebühr in `Ntry/Amt`?, `RtrInf` oder nur GVC?, `Dt`/`DtTm`, Bedeutung `IntrBkSttlmDt`, E2E gekürzt/`NOTPROVIDED`?). Original-XML wird nirgends abgelegt (GoBD-Ablage eigener Punkt, Steuerberater). Zuordnung R-Code→Gebührengrund (M11) Anwalt. Prod-Bestand `CamtImportLog(typ='camt054')` nicht angefasst und nicht gezählt.
+
+**Reihenfolge-Vorschlag (Architekt; vom Nutzer zu bestätigen, nichts davon ab 4f-2 begonnen).** 4f-2 Rücklastschrift bestätigen → 4f-3 FRST + Pre-Notification → 4f-4 Saldovortrag steuerfrei (J4 aufheben) → **Phase 5a** (J2-Umsetzung, Voranmeldung aus `steuer_kz`/`ust_satz`, Finanzamt-Verrechnung 1776/1576→1780→Bank) → 5b Vorsteuer Kreditorrechnungen (nur ZH/SEV, F8) → 5c § 15 Abs. 4 → 4f-5 Saldovortrag steuerpflichtig, 4f-6 automatische Guthaben-Verrechnung, 4f-7 Guthaben-Auszahlung → 4f-8 Kaution → 4f-9 Auto-Buchung (eigenes Opt-in-Flag, nicht `auto_verbuchen_aktiv`) → Phase 6 Betriebskostenabrechnung. Begründung: J2 (USt auf Guthaben/Vorauszahlung) bestimmt den Bau von 4f-5/6/7/8b und ist Steuerberater-Entscheidung; die Voranmeldung (5a) ist der stärkste Prod-Blocker steuerpflichtiger Objekte (1776 sonst ohne Ausweg, Riegel sperrt Erstattungen).
+
 ---
 
 ## 8. Vorsteuer-Aufteilung (§ 15 Abs. 4 UStG) — der Knackpunkt
