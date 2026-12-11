@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { buchhaltungApi } from '../../api/buchhaltung'
@@ -13,6 +13,8 @@ import type {
 } from '../../types'
 import { istMieterkonto } from './mieterkonto'
 import { invalidiereMietZahlung } from './MietZahlungDialoge'
+import { MieterVorschlagBox } from './MieterVorschlagBox'
+import { hatMieterVorschlag, vorgewaehltesMieterkonto } from './mieterVorschlag'
 
 const EUR   = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 const DATUM = (s: string) => new Date(s).toLocaleDateString('de-DE')
@@ -37,6 +39,18 @@ const QUELLE_LABELS: Record<string, string> = {
   iban_kreditor:   'Kreditor-IBAN',
   ki:              'KI-Vorschlag',
   keine:           'Keine',
+  // Mieter-Erkennung (Stufe 4b): immer nur Vorschlag, nie automatische Buchung
+  miet_referenz:   'Mieter: Referenz',
+  miet_iban:       'Mieter: IBAN',
+  miet_mehrdeutig: 'Mieter: mehrdeutig',
+  miet_ls_einzel:  'Mieter-Lastschrift (Einzelgutschrift)',
+  // bisher ohne Label
+  iban_ev_abweichend: 'Eigentümer-IBAN (Betrag weicht ab)',
+  sammellastschrift:  'Sammellastschrift',
+  sammelueberweisung: 'Sammelüberweisung',
+  wkz_bankabgang:     'WKZ-Lastschrift-Bankabgang',
+  kreditor_op_nr:     'Kreditor-Rechnungsnummer',
+  zahllauf_clearing:  'Zahllauf-Clearing',
 }
 
 type BuchungsTyp = 'sachkonto' | 'debitor' | 'kreditor'
@@ -66,7 +80,9 @@ export function DetailSlideOver({
   const kannBearbeiten = !['verbucht', 'storniert'].includes(buchung.status)
   const kannStornieren = buchung.status === 'verbucht'
   // Regel: Eingänge nur bei Lastschrift gegen 13650. Sonst direkt aufs Personenkonto (Debitor).
-  const istLastschriftEingang = istZugang && buchung.erkennungs_quelle === 'sammellastschrift'
+  // miet_ls_einzel: Lastschrift ist schon verbucht, die Bank liefert die Einzelgutschrift -> wie Sammellastschrift (13650).
+  const istLastschriftEingang = istZugang
+    && ['sammellastschrift', 'miet_ls_einzel'].includes(buchung.erkennungs_quelle)
   const gegenkontoIst13650    = buchung.erkannt_gegenkonto_detail?.kontonummer === '13650'
   const zeigeErkanntesGegenkonto = !!buchung.erkannt_gegenkonto_detail
     && !(istZugang && gegenkontoIst13650 && !istLastschriftEingang)
@@ -81,6 +97,7 @@ export function DetailSlideOver({
   const [optOutLernen,  setOptOutLernen]  = useState(false)
   const [stornoGrund,   setStornoGrund]   = useState('')
   const [showStorno,    setShowStorno]    = useState(false)
+  const vorselektionErledigt = useRef(false)
   const qc = useQueryClient()
 
   const { data: konten } = useQuery({
@@ -102,6 +119,18 @@ export function DetailSlideOver({
     enabled: !!objektId && kannBearbeiten && buchungsTyp === 'debitor',
     select: (liste: PersonenkontoSaldo[]) => liste.filter(k => k.status === 'aktiv' && istMieterkonto(k)),
   })
+
+  // Vorselektion des Mieterkontos: nur bei eindeutigem Vorschlag (Referenz/IBAN) und nur, wenn das Konto
+  // in der geladenen Mieterkonten-Liste vorkommt. Einmalig, damit eine spaetere Abwahl bestehen bleibt.
+  const mieterKontoIds = mieterKonten?.map(k => k.id)
+  const mieterKontoIdsKey = mieterKontoIds?.join(',')
+  useEffect(() => {
+    if (vorselektionErledigt.current || !mieterKontoIds) return
+    vorselektionErledigt.current = true
+    const vorwahl = vorgewaehltesMieterkonto(buchung, mieterKontoIds)
+    if (vorwahl) setSelectedPKId(vorwahl)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mieterKontoIdsKey])
 
   const { data: kreditorOPs } = useQuery({
     queryKey: ['kreditor-ops', objektId],
@@ -247,6 +276,14 @@ export function DetailSlideOver({
                     <span className="text-gray-500 flex-shrink-0">Begründung</span>
                     <span className="text-right text-xs">{buchung.erkennungs_begruendung}</span>
                   </div>
+                )}
+                {hatMieterVorschlag(buchung) && (
+                  <MieterVorschlagBox
+                    buchung={buchung}
+                    selectedPKId={selectedPKId}
+                    waehlbareKontoIds={mieterKontoIds}
+                    onWaehle={(id) => { setBuchungsTyp('debitor'); setSelectedPKId(id) }}
+                  />
                 )}
               </div>
             </section>
@@ -761,6 +798,7 @@ export function EBanking() {
   const [suche, setSuche] = useState('')
   const [datumVon, setDatumVon] = useState('')
   const [datumBis, setDatumBis] = useState('')
+  const [nurMieterVorschlaege, setNurMieterVorschlaege] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
@@ -774,8 +812,11 @@ export function EBanking() {
   }
 
   const { data: buchungen, isLoading: loadingBuchungen } = useQuery({
-    queryKey: ['e-banking-buchungen', 'aktiv', objektId, suche, datumVon, datumBis],
-    queryFn: () => buchhaltungApi.eBankingBuchungen(buildParams({ status: 'erkannt,vorschlag,unklar,importiert' })),
+    queryKey: ['e-banking-buchungen', 'aktiv', objektId, suche, datumVon, datumBis, nurMieterVorschlaege],
+    queryFn: () => buchhaltungApi.eBankingBuchungen(buildParams({
+      status: 'erkannt,vorschlag,unklar,importiert',
+      ...(nurMieterVorschlaege ? { mieter_vorschlag: '1' } : {}),
+    })),
     enabled: !!objektId && tab === 'buchungen',
   })
 
@@ -935,9 +976,20 @@ export function EBanking() {
             className="border rounded px-3 py-2 text-sm"
             title="Datum bis"
           />
-          {(suche || datumVon || datumBis) && (
+          {tab === 'buchungen' && (
+            <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={nurMieterVorschlaege}
+                onChange={e => setNurMieterVorschlaege(e.target.checked)}
+                className="rounded"
+              />
+              Mieter-Vorschläge
+            </label>
+          )}
+          {(suche || datumVon || datumBis || (tab === 'buchungen' && nurMieterVorschlaege)) && (
             <button
-              onClick={() => { setSuche(''); setDatumVon(''); setDatumBis('') }}
+              onClick={() => { setSuche(''); setDatumVon(''); setDatumBis(''); setNurMieterVorschlaege(false) }}
               className="text-sm text-gray-400 hover:text-gray-600 px-2"
             >
               Filter zurücksetzen

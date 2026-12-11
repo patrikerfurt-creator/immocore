@@ -297,6 +297,7 @@ export const buchhaltungApi = {
   // Jahresabrechnungen — vollständige Wizard-API in src/api/jahresabrechnung.ts
 
   // E-Banking Phase E — BankBuchungen + BankMatchRegeln
+  // params u.a.: objekt, status, suche, datum_von, datum_bis, mieter_vorschlag='1' (nur offene Umsaetze mit Mieter-Vorschlag)
   eBankingBuchungen: (params?: Record<string, string>) =>
     client.get<BankBuchung[]>('/e-banking/bank-buchungen/', { params }).then(r => r.data),
   eBankingObjektUebersicht: (params?: Record<string, string>) =>

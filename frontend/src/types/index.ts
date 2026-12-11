@@ -602,6 +602,53 @@ export interface BankErkennungsLog {
   erstellt_am: string
 }
 
+/** Mieterkonto, auf das die Erkennung (Stufe 1m) den Umsatz vorschlaegt. Saldo negativ = Rueckstand. */
+export interface BankBuchungMieterDetail {
+  personenkonto_id: string
+  kontonummer: string
+  mietvertrag_id: string
+  mieter: string
+  vertragsnummer: string
+  einheit_nr: string
+  vertragsstatus: 'aktiv' | 'gekuendigt' | 'beendet' | string
+  vertragsstatus_anzeige: string
+  saldo: string
+}
+
+export interface BankBuchungMieterAlternative {
+  personenkonto_id: string
+  kontonummer: string
+  mietvertrag_id: string
+  mieter: string
+  vertragsnummer: string
+  einheit_nr: string
+  vertragsstatus: 'aktiv' | 'gekuendigt' | 'beendet' | string
+  vertragsstatus_anzeige: string
+  konfidenz: string
+  signale: string[]
+}
+
+export interface BankBuchungTilgungsZeile {
+  sollstellung_id: string
+  opos_nr: string
+  typ: 'miete' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' | string
+  periode: string
+  faellig_am: string
+  rest: string
+  vorgesehen: string
+  im_verwendungszweck_genannt: boolean
+}
+
+/** Reine Vorschau - gebucht wird erst beim Bestaetigen. */
+export interface BankBuchungTilgungsvorschau {
+  personenkonto_id: string
+  mietvertrag_id: string
+  betrag: string
+  zeilen: BankBuchungTilgungsZeile[]
+  guthaben: string
+  hinweise: string[]
+}
+
 export interface BankBuchung {
   id: string
   objekt: string
@@ -622,6 +669,11 @@ export interface BankBuchung {
   erkannt_eigentumsverh_detail: BankBuchungEVDetail | null
   erkannt_kreditor: string | null
   erkannt_kreditor_detail: BankBuchungPersonDetail | null
+  /** Mieter-Erkennung (Stufe 4b): nur Vorschlag. Bei 'miet_mehrdeutig' = erste Alternative, NICHT vorwaehlen. */
+  erkannt_personenkonto: string | null
+  erkannt_personenkonto_detail: BankBuchungMieterDetail | null
+  mieter_alternativen: BankBuchungMieterAlternative[]
+  mieter_tilgungsvorschau: BankBuchungTilgungsvorschau | null
   erkennungs_quelle: string
   erkennungs_konfidenz: string | null
   erkennungs_begruendung: string
