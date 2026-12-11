@@ -61,7 +61,7 @@ describe('MietRuecklastschriftHinweise', () => {
     rendere()
     expect(screen.getByTestId('miet-rl-festtext')).toHaveTextContent(MIET_RL_HINWEIS_TEXT)
     expect(MIET_RL_HINWEIS_TEXT).toBe(
-      'Hinweis – es wurde nichts gebucht. Die Rücklastschrift wird erst in einem späteren Schritt nach Bestätigung gebucht.',
+      'Hinweis – es wurde nichts gebucht. Eine Rücklastschrift wird erst gebucht, wenn Sie sie über „Bestätigen“ ausdrücklich bestätigen.',
     )
     expect(await screen.findByText('Keine offenen Hinweise vorhanden')).toBeInTheDocument()
   })

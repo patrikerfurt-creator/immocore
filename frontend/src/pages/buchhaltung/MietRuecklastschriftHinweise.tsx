@@ -5,10 +5,11 @@ import type { MietRlHinweis, MietRlHinweisErgebnis, MietRlHinweisStatus } from '
 import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
+import { MietRuecklastschriftBestaetigenDialog } from './MietRuecklastschriftBestaetigenDialog'
 
 /** Fester Hinweistext: dieser Bereich bucht nichts. */
 export const MIET_RL_HINWEIS_TEXT =
-  'Hinweis – es wurde nichts gebucht. Die Rücklastschrift wird erst in einem späteren Schritt nach Bestätigung gebucht.'
+  'Hinweis – es wurde nichts gebucht. Eine Rücklastschrift wird erst gebucht, wenn Sie sie über „Bestätigen“ ausdrücklich bestätigen.'
 
 export type Ampel = 'gruen' | 'gelb' | 'grau' | 'rot'
 
@@ -32,6 +33,14 @@ const AMPEL_TEXT: Record<Ampel, string> = {
 
 const EUR = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 const DATUM = (s: string | null) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—')
+
+/** Beschriftung des Bestätigen-Buttons je Zuordnungsergebnis; null = nur Verwerfen möglich. */
+export function bestaetigenText(h: MietRlHinweis): 'Bestätigen' | 'Verknüpfen' | null {
+  if (h.status !== 'offen') return null
+  if (h.ergebnis === 'eindeutig' || h.ergebnis === 'mehrdeutig') return 'Bestätigen'
+  if (h.ergebnis === 'bereits_zurueckgegeben') return 'Verknüpfen'
+  return null
+}
 
 function Zuordnung({ h }: { h: MietRlHinweis }) {
   const z = h.miet_zahlung
@@ -95,10 +104,11 @@ function VerwerfenDialog({ hinweis, onClose }: { hinweis: MietRlHinweis; onClose
   )
 }
 
-/** Tabelle der Mieter-Rücklastschrift-Hinweise (camt.054). Bucht nichts; Verwerfen setzt nur den Hinweis-Status. */
+/** Tabelle der Mieter-Rücklastschrift-Hinweise (camt.054). Gebucht wird nur auf Klick im Bestätigen-Dialog; Verwerfen setzt nur den Hinweis-Status. */
 export function MietRuecklastschriftHinweise({ objektId }: { objektId?: string | null }) {
   const [status, setStatus] = useState<Extract<MietRlHinweisStatus, 'offen' | 'verworfen'>>('offen')
   const [verwerfenFuer, setVerwerfenFuer] = useState<MietRlHinweis | null>(null)
+  const [bestaetigenFuer, setBestaetigenFuer] = useState<MietRlHinweis | null>(null)
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['miet-ruecklastschrift-hinweise', objektId ?? null, status],
@@ -184,7 +194,12 @@ export function MietRuecklastschriftHinweise({ objektId }: { objektId?: string |
                   </td>
                   <td className="px-3 py-2 text-right">
                     {h.status === 'offen' && (
-                      <Button size="sm" variant="secondary" onClick={() => setVerwerfenFuer(h)}>Verwerfen</Button>
+                      <div className="flex justify-end gap-2">
+                        {bestaetigenText(h) && (
+                          <Button size="sm" onClick={() => setBestaetigenFuer(h)}>{bestaetigenText(h)}</Button>
+                        )}
+                        <Button size="sm" variant="secondary" onClick={() => setVerwerfenFuer(h)}>Verwerfen</Button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -193,6 +208,9 @@ export function MietRuecklastschriftHinweise({ objektId }: { objektId?: string |
           </tbody>
         </table>
       </div>
+      {bestaetigenFuer && (
+        <MietRuecklastschriftBestaetigenDialog hinweis={bestaetigenFuer} onClose={() => setBestaetigenFuer(null)} />
+      )}
       {verwerfenFuer && <VerwerfenDialog hinweis={verwerfenFuer} onClose={() => setVerwerfenFuer(null)} />}
     </section>
   )
