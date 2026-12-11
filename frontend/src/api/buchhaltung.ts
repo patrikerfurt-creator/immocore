@@ -360,6 +360,21 @@ export const buchhaltungApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     }).then(r => r.data)
   },
+  /** camt.054 speichern und Mieter-Rücklastschrift-Hinweise erzeugen (bucht nichts, kein Kontoumsatz-Import). */
+  camt054Upload: (file: File) => {
+    const form = new FormData()
+    form.append('datei', file)
+    return client.post<{
+      id: string
+      typ: string
+      status: string
+      notiz: string
+      datei: string
+      miet_hinweise: { neu: number; duplikate: number }
+    }>('/kontoumsaetze/camt054-upload/', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then(r => r.data)
+  },
   camtDirektImport: (objektId: string, vorschau: {
     transaktionen: Array<Record<string, unknown>>
     import_datei: string

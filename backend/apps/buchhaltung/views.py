@@ -445,9 +445,9 @@ class KontoumsatzViewSet(viewsets.ModelViewSet):
                 'objekt_bezeichnung': objekt.bezeichnung,
                 'import_datei':      datei.name,
                 'hinweis': (
-                    'camt.054-Datei erkannt. Verarbeitung von Rücklastschriften '
-                    'wird in der Mahnwesen-Spec implementiert. '
-                    'Die Datei wird sicher gespeichert.'
+                    'camt.054-Datei erkannt. Diese Vorschau speichert nichts und importiert '
+                    'keine Kontoumsätze. Die Datei wird im nächsten Schritt über camt054-upload '
+                    'verarbeitet (Mieter-Rücklastschrift-Hinweise; es wird nichts gebucht).'
                 ),
             })
 

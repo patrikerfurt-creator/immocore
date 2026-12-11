@@ -295,3 +295,26 @@ class UploadAntwortTest(_ApiBasis):
 
     def test_ohne_datei_400(self):
         self.assertEqual(self.client.post(UPLOAD, {}, format='multipart').status_code, 400)
+
+
+class VorschauHinweisTest(_ApiBasis):
+    """camt-vorschau meldet camt.054 ohne zu speichern; der Hinweistext behauptet keine Speicherung mehr."""
+    VORSCHAU = '/api/v1/kontoumsaetze/camt-vorschau/'
+
+    def test_camt054_hinweistext_passt_zum_neuen_ablauf_und_nichts_wird_gespeichert(self):
+        xml = camt054(tx_xml(self.e2e))
+        datei = SimpleUploadedFile('r.xml', xml.encode('utf-8'), content_type='text/xml')
+        vorher = (CamtImportLog.objects.count(), MietRuecklastschriftHinweis.objects.count())
+        r = self.client.post(self.VORSCHAU, {'objekt': str(self.objekt.pk), 'datei': datei}, format='multipart')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.data['camt_typ'], 'camt054')
+        self.assertEqual(r.data['transaktionen'], [])
+        self.assertNotIn('sicher gespeichert', r.data['hinweis'])
+        self.assertIn('camt054-upload', r.data['hinweis'])
+        self.assertIn('nichts gebucht', r.data['hinweis'])
+        self.assertEqual(vorher, (CamtImportLog.objects.count(), MietRuecklastschriftHinweis.objects.count()))
+
+    def test_kaputte_xml_wird_von_der_vorschau_mit_400_abgelehnt(self):
+        datei = SimpleUploadedFile('k.xml', b'<kaputt', content_type='text/xml')
+        r = self.client.post(self.VORSCHAU, {'objekt': str(self.objekt.pk), 'datei': datei}, format='multipart')
+        self.assertEqual(r.status_code, 400)

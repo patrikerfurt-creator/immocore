@@ -852,21 +852,40 @@ export function EBanking() {
     enabled: tab === 'camt054',
   })
 
-  // Upload-Scan Trigger (camt-vorschau → camt-upload)
+  // Upload-Scan Trigger: camt.053 → camt-vorschau + camt-upload; camt.054 → camt054-upload (Hinweise, bucht nichts)
+  const [camt054Meldung, setCamt054Meldung] = useState<string | null>(null)
   const scanMut = useMutation({
     mutationFn: async (file: File) => {
       const vorschau = await buchhaltungApi.camtVorschauUpload(objektId!, file)
       if (vorschau.camt_typ === 'camt054') {
-        return { importiert: 0, duplikate: 0, erkannt: 0, hinweis: vorschau.hinweis }
+        // Dieselbe Datei erneut senden; KEIN Kontoumsatz-Import (camt-upload) fuer camt.054.
+        const res = await buchhaltungApi.camt054Upload(file)
+        return { camt054: res.miet_hinweise ?? { neu: 0, duplikate: 0 } }
       }
       return buchhaltungApi.camtDirektImport(objektId!, {
         transaktionen: vorschau.transaktionen,
         import_datei: vorschau.import_datei,
       })
     },
-    onSuccess: (result: { importiert?: number; duplikate?: number; erkannt?: number; hinweis?: string }) => {
+    onMutate: () => setCamt054Meldung(null),
+    onSuccess: (result: {
+      importiert?: number; duplikate?: number; erkannt?: number; hinweis?: string
+      camt054?: { neu: number; duplikate: number }
+    }) => {
       qc.invalidateQueries({ queryKey: ['e-banking-buchungen'] })
       if (fileInputRef.current) fileInputRef.current.value = ''
+      if (result.camt054) {
+        const { neu, duplikate } = result.camt054
+        setCamt054Meldung(
+          neu === 0 && duplikate === 0
+            ? 'camt.054 gespeichert; keine Mieter-Rücklastschriften erkannt (WEG-Einträge bleiben zurückgestellt, wie bisher).'
+            : `camt.054 gespeichert: ${neu} Mieter-Rücklastschrift-Hinweise neu, ${duplikate} bereits vorhanden. Es wurde nichts gebucht.`,
+        )
+        qc.invalidateQueries({ queryKey: ['miet-ruecklastschrift-hinweise'] })
+        qc.invalidateQueries({ queryKey: ['camt054-liste'] })
+        setTab('camt054')
+        return
+      }
       if (result.hinweis) {
         alert(`Hinweis: ${result.hinweis}`)
       } else {
@@ -924,6 +943,19 @@ export function EBanking() {
           </Button>
         </div>
       </div>
+
+      {camt054Meldung && (
+        <div
+          role="status"
+          data-testid="camt054-meldung"
+          className="mb-3 p-3 bg-blue-50 border border-blue-200 rounded text-sm text-blue-800 flex justify-between gap-3"
+        >
+          <span>{camt054Meldung}</span>
+          <button type="button" className="text-blue-600 hover:underline" onClick={() => setCamt054Meldung(null)}>
+            Schließen
+          </button>
+        </div>
+      )}
 
       {scanMut.isError && (
         <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded text-sm text-red-700">
