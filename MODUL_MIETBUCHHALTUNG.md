@@ -413,9 +413,9 @@ Design: `design_stufe4d.md` (Scratchpad der Sitzung). Das Mahnwesen Mieter ist *
 
 **Offen / vor Prod.**
 - **H1 (Anwalt):** Gilt eine im Verwendungszweck genannte `opos_nr`/Vertragsnummer als Tilgungsbestimmung nach § 366 Abs. 1 BGB? In 4b: nein, nur Anzeige; Entscheidung in 4f.
-- **H2 (Datenschutz):** `Person.ibans` und Mandats-IBAN werden nun auch zur Zuordnung von Überweisungen genutzt (Einschätzung: Art. 6 Abs. 1 lit. b, Abs. 4 DSGVO; Name kein Signal, objektintern, IBAN maskiert) – vom Nutzer zu bestätigen. Nicht erkannte Mieterumsätze gehen weiterhin an die KI-Stufe 4 (Verwendungszweck + Name an die Anthropic-API; bestehend, 4b verringert das).
+- **H2 (Datenschutz):** `Person.ibans` und Mandats-IBAN werden nun auch zur Zuordnung von Überweisungen genutzt (Einschätzung: Art. 6 Abs. 1 lit. b, Abs. 4 DSGVO; Name kein Signal, objektintern, IBAN maskiert) – **H2 vom Nutzer bestätigt (2026-12-11; Einschätzung, keine externe Rechtsprüfung).** Nicht erkannte Mieterumsätze gehen weiterhin an die KI-Stufe 4 (Verwendungszweck + Name an die Anthropic-API; bestehend, 4b verringert das).
 - **Altlücke (nur vermerkt):** `erkennung-neu` sperrt Umsätze im Status `ignoriert` nicht (kann 1a/1b dann auto-buchen).
-- Test-Beobachtung: `Objekt.auto_verbuchen_aktiv` scheint in Test-Fixtures True zu sein (Bestandsverhalten, nicht geändert).
+- **Separater Prüfpunkt (nicht angefasst, Nutzerentscheidung 2026-12-11):** `Objekt.auto_verbuchen_aktiv` hat im Test-Fixture den Wert True (Default prüfen, ob für Bestands-/Neuobjekte gewollt); ein Regeltreffer wurde im Test sofort `verbucht`. Bestandsverhalten, in 4b unverändert; für Mieter durch die Stufe-2-Sperre ohne Wirkung.
 - `miet_ls_einzel` erscheint nicht im Filter `mieter_vorschlag=1` (kein Mieterkonto); UI erkennt ihn über `erkennungs_quelle`.
 - Im Browser nicht visuell geprüft (nur tsc/jsdom-vitest).
 
