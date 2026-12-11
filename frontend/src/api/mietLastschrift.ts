@@ -30,7 +30,8 @@ export interface MietLastschriftPosition {
   mandat_datum: string
   verwendungszweck: string
   faelligkeitsdatum: string
-  seq_typ: string
+  /** FRST = Erstlastschrift, RCUR = Folgelastschrift. */
+  seq_typ: 'FRST' | 'RCUR'
   kreditorkonto_iban?: string
   kreditorkonto_bic?: string
   /** Nur im gespeicherten Lauf (verbucht). */

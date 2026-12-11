@@ -11,10 +11,11 @@ import { apiFehler } from '../../api/fehler'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
+import { sequenzLabel } from '../../components/sepaSequenz'
 import { useObjektStore } from '../../stores/objekt'
 
 export const MIETER_LASTSCHRIFT_HINWEIS =
-  'Rückbuchungen (R-Transaktionen) werden manuell am Mieterkonto erfasst; automatische Verarbeitung (camt.054), Erstlastschrift (FRST) und Vorabankündigung folgen.'
+  'Rückbuchungen (R-Transaktionen) werden manuell am Mieterkonto erfasst; automatische Verarbeitung (camt.054) folgt.'
 export const MIETER_LASTSCHRIFT_BESTAETIGUNG =
   'Die Forderungen werden sofort auf Konto 13650 gebucht und bei Ist-Versteuerung Erlös und USt zum Fälligkeitsdatum erfasst. XML anschließend herunterladen.'
 
@@ -75,12 +76,13 @@ function PositionenTabelle({ positionen, label, mitBeleg }: {
             <th className={th}>Verwendungszweck</th>
             <th className={th}>E2E-ID</th>
             <th className={th}>Mandatsreferenz</th>
+            <th className={th}>Sequenz</th>
             {mitBeleg && <th className={th}>Belegnr.</th>}
           </tr>
         </thead>
         <tbody>
           {positionen.length === 0 ? (
-            <tr><td colSpan={mitBeleg ? 7 : 6} className="text-center py-6 text-gray-400">Keine einziehbaren Positionen</td></tr>
+            <tr><td colSpan={mitBeleg ? 8 : 7} className="text-center py-6 text-gray-400">Keine einziehbaren Positionen</td></tr>
           ) : positionen.map(p => (
             <tr key={p.mietvertrag_id} className="border-t">
               <td className="px-3 py-2">{p.schuldner_name}</td>
@@ -89,6 +91,11 @@ function PositionenTabelle({ positionen, label, mitBeleg }: {
               <td className="px-3 py-2 text-gray-700">{p.verwendungszweck}</td>
               <td className="px-3 py-2 font-mono text-xs text-blue-700">{p.end_to_end_id}</td>
               <td className="px-3 py-2 text-gray-600">{p.mandatsreferenz}</td>
+              <td className="px-3 py-2 whitespace-nowrap">
+                <span className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${p.seq_typ === 'FRST' ? 'bg-blue-100 text-blue-800' : 'bg-gray-100 text-gray-700'}`}>
+                  {sequenzLabel(p.seq_typ)}
+                </span>
+              </td>
               {mitBeleg && <td className="px-3 py-2 font-mono text-xs text-blue-700">{p.belegnr || '—'}</td>}
             </tr>
           ))}
@@ -97,7 +104,7 @@ function PositionenTabelle({ positionen, label, mitBeleg }: {
           <tr>
             <td colSpan={2} className="px-3 py-2 text-right font-semibold text-gray-700">Summe ({positionen.length})</td>
             <td className="px-3 py-2 text-right tabular-nums font-bold">{EUR(summe)}</td>
-            <td colSpan={mitBeleg ? 4 : 3} />
+            <td colSpan={mitBeleg ? 5 : 4} />
           </tr>
         </tfoot>
       </table>

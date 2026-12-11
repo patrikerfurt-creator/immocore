@@ -3,7 +3,7 @@ import { render, screen, within, waitFor, fireEvent } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { MietvertragMandat, MANDAT_FRST_HINWEIS } from './MietvertragMandat'
+import { MietvertragMandat, MANDAT_SEQUENZ_HINWEIS } from './MietvertragMandat'
 import { mietMandatApi } from '../../api/mietMandat'
 import type { Mietvertrag } from '../../api/mietvertraege'
 
@@ -76,12 +76,18 @@ describe('MietvertragMandat — Anzeige', () => {
     expect(screen.getByText(/kein Mandat/)).toBeInTheDocument()
   })
 
-  it('FRST-Mandat: Hinweis, dass es im Lauf nicht eingezogen wird', () => {
+  it('Mandat zeigt die Sequenz: RCUR als Folgelastschrift', () => {
+    rendere(MIT_MANDAT)
+    expect(screen.getByText(/REF-0815.*Folgelastschrift \(RCUR\)/)).toBeInTheDocument()
+  })
+
+  it('FRST-Mandat: Sequenz Erstlastschrift (FRST), kein Hinweis auf fehlende Einziehbarkeit', () => {
     rendere(vertrag({
       sepa_mandat_aktiv: true,
       sepa_mandat: { id: 'm-2', mandatsreferenz: 'R2', iban_maskiert: 'DE89 **** 3000', unterzeichnet_am: '2026-11-02', sequence_type: 'FRST' },
     }))
-    expect(screen.getByText('FRST wird im Lauf nicht eingezogen')).toBeInTheDocument()
+    expect(screen.getByText(/R2.*Erstlastschrift \(FRST\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/nicht eingezogen/)).not.toBeInTheDocument()
   })
 })
 
@@ -94,9 +100,11 @@ describe('MietvertragMandat — Mandat erfassen', () => {
     return { user, dialog, ...r }
   }
 
-  it('Standard RCUR, Unterschriftsdatum heute, Mandatsgeber = Mieter; ohne Angaben kein Speichern', async () => {
+  it('Standard FRST mit Hilfetext, Unterschriftsdatum heute, Mandatsgeber = Mieter; ohne Angaben kein Speichern', async () => {
     const { user, dialog } = await oeffne()
-    expect(within(dialog).getByLabelText('Sequenztyp')).toHaveValue('RCUR')
+    expect(within(dialog).getByLabelText('Sequenz')).toHaveValue('FRST')
+    expect(within(dialog).getByText(MANDAT_SEQUENZ_HINWEIS)).toBeInTheDocument()
+    expect(MANDAT_SEQUENZ_HINWEIS).toBe('Neue Mandate starten als Erstlastschrift (FRST); nach dem ersten erfolgreichen Einzug wird automatisch RCUR verwendet.')
     expect(within(dialog).getByLabelText('Unterschriftsdatum *')).not.toHaveValue('')
     expect(within(dialog).getByText(/Mandatsgeber: Max Muster/)).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Mandat speichern' }))
@@ -118,24 +126,30 @@ describe('MietvertragMandat — Mandat erfassen', () => {
     expect(mCreate).not.toHaveBeenCalled()
   })
 
-  it('FRST zeigt den Hinweis; Speichern sendet mietvertrag, person (= Mieter), Felder', async () => {
+  it('Speichern sendet ohne Änderung explizit sequence_type FRST samt mietvertrag, person (= Mieter), Feldern', async () => {
     const { user, dialog, invalidate } = await oeffne()
     await user.type(within(dialog).getByPlaceholderText(/DE89/), IBAN)
     await user.type(within(dialog).getByLabelText('Mandatsreferenz *'), ' MV-REF-1 ')
     fireEvent.change(within(dialog).getByLabelText('Unterschriftsdatum *'), { target: { value: '2026-12-01' } })
-    expect(within(dialog).queryByText(MANDAT_FRST_HINWEIS)).not.toBeInTheDocument()
-    await user.selectOptions(within(dialog).getByLabelText('Sequenztyp'), 'FRST')
-    expect(within(dialog).getByText(MANDAT_FRST_HINWEIS)).toBeInTheDocument()
-    await user.selectOptions(within(dialog).getByLabelText('Sequenztyp'), 'RCUR')
 
     await user.click(within(dialog).getByRole('button', { name: 'Mandat speichern' }))
     await waitFor(() => expect(mCreate).toHaveBeenCalledTimes(1))
     expect(mCreate.mock.calls[0][0]).toMatchObject({
       mietvertrag: 'mv-1', person: 'p-1', iban: IBAN, mandatsreferenz: 'MV-REF-1',
-      unterzeichnet_am: '2026-12-01', sequence_type: 'RCUR', aktiv: true,
+      unterzeichnet_am: '2026-12-01', sequence_type: 'FRST', aktiv: true,
     })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['mietvertraege'] })
+  })
+
+  it('Auswahl RCUR wird als sequence_type RCUR gesendet', async () => {
+    const { user, dialog } = await oeffne()
+    await user.type(within(dialog).getByPlaceholderText(/DE89/), IBAN)
+    await user.type(within(dialog).getByLabelText('Mandatsreferenz *'), 'MV-REF-2')
+    await user.selectOptions(within(dialog).getByLabelText('Sequenz'), 'RCUR')
+    await user.click(within(dialog).getByRole('button', { name: 'Mandat speichern' }))
+    await waitFor(() => expect(mCreate).toHaveBeenCalledTimes(1))
+    expect(mCreate.mock.calls[0][0]).toMatchObject({ sequence_type: 'RCUR' })
   })
 
   it('400-Fehler wird mehrzeilig angezeigt, Dialog bleibt offen', async () => {

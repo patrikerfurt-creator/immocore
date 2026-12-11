@@ -5,6 +5,7 @@ import { apiFehler } from '../../api/fehler'
 import type { Mietvertrag } from '../../api/mietvertraege'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { Button } from '../../components/ui/Button'
+import { sequenzLabel } from '../../components/sepaSequenz'
 import { IbanInput, validateIbanChecksum } from '../../components/ui/IbanInput'
 
 /**
@@ -12,8 +13,8 @@ import { IbanInput, validateIbanChecksum } from '../../components/ui/IbanInput'
  * Aktionen "Mandat erfassen" und "Mandat deaktivieren". Geschäftslogik liegt im Backend; die Maske prüft nur.
  */
 
-export const MANDAT_FRST_HINWEIS =
-  'Erstlastschrift-Mandate (FRST) werden im Lastschriftlauf nicht unterstützt (manuelle Lastschrift nötig). Für den Einzug im Lauf RCUR wählen.'
+export const MANDAT_SEQUENZ_HINWEIS =
+  'Neue Mandate starten als Erstlastschrift (FRST); nach dem ersten erfolgreichen Einzug wird automatisch RCUR verwendet.'
 
 const inputCls = 'w-full text-sm border border-gray-300 rounded px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-primary-400'
 const labelCls = 'block text-xs font-medium text-gray-600 mb-1'
@@ -45,7 +46,7 @@ export function MandatErfassenDialog({
   const [bic, setBic] = useState('')
   const [referenz, setReferenz] = useState('')
   const [datum, setDatum] = useState(heuteLokal())
-  const [seqTyp, setSeqTyp] = useState<SepaSequenzTyp>('RCUR')
+  const [seqTyp, setSeqTyp] = useState<SepaSequenzTyp>('FRST')
   const [fehler, setFehler] = useState<string | null>(null)
 
   const mut = useMutation({
@@ -110,18 +111,14 @@ export function MandatErfassenDialog({
           <input id="mandat-datum" type="date" className={inputCls} value={datum} onChange={e => setDatum(e.target.value)} />
         </div>
         <div>
-          <label htmlFor="mandat-seq" className={labelCls}>Sequenztyp</label>
+          <label htmlFor="mandat-seq" className={labelCls}>Sequenz</label>
           <select id="mandat-seq" className={inputCls} value={seqTyp} onChange={e => setSeqTyp(e.target.value as SepaSequenzTyp)}>
-            <option value="RCUR">Wiederkehrend (RCUR)</option>
             <option value="FRST">Erstlastschrift (FRST)</option>
+            <option value="RCUR">Folgelastschrift (RCUR)</option>
           </select>
         </div>
       </div>
-      {seqTyp === 'FRST' && (
-        <div role="status" className="bg-amber-50 border border-amber-300 rounded px-3 py-2 text-xs text-amber-900">
-          {MANDAT_FRST_HINWEIS}
-        </div>
-      )}
+      <p className="text-xs text-gray-500">{MANDAT_SEQUENZ_HINWEIS}</p>
       {fehler && <FehlerText text={fehler} />}
     </DialogRahmen>
   )
@@ -177,12 +174,9 @@ export function MietvertragMandat({ vertrag }: { vertrag: Mietvertrag }) {
             SEPA-Mandat: <span className="text-green-700 font-medium">aktiv</span>
             <span className="text-gray-400">
               {' '}({mandat.mandatsreferenz}, {mandat.iban_maskiert}, {datumAnzeige(mandat.unterzeichnet_am)}
-              {mandat.sequence_type === 'FRST' ? ', FRST' : ''})
+              {mandat.sequence_type ? `, ${sequenzLabel(mandat.sequence_type)}` : ''})
             </span>
           </span>
-          {mandat.sequence_type === 'FRST' && (
-            <span className="text-amber-700" title={MANDAT_FRST_HINWEIS}>FRST wird im Lauf nicht eingezogen</span>
-          )}
           <button type="button" className="text-red-600 hover:underline" onClick={() => setDialog('deaktivieren')}>
             Mandat deaktivieren
           </button>

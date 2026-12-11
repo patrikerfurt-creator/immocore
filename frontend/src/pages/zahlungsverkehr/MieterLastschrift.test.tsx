@@ -34,6 +34,15 @@ const AUSG: MietLastschriftAusschluss = {
   sollstellung_ids: ['s3'], betrag: '500.00', grund_typ: 'mandat_typ_frst',
   grund: 'FRST-Mandat — Erstlastschrift wird nicht unterstützt, manuelle Lastschrift nötig',
 }
+const POS_FRST: MietLastschriftPosition = {
+  ...POS, mietvertrag_id: 'mv4', vertragsnummer: 'MV-4', schuldner_name: 'Erika Erst', mandatsreferenz: 'REF-4',
+  end_to_end_id: 'OPOS-M-0004', seq_typ: 'FRST',
+}
+const AUSG_VERFALLEN: MietLastschriftAusschluss = {
+  mietvertrag_id: 'mv5', vertragsnummer: 'MV-5', mieter: 'Veit Verfallen', einheit: '5',
+  sollstellung_ids: ['s5'], betrag: '300.00', grund_typ: 'mandat_verfallen',
+  grund: 'Mandat verfallen — letzter Einzug mehr als 36 Monate her, neues Mandat nötig',
+}
 const KAND: MietLastschriftKandidaten = {
   objekt_id: 'o1', einzugsdatum: '2026-12-15', positionen: [POS], ohne_mandat: [OHNE], ausgeschlossen: [AUSG],
   hinweise: ['Am Objekt ist keine Gläubiger-ID hinterlegt.'], anzahl_positionen: 1,
@@ -84,6 +93,7 @@ describe('MieterLastschrift — Seite', () => {
     rendere()
     expect(screen.getByText(MIETER_LASTSCHRIFT_HINWEIS)).toBeInTheDocument()
     expect(MIETER_LASTSCHRIFT_HINWEIS).toContain('camt.054')
+    expect(MIETER_LASTSCHRIFT_HINWEIS).not.toMatch(/Vorabank|FRST/)
     expect(screen.getByLabelText('Einzugsdatum')).toHaveValue(heuteIso())
     await waitFor(() => expect(api.laeufe).toHaveBeenCalledWith({ objekt: 'o1' }))
     expect(api.kandidaten).not.toHaveBeenCalled()
@@ -119,7 +129,7 @@ describe('MieterLastschrift — Kandidaten', () => {
     expect(api.kandidaten).toHaveBeenCalledWith({ objekt: 'o1', einzugsdatum: '2026-12-15' })
 
     const tab = screen.getByRole('table', { name: 'Einziehbare Positionen' })
-    for (const name of ['Mieter', 'Vertragsnr.', 'Betrag (offener Rest)', 'Verwendungszweck', 'E2E-ID', 'Mandatsreferenz']) {
+    for (const name of ['Mieter', 'Vertragsnr.', 'Betrag (offener Rest)', 'Verwendungszweck', 'E2E-ID', 'Mandatsreferenz', 'Sequenz']) {
       expect(within(tab).getByRole('columnheader', { name })).toBeInTheDocument()
     }
     expect(within(tab).getByText('Max Mieter')).toBeInTheDocument()
@@ -138,6 +148,29 @@ describe('MieterLastschrift — Kandidaten', () => {
     expect(within(ausg).getByText(/FRST-Mandat/)).toBeInTheDocument()
 
     expect(screen.getByRole('status', { name: 'Hinweise' })).toHaveTextContent('Am Objekt ist keine Gläubiger-ID hinterlegt.')
+  })
+
+  it('zeigt je Position die Sequenz: Erstlastschrift (FRST) / Folgelastschrift (RCUR)', async () => {
+    api.kandidaten.mockResolvedValue({ ...KAND, positionen: [POS, POS_FRST], anzahl_positionen: 2, summe: '1380.00' })
+    const user = userEvent.setup()
+    rendere()
+    await user.click(screen.getByRole('button', { name: 'Kandidaten laden' }))
+    const tab = await screen.findByRole('table', { name: 'Einziehbare Positionen' })
+    const rcur = within(within(tab).getByText('Max Mieter').closest('tr') as HTMLElement)
+    const frst = within(within(tab).getByText('Erika Erst').closest('tr') as HTMLElement)
+    expect(rcur.getByText('Folgelastschrift (RCUR)')).toBeInTheDocument()
+    expect(rcur.queryByText('Erstlastschrift (FRST)')).not.toBeInTheDocument()
+    expect(frst.getByText('Erstlastschrift (FRST)')).toBeInTheDocument()
+  })
+
+  it('Ausschlussgrund mandat_verfallen wird mit dem Backend-Text angezeigt', async () => {
+    api.kandidaten.mockResolvedValue({ ...KAND, ausgeschlossen: [AUSG_VERFALLEN] })
+    const user = userEvent.setup()
+    rendere()
+    await user.click(screen.getByRole('button', { name: 'Kandidaten laden' }))
+    const ausg = await screen.findByRole('table', { name: 'Ausgeschlossen' })
+    expect(within(ausg).getByText('Veit Verfallen')).toBeInTheDocument()
+    expect(within(ausg).getByText('Mandat verfallen — letzter Einzug mehr als 36 Monate her, neues Mandat nötig')).toBeInTheDocument()
   })
 
   it('Kandidaten-Fehler wird mehrzeilig angezeigt', async () => {
