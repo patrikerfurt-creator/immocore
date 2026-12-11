@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+  <BkToCstmrDbtCdtNtfctn>
+    <GrpHdr><MsgId>FIXTURE-001.08</MsgId><CreDtTm>2027-03-03T08:00:00</CreDtTm></GrpHdr>
+    <Ntfctn>
+      <Id>NTFCTN-1</Id>
+      <Acct><Id><IBAN>DE02120300000000202051</IBAN></Id></Acct>
+      <Ntry>
+        <NtryRef>NTRY-1</NtryRef>
+        <Amt Ccy="EUR">1600.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-1</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>IDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF08-A</AcctSvcrRef><EndToEndId>E2EV08000000002</EndToEndId><TxId>TXID-TXREF08-A</TxId><MndtId>MND-V08-2</MndtId></Refs>
+          <Amt Ccy="EUR">1000.00</Amt>
+          <AmtDtls><TxAmt><Amt Ccy="EUR">1000.00</Amt></TxAmt></AmtDtls>
+          <Chrgs><TtlChrgsAndTaxAmt Ccy="EUR">6.50</TtlChrgsAndTaxAmt></Chrgs>
+          <RltdPties><Dbtr><Pty><Nm>Max Testmieter</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>AM04</Cd></Rsn><AddtlInf>Mandat nicht vorhanden</AddtlInf></RtrInf>
+        </TxDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF08-B</AcctSvcrRef><EndToEndId>E2EV08000000003</EndToEndId><TxId>TXID-TXREF08-B</TxId><MndtId>MND-V08-3</MndtId></Refs>
+          <AmtDtls><TxAmt><Amt Ccy="EUR">600.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Pty><Nm>Max Testmieter</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Prtry>MS03</Prtry></Rsn><AddtlInf>Mandat nicht vorhanden</AddtlInf></RtrInf>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Ntfctn>
+  </BkToCstmrDbtCdtNtfctn>
+</Document>

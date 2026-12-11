@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.08">
+  <BkToCstmrDbtCdtNtfctn>
+    <GrpHdr><MsgId>FIXTURE-001.08</MsgId><CreDtTm>2027-03-03T08:00:00</CreDtTm></GrpHdr>
+    <Ntfctn>
+      <Id>NTFCTN-1</Id>
+      <Acct><Id><IBAN>DE02120300000000202051</IBAN></Id></Acct>
+      <Ntry>
+        <NtryRef>NTRY-1</NtryRef>
+        <Amt Ccy="EUR">1428.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><DtTm>2027-03-03T10:00:00</DtTm></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-1</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>IDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF08</AcctSvcrRef><EndToEndId>E2EV08000000001</EndToEndId><TxId>TXID-TXREF08</TxId><MndtId>MND-V08-1</MndtId></Refs>
+          <Amt Ccy="EUR">1428.00</Amt>
+          <AmtDtls><TxAmt><Amt Ccy="EUR">1428.00</Amt></TxAmt></AmtDtls>
+          <Chrgs><Rcrd><Amt Ccy="EUR">4.00</Amt><CdtDbtInd>DBIT</CdtDbtInd></Rcrd></Chrgs>
+          <RltdPties><Dbtr><Pty><Nm>Max Testmieter</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>MD01</Cd></Rsn><AddtlInf>Mandat nicht vorhanden</AddtlInf></RtrInf>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Ntfctn>
+  </BkToCstmrDbtCdtNtfctn>
+</Document>

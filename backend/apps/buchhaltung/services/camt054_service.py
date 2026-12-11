@@ -8,6 +8,11 @@ Vollständige R-Transactions-Verarbeitung ist Teil der Mahnwesen-Spec.
 import logging
 from xml.etree import ElementTree as ET
 
+from django.db import transaction
+
+from .camt054_parser import Camt054ParseError, parse_camt054
+from .miet_ruecklastschrift_hinweis_service import lege_hinweise_an
+
 logger = logging.getLogger(__name__)
 
 CAMT054_ROOT_TAGS = {
@@ -66,6 +71,45 @@ def verarbeite_camt054(camt_import_log) -> None:
         "camt.054 import %s parked — implementation pending (Mahnwesen-Spec).",
         camt_import_log.id,
     )
+
+    # Stufe 4f-1: Mieter-Rücklastschriften als Hinweise (bucht nichts). Fehler dürfen den
+    # geparkten Import nicht gefährden: eigener Savepoint, bei Fehler bleibt der Log 'pending'.
+    try:
+        with transaction.atomic():
+            _lege_mieter_hinweise_an(camt_import_log, xml_inhalt)
+    except Exception as exc:
+        camt_import_log.refresh_from_db(fields=[
+            'typ', 'status', 'notiz', 'anzahl_importiert', 'anzahl_duplikate', 'anzahl_erkannt', 'fehler_details',
+        ])
+        detail = str(exc) if isinstance(exc, Camt054ParseError) else ''
+        logger.warning(
+            "camt.054 import %s: Mieter-Hinweise nicht angelegt (%s%s).",
+            camt_import_log.id, type(exc).__name__, f': {detail}' if detail else '',
+        )
+
+
+def _lege_mieter_hinweise_an(camt_import_log, xml_inhalt: str) -> None:
+    """Mieter-Zweig: Hinweise anlegen und Log-Felder NUR bei mindestens einem Mieter-Treffer ändern."""
+    if not xml_inhalt:
+        return
+    parser_ergebnis = parse_camt054(xml_inhalt)
+    zaehler = lege_hinweise_an(camt_import_log, parser_ergebnis)
+    if zaehler.mieter == 0:
+        return
+
+    alle_mieter = zaehler.nicht_mieter == 0 and not zaehler.fehler
+    if alle_mieter:
+        camt_import_log.status = 'miet_hinweise'
+        camt_import_log.notiz += f" {zaehler.mieter} Mieter-Rücklastschrift-Hinweise."
+    else:
+        camt_import_log.notiz += f" davon {zaehler.mieter} Mieter-Hinweise."
+    camt_import_log.anzahl_importiert = zaehler.neu
+    camt_import_log.anzahl_duplikate = zaehler.duplikate
+    camt_import_log.anzahl_erkannt = zaehler.eindeutig
+    camt_import_log.fehler_details = zaehler.fehler
+    camt_import_log.save(update_fields=[
+        'status', 'notiz', 'anzahl_importiert', 'anzahl_duplikate', 'anzahl_erkannt', 'fehler_details',
+    ])
 
 
 def _zaehle_ntry(xml_inhalt: str) -> int:

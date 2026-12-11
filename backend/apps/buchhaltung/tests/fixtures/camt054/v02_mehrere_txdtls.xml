@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.02">
+  <BkToCstmrDbtCdtNtfctn>
+    <GrpHdr><MsgId>FIXTURE-001.02</MsgId><CreDtTm>2027-03-03T08:00:00</CreDtTm></GrpHdr>
+    <Ntfctn>
+      <Id>NTFCTN-1</Id>
+      <Acct><Id><IBAN>DE02120300000000202051</IBAN></Id></Acct>
+      <Ntry>
+        <NtryRef>NTRY-1</NtryRef>
+        <Amt Ccy="EUR">2000.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-1</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>IDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF-A</AcctSvcrRef><EndToEndId>E2EV02000000002</EndToEndId><MndtId>MND-V02-2</MndtId></Refs>
+          <AmtDtls><TxAmt><Amt Ccy="EUR">1000.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>AC04</Cd></Rsn><AddtlInf>Rueckgabegrund AC04</AddtlInf></RtrInf>
+        </TxDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF-B</AcctSvcrRef><EndToEndId>E2EV02000000003</EndToEndId><MndtId>MND-V02-3</MndtId></Refs>
+          <AmtDtls><InstdAmt><Amt Ccy="EUR">1000.00</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">1000.00</Amt></TxAmt></AmtDtls>
+          <Chrgs><Rcrd><Amt Ccy="EUR">2.00</Amt></Rcrd><Rcrd><Amt Ccy="EUR">1.25</Amt></Rcrd></Chrgs>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>MD06</Cd></Rsn><AddtlInf>Rueckgabegrund MD06</AddtlInf></RtrInf>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Ntfctn>
+  </BkToCstmrDbtCdtNtfctn>
+</Document>

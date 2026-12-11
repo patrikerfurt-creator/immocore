@@ -364,6 +364,7 @@ class CamtImportLog(models.Model):
     STATUS_CHOICES = [
         ('ok',                      'OK'),
         ('pending_mahnwesen_spec',  'Ausstehend (Mahnwesen-Spec)'),
+        ('miet_hinweise',           'Mieter-Rücklastschrift-Hinweise angelegt'),
         ('fehler',                  'Fehler'),
     ]
 
@@ -2635,3 +2636,103 @@ class SepaZahlungslauf(models.Model):
 
     def __str__(self):
         return f"SEPA-ZL {self.faelligkeitsdatum} — {self.anzahl_rechnungen} Rechnungen — {self.summe} €"
+
+
+# ---------------------------------------------------------------------------
+# Hinweis auf eine Mieter-Rücklastschrift aus einer camt.054 (Stufe 4f-1b)
+# ---------------------------------------------------------------------------
+
+class MietRuecklastschriftHinweis(models.Model):
+    """Hinweis auf eine zurückgegebene Mieter-Lastschrift (R-Transaktion einer camt.054).
+
+    NUR Vorschlag: der Hinweis bucht nichts, erzeugt keinen Kontoumsatz und ändert weder Mietzahlung
+    noch Sollstellung. Die Rücklastschrift wird erst in Stufe 4f-2 per Bestätigung gebucht; die dafür
+    vorgesehenen Felder (``uebernommen_*``, ``ruecklastschrift_buchung``, ``gebuehr_sollstellung``)
+    werden in 4f-1 nie gesetzt. Geschrieben nur über ``miet_ruecklastschrift_hinweis_service``.
+    """
+    ERGEBNIS_CHOICES = [
+        ('eindeutig',               'Eindeutig zugeordnet'),
+        ('betrag_abweichend',       'Betrag weicht ab'),
+        ('mehrdeutig',              'Mehrdeutig (mehrere Lastschrift-Zahlungen)'),
+        ('bereits_zurueckgegeben',  'Lastschrift bereits zurückgegeben'),
+        ('storniert',               'Lastschrift-Zahlung storniert'),
+        ('keine_lastschrift',       'Keine passende Lastschrift gefunden'),
+        ('doppelt',                 'Doppelt (Zahlung hat bereits einen Hinweis)'),
+    ]
+    STATUS_CHOICES = [
+        ('offen',       'Offen'),
+        ('uebernommen', 'Übernommen'),
+        ('verworfen',   'Verworfen'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    import_log = models.ForeignKey(CamtImportLog, on_delete=models.PROTECT, related_name='miet_hinweise')
+    schluessel = models.CharField(
+        max_length=64, unique=True,
+        help_text='sha256 über IBAN, Eintrags-/Transaktionsreferenzen, E2E, Originalbetrag, Buchungsdatum, R-Code (Idempotenz).',
+    )
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_ruecklastschrift_hinweise')
+
+    # --- Inhalt der camt.054 ------------------------------------------------------------------
+    konto_iban = models.CharField(max_length=34, blank=True)
+    e2e = models.CharField(max_length=64, blank=True, verbose_name='EndToEndId')
+    mandatsreferenz = models.CharField(max_length=64, blank=True)
+    r_code = models.CharField(max_length=35, blank=True, help_text='Rückgabegrund (ISO-Code oder proprietär), nur Anzeige.')
+    r_zusatzinfo = models.TextField(blank=True)
+    betrag_original = models.DecimalField(max_digits=12, decimal_places=2)
+    betrag_buchung = models.DecimalField(max_digits=12, decimal_places=2)
+    gebuehr = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, help_text='Nur Anzeige (Bankgebühr laut Datei).')
+    waehrung = models.CharField(max_length=3, blank=True)
+    buchungsdatum = models.DateField(null=True, blank=True)
+    valutadatum = models.DateField(null=True, blank=True)
+    bktxcd = models.CharField(max_length=80, blank=True)
+    rohdaten = models.TextField(blank=True, help_text='TxDtls-XML, auf 8 KB gekürzt (enthält Klarnamen: nicht ausgeben/loggen).')
+
+    # --- Zuordnung (nur Vorschlag) --------------------------------------------------------------
+    ergebnis = models.CharField(max_length=30, choices=ERGEBNIS_CHOICES)
+    begruendung = models.TextField(blank=True)
+    sollstellung = models.ForeignKey(
+        'MietSollstellung', on_delete=models.PROTECT, null=True, blank=True, related_name='ruecklastschrift_hinweise',
+    )
+    miet_zahlung = models.ForeignKey(
+        'MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='ruecklastschrift_hinweise',
+        help_text='Nur Vorschlag: gesetzt, wenn genau eine Lastschrift-Zahlung in Frage kommt.',
+    )
+    kandidaten = models.JSONField(default=list, blank=True, help_text='Alle in Frage kommenden Zahlungen (id, betrag, status, Einzugsdatum).')
+
+    # --- Bearbeitung ------------------------------------------------------------------------------
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='offen')
+    verworfen_am = models.DateTimeField(null=True, blank=True)
+    verworfen_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    verworfen_grund = models.TextField(blank=True)
+
+    # --- für 4f-2 angelegt, in 4f-1 NIE gesetzt ---------------------------------------------------
+    uebernommen_am = models.DateTimeField(null=True, blank=True)
+    uebernommen_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    ruecklastschrift_buchung = models.ForeignKey('Buchung', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    gebuehr_sollstellung = models.ForeignKey('MietSollstellung', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Mieter-Rücklastschrift-Hinweis'
+        verbose_name_plural = 'Mieter-Rücklastschrift-Hinweise'
+        ordering            = ['-erstellt_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['miet_zahlung'],
+                condition=Q(miet_zahlung__isnull=False) & ~Q(status='verworfen'),
+                name='uniq_miet_rl_hinweis_zahlung_aktiv',
+            ),
+            models.CheckConstraint(
+                condition=~Q(status='verworfen') | ~Q(verworfen_grund=''),
+                name='ck_miet_rl_hinweis_verworfen_grund',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'status'], name='idx_miet_rl_hinweis_obj_status'),
+            models.Index(fields=['e2e'],               name='idx_miet_rl_hinweis_e2e'),
+        ]
+
+    def __str__(self):
+        return f"Rücklastschrift-Hinweis {self.buchungsdatum} | {self.betrag_original} € [{self.ergebnis}/{self.status}]"

@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.054.001.02">
+  <BkToCstmrDbtCdtNtfctn>
+    <GrpHdr><MsgId>FIXTURE-001.02</MsgId><CreDtTm>2027-03-03T08:00:00</CreDtTm></GrpHdr>
+    <Ntfctn>
+      <Id>NTFCTN-1</Id>
+      <Acct><Id><IBAN>DE02120300000000202051</IBAN></Id></Acct>
+      <Ntry>
+        <NtryRef>NTRY-C</NtryRef>
+        <Amt Ccy="EUR">1428.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-C</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>RDDT</Cd><SubFmlyCd>ESDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF</AcctSvcrRef><EndToEndId>E2EV02000000005</EndToEndId><MndtId>MND-V02-5</MndtId></Refs>
+          <AmtDtls><InstdAmt><Amt Ccy="EUR">1428.00</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">1428.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <NtryRef>NTRY-A</NtryRef>
+        <Amt Ccy="EUR">200.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-A</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>ICDT</Cd><SubFmlyCd>ESCT</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF</AcctSvcrRef><EndToEndId>KEINERUECKLAUF</EndToEndId><MndtId>MND-X</MndtId></Refs>
+          <AmtDtls><InstdAmt><Amt Ccy="EUR">200.00</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">200.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <NtryRef>NTRY-M</NtryRef>
+        <Amt Ccy="EUR">900.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-M</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>IDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF</AcctSvcrRef><EndToEndId>E2EV02000000006</EndToEndId><MndtId>MND-V02-6</MndtId></Refs>
+          <AmtDtls><InstdAmt><Amt Ccy="EUR">900.00</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">900.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>MS02</Cd></Rsn><AddtlInf>Rueckgabegrund MS02</AddtlInf></RtrInf>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <NtryRef>NTRY-G</NtryRef>
+        <Amt Ccy="EUR">450.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts>BOOK</Sts>
+        <BookgDt><Dt>2027-03-03</Dt></BookgDt>
+        <ValDt><Dt>2027-03-03</Dt></ValDt>
+        <AcctSvcrRef>NTRYSVC-NTRY-G</AcctSvcrRef>
+        <BkTxCd><Domn><Cd>PMNT</Cd><Fmly><Cd>IDDT</Cd><SubFmlyCd>UPDD</SubFmlyCd></Fmly></Domn></BkTxCd>
+        <NtryDtls>
+        <TxDtls>
+          <Refs><AcctSvcrRef>TXREF</AcctSvcrRef><EndToEndId>E2EV02000000007</EndToEndId><MndtId>MND-V02-7</MndtId></Refs>
+          <AmtDtls><InstdAmt><Amt Ccy="EUR">450.00</Amt></InstdAmt><TxAmt><Amt Ccy="EUR">450.00</Amt></TxAmt></AmtDtls>
+          <RltdPties><Dbtr><Nm>Erika Testmieterin</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+          <RltdDts><IntrBkSttlmDt>2027-02-26</IntrBkSttlmDt></RltdDts>
+          <RtrInf><Rsn><Cd>AG01</Cd></Rsn><AddtlInf>Rueckgabegrund AG01</AddtlInf></RtrInf>
+        </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Ntfctn>
+  </BkToCstmrDbtCdtNtfctn>
+</Document>
