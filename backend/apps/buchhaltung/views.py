@@ -2693,7 +2693,11 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             'verbucht_von', 'match_regel',
             'buchung__personenkonto__eigentuemer',
             'buchung__personenkonto__vertrag__einheit',
-        )
+            # Stufe 4b-2: Mieter-Vorschlag (Konto, Vertrag, Mieter, Einheit) ohne N+1
+            'erkannt_personenkonto__eigentuemer',
+            'erkannt_personenkonto__mietvertrag__mieter',
+            'erkannt_personenkonto__mietvertrag__einheit',
+        ).prefetch_related('erkennungs_logs')
         p = self.request.query_params
 
         if objekt_id := p.get('objekt'):
@@ -2707,6 +2711,10 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             werte = [s.strip() for s in status_param.split(',') if s.strip()]
             if werte:
                 qs = qs.filter(status__in=werte)
+
+        # Stufe 4b-2: offene Umsaetze mit Mieter-Vorschlag (Konto vorgeschlagen, noch nicht verbucht)
+        if p.get('mieter_vorschlag') in ('1', 'true', 'True'):
+            qs = qs.filter(erkannt_personenkonto__isnull=False, status__in=['erkannt', 'vorschlag'])
 
         if datum_von := p.get('datum_von'):
             qs = qs.filter(buchungsdatum__gte=datum_von)

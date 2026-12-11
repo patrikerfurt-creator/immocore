@@ -1091,7 +1091,8 @@ class TilgungsVorschau:
     hinweise: tuple
 
 
-def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()) -> TilgungsVorschau:
+def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=(), *,
+                     sollstellungen=None, umsatzsteuer_option=None) -> TilgungsVorschau:
     """Zeigt, wie ``betrag`` bei Standard-Tilgung auf die offenen Sollstellungen verteilt WUERDE.
 
     Reine Lesefunktion: keine Sperre, kein Schreiben. Filter und Reihenfolge wie ``_lade_zielmenge``
@@ -1100,6 +1101,10 @@ def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()
     ``referenzierte_opos_nrs`` werden nur markiert ("im Verwendungszweck genannt"); sie veraendern die
     Verteilung NICHT (keine § 366-Bestimmung, Entscheidung Stufe 4f). Ein Rest nach der letzten Zeile
     ist Guthaben; bei Vertrag mit USt-Option kommt der J2-Hinweis (USt entsteht erst bei Verrechnung).
+
+    Fuer Listenansichten (Stufe 4b-2) koennen ``sollstellungen`` (Sollstellungen dieses Vertrags, noch
+    ungefiltert) und ``umsatzsteuer_option`` vorab gesammelt uebergeben werden: dann entfallen die
+    Einzelabfragen (kein N+1). Ergebnis und Filter sind identisch.
     """
     from apps.buchhaltung.models import MietSollstellung
     from apps.personen.models import Mietvertrag
@@ -1110,9 +1115,10 @@ def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()
         raise ValidationError('betrag: ein positiver Betrag ist erforderlich.')
     genannt = {str(n) for n in (referenzierte_opos_nrs or ())}
 
+    if sollstellungen is None:
+        sollstellungen = MietSollstellung.objects.filter(mietvertrag_id=mietvertrag_id, storniert_am__isnull=True)
     sollstellungen = [
-        ss for ss in MietSollstellung.objects.filter(mietvertrag_id=mietvertrag_id, storniert_am__isnull=True)
-        if ss.ist_betrag < ss.summe_brutto
+        ss for ss in sollstellungen if ss.storniert_am is None and ss.ist_betrag < ss.summe_brutto
     ]
     sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
 
@@ -1130,8 +1136,10 @@ def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()
 
     hinweise = []
     if verfuegbar > 0:
-        mv = Mietvertrag.objects.filter(pk=mietvertrag_id).only('umsatzsteuer_option').first()
-        if mv is not None and mv.umsatzsteuer_option:
+        if umsatzsteuer_option is None:
+            mv = Mietvertrag.objects.filter(pk=mietvertrag_id).only('umsatzsteuer_option').first()
+            umsatzsteuer_option = mv is not None and mv.umsatzsteuer_option
+        if umsatzsteuer_option:
             hinweise.append(
                 'Guthaben auf einem Vertrag mit Umsatzsteuer-Option: Die USt entsteht erst bei der '
                 'Verrechnung des Guthabens (J2), nicht beim Zahlungseingang.'

@@ -270,6 +270,16 @@ class BankErkennungsLogSerializer(serializers.ModelSerializer):
         ]
 
 
+class BankBuchungListSerializer(serializers.ListSerializer):
+    """Berechnet die Mieter-Ansichten (Detail, Alternativen, Tilgungsvorschau) stapelweise fuer die ganze Liste."""
+
+    def to_representation(self, data):
+        from django.db.models import Manager
+        objekte = list(data.all() if isinstance(data, Manager) else data)
+        self.child.lade_mieter_ansichten(objekte)
+        return [self.child.to_representation(obj) for obj in objekte]
+
+
 class BankBuchungSerializer(serializers.ModelSerializer):
     erkannt_gegenkonto_detail    = _KontoInlineSerializer(source='erkannt_gegenkonto', read_only=True)
     erkannt_kreditor_detail      = _PersonInlineSerializer(source='erkannt_kreditor', read_only=True)
@@ -279,6 +289,30 @@ class BankBuchungSerializer(serializers.ModelSerializer):
         source='erkennungs_logs', many=True, read_only=True,
     )
     verbucht_personenkonto_detail = serializers.SerializerMethodField()
+    # Stufe 4b-2: Mieter-Vorschlag (nur Lesen; Logik in services/miet_erkennung_ansicht.py)
+    erkannt_personenkonto_detail  = serializers.SerializerMethodField()
+    mieter_alternativen           = serializers.SerializerMethodField()
+    mieter_tilgungsvorschau       = serializers.SerializerMethodField()
+
+    def lade_mieter_ansichten(self, kontoumsaetze):
+        from .services.miet_erkennung_ansicht import baue_mieter_ansichten
+        if not hasattr(self, '_mieter_ansichten'):
+            self._mieter_ansichten = {}
+        self._mieter_ansichten.update(baue_mieter_ansichten(kontoumsaetze))
+
+    def _mieter_ansicht(self, obj) -> dict:
+        if not hasattr(self, '_mieter_ansichten') or obj.pk not in self._mieter_ansichten:
+            self.lade_mieter_ansichten([obj])
+        return self._mieter_ansichten[obj.pk]
+
+    def get_erkannt_personenkonto_detail(self, obj):
+        return self._mieter_ansicht(obj)['detail']
+
+    def get_mieter_alternativen(self, obj):
+        return self._mieter_ansicht(obj)['alternativen']
+
+    def get_mieter_tilgungsvorschau(self, obj):
+        return self._mieter_ansicht(obj)['tilgungsvorschau']
 
     def get_verbucht_personenkonto_detail(self, obj):
         """Gibt Personenkonto-Info aus der erzeugten Buchung zurück (nach Debitor-Verbuchen)."""
@@ -302,6 +336,7 @@ class BankBuchungSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Kontoumsatz
+        list_serializer_class = BankBuchungListSerializer
         fields = [
             'id', 'objekt', 'bankkonto', 'sha256_hash',
             'betrag', 'buchungsdatum', 'wertstellungsdatum',
@@ -311,6 +346,8 @@ class BankBuchungSerializer(serializers.ModelSerializer):
             'erkannt_gegenkonto', 'erkannt_gegenkonto_detail',
             'erkannt_eigentumsverhaeltnis', 'erkannt_eigentumsverh_detail',
             'erkannt_kreditor', 'erkannt_kreditor_detail',
+            'erkannt_personenkonto', 'erkannt_personenkonto_detail',
+            'mieter_alternativen', 'mieter_tilgungsvorschau',
             'erkennungs_quelle', 'erkennungs_konfidenz', 'erkennungs_begruendung',
             'match_regel',
             'buchung', 'verbucht_am', 'verbucht_von', 'verbucht_von_username',
@@ -325,6 +362,8 @@ class BankBuchungSerializer(serializers.ModelSerializer):
             'erkannt_gegenkonto_detail', 'erkannt_kreditor_detail',
             'erkannt_eigentumsverh_detail', 'verbucht_von_username',
             'verbucht_personenkonto_detail',
+            'erkannt_personenkonto', 'erkannt_personenkonto_detail',
+            'mieter_alternativen', 'mieter_tilgungsvorschau',
             'erkennungs_log',
         ]
 
