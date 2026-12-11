@@ -736,6 +736,25 @@ def fuehre_erkennung_aus(ku):
                 )
                 regel = None
 
+        # Stufe 4f-2a (Defense in Depth, Spiegel der Sperre oben): ein Ausgang zu einer Mieter-IBAN des Objekts, dessen
+        # Betrag dem einer Lastschrift-Zahlung des Objekts entspricht (= moegliche Rueckbuchung einer Mieter-Lastschrift),
+        # wird nie ueber eine gelernte Regel automatisch gebucht; Rücklastschriften werden nur ueber den Hinweis
+        # (Bestaetigen) gebucht. Bewusst eng: sonstige Ausgaenge an Mieter (Guthaben-/Kautionsrueckzahlung) bleiben
+        # unveraendert (Stufe-4b-Entscheidung, test_stufe_2_regel_bei_ausgang_nicht_gesperrt). In Objekten ohne
+        # Mieter-Lastschriften (WEG) ist die Bedingung immer falsch: Verhalten dort bit-identisch.
+        if regel and ku.betrag < 0 and ku.objekt_id:
+            from apps.buchhaltung.models import MietZahlung
+            from apps.buchhaltung.services.miet_erkennungs_service import ist_mieter_iban
+            if (
+                MietZahlung.objects.filter(objekt_id=ku.objekt_id, quelle='lastschrift', betrag=-ku.betrag).exists()
+                and ist_mieter_iban(ku)
+            ):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s bei moeglicher Mieter-Rueckbuchung verworfen (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
         if regel:
             # BankMatchRegel.gegenkonto zeigt auf ein Konto EINES Wirtschafts-
             # jahres. Ohne Auflösung bucht eine gelernte Regel nach dem Jahres-

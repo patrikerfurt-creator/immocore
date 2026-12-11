@@ -3161,9 +3161,10 @@ class SepaZahlungslaufViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class MietRuecklastschriftHinweisViewSet(viewsets.ReadOnlyModelViewSet):
-    """Hinweise auf Mieter-Rücklastschriften aus der camt.054 (Stufe 4f-1c): Liste/Detail und Verwerfen.
+    """Hinweise auf Mieter-Rücklastschriften aus der camt.054: Liste/Detail, Verwerfen (4f-1c), Bestätigen (4f-2a).
 
-    Es wird NICHTS gebucht; das Bestätigen (Buchen) folgt in Stufe 4f-2.
+    Gebucht wird NUR durch den ausdrücklichen Aufruf ``POST <id>/bestaetigen/`` (Klick des Benutzers);
+    Liste, Detail, Verwerfen und ``GET <id>/bestaetigen-vorschau/`` buchen nichts.
     """
     serializer_class   = MietRuecklastschriftHinweisSerializer
     permission_classes = [IsAuthenticated]
@@ -3204,3 +3205,92 @@ class MietRuecklastschriftHinweisViewSet(viewsets.ReadOnlyModelViewSet):
         except DjVE as e:
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(MietRuecklastschriftHinweisSerializer(self.get_queryset().get(pk=hinweis.pk)).data)
+
+    @action(detail=True, methods=['get'], url_path='bestaetigen-vorschau')
+    def bestaetigen_vorschau(self, request, pk=None):
+        """Rein lesende Vorschau zum Bestätigen. Query (optional): zahlung_id (bei mehrdeutigem Hinweis), kontoumsatz_id.
+
+        Antwort 200: Buchungszeilen, wieder offene Sollstellungen, Kontoumsatz-Kandidaten, Gebühr-/Grund-Vorbelegung,
+        Mandatssperre, ``sperrgruende``, ``kann_bestaetigen``. Schreibt nichts.
+        """
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.miet_ruecklastschrift_hinweis_bestaetigen_service import bestaetigen_vorschau
+        hinweis = self.get_object()
+        p = request.query_params
+        zahlung_id = _miet_uuid(p['zahlung_id'], 'zahlung_id') if p.get('zahlung_id') else None
+        ku = None
+        if ku_id := p.get('kontoumsatz_id'):
+            ku = Kontoumsatz.objects.select_related('bankkonto').filter(pk=_miet_uuid(ku_id, 'kontoumsatz_id')).first()
+            if ku is None:
+                raise DRFValidationError({'error': 'Kontoumsatz nicht gefunden.'})
+        return Response(_dezimal_als_text(bestaetigen_vorschau(hinweis, zahlung_id=zahlung_id, kontoumsatz=ku)))
+
+    @action(detail=True, methods=['post'], url_path='bestaetigen')
+    def bestaetigen(self, request, pk=None):
+        """Offenen Hinweis bestätigen — BUCHT (modus 'buchen') bzw. verknüpft nur (modus 'nur_verknuepfen').
+
+        Body: {modus (Pflicht), zahlung_id? (Pflicht bei mehrdeutig), kontoumsatz_id? | ohne_kontoumsatz_grund?
+        (bei 'buchen' eines von beiden), grund (Pflicht bei 'buchen'), datum? (nur ohne Datum im Hinweis),
+        gebuehr?: {betrag, grund_code, beleg_hinweis?}}. Antwort 200: der Hinweis plus ``modus``, ``mandat_gesperrt``
+        (bool) und ``mandat_referenz``. 409: Hinweis nicht mehr offen / Zahlung storniert / Zahlung schon vergeben
+        (Antwort enthält den aktuellen Hinweis); 400: fachlicher Fehler. Kein Undo.
+        """
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.miet_ruecklastschrift_hinweis_bestaetigen_service import (
+            BestaetigenKonfliktFehler, bestaetige_hinweis,
+        )
+        from .services.miet_ruecklastschrift_hinweis_verwerfen_service import HinweisNichtOffenFehler
+        hinweis = self.get_object()
+        d = request.data
+        modus = d.get('modus')
+        if not isinstance(modus, str) or not modus.strip():
+            raise DRFValidationError({'error': "modus erforderlich ('buchen' oder 'nur_verknuepfen')."})
+        zahlung_id = _miet_uuid(d['zahlung_id'], 'zahlung_id') if d.get('zahlung_id') else None
+        ku = None
+        if ku_id := d.get('kontoumsatz_id'):
+            ku = Kontoumsatz.objects.filter(pk=_miet_uuid(ku_id, 'kontoumsatz_id')).first()
+            if ku is None:
+                raise DRFValidationError({'error': 'Kontoumsatz nicht gefunden.'})
+        datum = _miet_datum(d['datum'], 'datum') if d.get('datum') else None
+        gebuehr = self._gebuehr_aus_body(d.get('gebuehr'))
+        grund = d.get('grund')
+        ohne_grund = d.get('ohne_kontoumsatz_grund')
+        try:
+            ergebnis = bestaetige_hinweis(
+                hinweis, request.user, modus=modus.strip(), zahlung_id=zahlung_id, kontoumsatz=ku,
+                ohne_kontoumsatz_grund=ohne_grund if isinstance(ohne_grund, str) else '',
+                grund=grund if isinstance(grund, str) else '', gebuehr=gebuehr, datum=datum,
+            )
+        except (HinweisNichtOffenFehler, BestaetigenKonfliktFehler) as e:
+            aktuell = self.get_queryset().get(pk=hinweis.pk)
+            return Response(
+                {'error': _miet_fehlertext(e), 'hinweis': MietRuecklastschriftHinweisSerializer(aktuell).data},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        daten = dict(MietRuecklastschriftHinweisSerializer(self.get_queryset().get(pk=hinweis.pk)).data)
+        daten.update({
+            'modus': ergebnis.modus, 'mandat_gesperrt': ergebnis.mandat_gesperrt,
+            'mandat_referenz': ergebnis.mandat_referenz or None,
+        })
+        return Response(daten)
+
+    @staticmethod
+    def _gebuehr_aus_body(roh):
+        """Gebührenblock aus dem Body (None = keine Gebühr). Betrag als Decimal; sonst 400."""
+        from decimal import Decimal, InvalidOperation
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        if roh is None:
+            return None
+        if not isinstance(roh, dict):
+            raise DRFValidationError({'error': 'gebuehr muss ein Objekt {betrag, grund_code, beleg_hinweis} sein.'})
+        betrag = roh.get('betrag')
+        if betrag is None or str(betrag).strip() == '':
+            raise DRFValidationError({'error': 'gebuehr.betrag erforderlich.'})
+        try:
+            betrag = Decimal(str(betrag).strip())
+        except InvalidOperation:
+            raise DRFValidationError({'error': 'gebuehr.betrag: ungültiger Betrag.'})
+        return {'betrag': betrag, 'grund_code': roh.get('grund_code') or '', 'beleg_hinweis': roh.get('beleg_hinweis') or ''}

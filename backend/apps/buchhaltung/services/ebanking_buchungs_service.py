@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 MIET_ERLOES_KONTONUMMERN = ('41500', '41600', '1776')
 MSG_EINGANG_NUR_UEBER_MIETERKONTO = 'Mietzahlungen nur über das Mieterkonto buchen.'
 MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO = 'Mietzahlungen werden am Mieterkonto storniert.'
+MSG_RUECKLASTSCHRIFT_NICHT_STORNIERBAR = (
+    'Rücklastschrift – nicht stornierbar. Die Rückbuchung einer Mieter-Lastschrift kann nicht storniert werden.'
+)
 
 
 def _objekt_typ_des_kontos(konto, objekt_id=None):
@@ -386,6 +389,8 @@ def _storniere_miet_zahlung_hook(ku, begruendung: str, storniert_von):
     if zahlung is None and ku.buchung_id:
         zahlung = MietZahlung.objects.filter(buchung_id=ku.buchung_id).first()
     if zahlung is None:
+        if ku.buchung_id and MietZahlung.objects.filter(storno_buchung_id=ku.buchung_id, status='zurueckgegeben').exists():
+            raise ValidationError(MSG_RUECKLASTSCHRIFT_NICHT_STORNIERBAR)
         raise ValidationError(MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO)
     zahlung = storniere_miet_zahlung(zahlung, (begruendung or '').strip() or 'E-Banking-Storno', storniert_von)
     return zahlung.storno_buchung

@@ -917,6 +917,9 @@ class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
     sollstellung = serializers.SerializerMethodField()
     kandidaten = serializers.SerializerMethodField()
     verworfen_von_name = serializers.SerializerMethodField()
+    uebernommen_von_name = serializers.SerializerMethodField()
+    ruecklastschrift_buchung = serializers.SerializerMethodField()
+    gebuehr_sollstellung = serializers.SerializerMethodField()
 
     class Meta:
         model = MietRuecklastschriftHinweis
@@ -927,7 +930,9 @@ class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
             'betrag_original', 'betrag_buchung', 'gebuehr', 'waehrung', 'buchungsdatum', 'valutadatum',
             'ergebnis', 'ergebnis_anzeige', 'begruendung', 'status', 'status_anzeige',
             'miet_zahlung', 'sollstellung', 'kandidaten',
-            'verworfen_am', 'verworfen_von_name', 'verworfen_grund', 'erstellt_am',
+            'verworfen_am', 'verworfen_von_name', 'verworfen_grund',
+            'uebernommen_am', 'uebernommen_von_name', 'ruecklastschrift_buchung', 'gebuehr_sollstellung',
+            'erstellt_am',
         ]
         read_only_fields = fields
 
@@ -936,6 +941,7 @@ class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
         """Queryset mit allen für die Ausgabe nötigen Relationen (vermeidet N+1)."""
         return qs.select_related(
             'objekt', 'sollstellung', 'verworfen_von', 'miet_zahlung__buchung', 'miet_zahlung__mietvertrag__mieter',
+            'uebernommen_von', 'ruecklastschrift_buchung', 'gebuehr_sollstellung',
         )
 
     # -- Kandidaten -------------------------------------------------------------------------------
@@ -996,3 +1002,18 @@ class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
 
     def get_verworfen_von_name(self, obj):
         return _benutzer_name(obj.verworfen_von)
+
+    def get_uebernommen_von_name(self, obj):
+        return _benutzer_name(obj.uebernommen_von)
+
+    def get_ruecklastschrift_buchung(self, obj):
+        b = obj.ruecklastschrift_buchung
+        if b is None:
+            return None
+        return {'id': str(b.pk), 'belegnr': b.belegnr, 'buchungsdatum': b.buchungsdatum.isoformat(), 'betrag': str(b.betrag)}
+
+    def get_gebuehr_sollstellung(self, obj):
+        s = obj.gebuehr_sollstellung
+        if s is None:
+            return None
+        return {'id': str(s.pk), 'opos_nr': s.opos_nr, 'betrag': str(s.summe_brutto)}

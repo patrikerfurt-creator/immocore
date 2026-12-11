@@ -11,6 +11,7 @@ from unittest import mock
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.buchhaltung.models import CamtImportLog, MietRuecklastschriftHinweis
@@ -184,7 +185,9 @@ class VerwerfenTest(_ApiBasis):
         resp = self.client.post(self.url(h), {'grund': 'b'}, format='json')
         self.assertEqual(resp.status_code, 409)
         self.assertIn('Verworfen', resp.data['error'])
-        MietRuecklastschriftHinweis.objects.filter(pk=h.pk).update(status='uebernommen')
+        # Test-Fabrikation; der CheckConstraint (4f-2a, Migration 0074) verlangt bei 'uebernommen' Zeitpunkt und Buchung
+        MietRuecklastschriftHinweis.objects.filter(pk=h.pk).update(
+            status='uebernommen', uebernommen_am=timezone.now(), ruecklastschrift_buchung=self.z.buchung)
         resp = self.client.post(self.url(h), {'grund': 'c'}, format='json')
         self.assertEqual(resp.status_code, 409)
         self.assertIn('Übernommen', resp.data['error'])

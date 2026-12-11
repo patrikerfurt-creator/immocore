@@ -2648,7 +2648,8 @@ class MietRuecklastschriftHinweis(models.Model):
     NUR Vorschlag: der Hinweis bucht nichts, erzeugt keinen Kontoumsatz und ändert weder Mietzahlung
     noch Sollstellung. Die Rücklastschrift wird erst in Stufe 4f-2 per Bestätigung gebucht; die dafür
     vorgesehenen Felder (``uebernommen_*``, ``ruecklastschrift_buchung``, ``gebuehr_sollstellung``)
-    werden in 4f-1 nie gesetzt. Geschrieben nur über ``miet_ruecklastschrift_hinweis_service``.
+    werden in 4f-1 nie gesetzt, sondern nur von ``miet_ruecklastschrift_hinweis_bestaetigen_service``
+    (4f-2a, auf Klick). Angelegt wird der Hinweis nur über ``miet_ruecklastschrift_hinweis_service``.
     """
     ERGEBNIS_CHOICES = [
         ('eindeutig',               'Eindeutig zugeordnet'),
@@ -2727,6 +2728,13 @@ class MietRuecklastschriftHinweis(models.Model):
             models.CheckConstraint(
                 condition=~Q(status='verworfen') | ~Q(verworfen_grund=''),
                 name='ck_miet_rl_hinweis_verworfen_grund',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~Q(status='uebernommen')
+                    | (Q(uebernommen_am__isnull=False) & Q(ruecklastschrift_buchung__isnull=False))
+                ),
+                name='ck_miet_rl_hinweis_uebernommen_vollst',
             ),
         ]
         indexes = [
