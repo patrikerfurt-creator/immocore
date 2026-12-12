@@ -153,6 +153,15 @@ class Objekt(models.Model):
                 )
                 for feld in geaendert:
                     fehler.setdefault(feld, meldung)
+            elif geaendert and self._hat_aktiven_miet_saldovortrag():
+                # Saldovortrag Mieter (Stufe 4f-4a): Buchungsmethode und Steuerfreiheit sind eingefroren.
+                meldung = (
+                    'Steuerpflicht und Versteuerungsart können nicht mehr geändert werden, '
+                    'weil in diesem Objekt ein Mieter-Saldovortrag existiert. Zum Ändern '
+                    'müssen zuerst alle Saldovorträge des Objekts storniert werden.'
+                )
+                for feld in geaendert:
+                    fehler.setdefault(feld, meldung)
 
         if fehler:
             raise ValidationError(fehler)
@@ -164,6 +173,15 @@ class Objekt(models.Model):
         from apps.buchhaltung.models import MietSollstellung
         return MietSollstellung.objects.filter(
             objekt=self, storniert_am__isnull=True, typ='miete',
+        ).exists()
+
+    def _hat_aktiven_miet_saldovortrag(self) -> bool:
+        """True, wenn im Objekt ein nicht stornierter Mieter-Saldovortrag (Stufe 4f-4a) existiert."""
+        if self._state.adding:
+            return False
+        from apps.buchhaltung.models import MietSollstellung
+        return MietSollstellung.objects.filter(
+            objekt=self, storniert_am__isnull=True, typ='saldovortrag',
         ).exists()
 
     def _hat_steuerpflichtige_mietvertraege(self) -> bool:

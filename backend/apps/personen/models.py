@@ -720,6 +720,15 @@ class Mietvertrag(models.Model):
             mietvertrag=self, storniert_am__isnull=True, typ='miete',
         ).exists()
 
+    def hat_aktiven_saldovortrag(self) -> bool:
+        """True, wenn für diesen Vertrag ein nicht stornierter Saldovortrag (Altbestand, Stufe 4f-4a) existiert."""
+        if self._state.adding:
+            return False
+        from apps.buchhaltung.models import MietSollstellung
+        return MietSollstellung.objects.filter(
+            mietvertrag=self, storniert_am__isnull=True, typ='saldovortrag',
+        ).exists()
+
     def kaltmiete_am(self, stichtag: date) -> Decimal:
         """Gültige Kaltmiete zum Stichtag.
 

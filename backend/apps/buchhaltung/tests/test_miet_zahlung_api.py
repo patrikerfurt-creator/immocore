@@ -538,9 +538,10 @@ class OffenePostenApiTest(_Api, ZahlungsBasis):
         self.assertTrue(roh.startswith(b'\xef\xbb\xbf'))                    # UTF-8 mit BOM
         zeilen = list(csv.reader(io.StringIO(roh.decode('utf-8-sig')), delimiter=';'))
         self.assertEqual(zeilen[0][:3], ['OPOS-Nr', 'Vertragsnummer', 'Mieter'])
+        self.assertEqual(zeilen[0][-2:], ['Buchungsmethode', 'Typ'])        # 4f-4a: Spalte 'Typ' hinten angefuegt
         self.assertEqual(len(zeilen), 1 + 2 + 1)                            # Kopf + 2 Posten + Summenzeile
         feb = [z for z in zeilen if z[0] == self.feb.opos_nr][0]
-        self.assertEqual(feb[4:], ['02/2027', '01.02.2027', '1428,00', '428,00', '1000,00', '42', 'soll'])
+        self.assertEqual(feb[4:], ['02/2027', '01.02.2027', '1428,00', '428,00', '1000,00', '42', 'soll', 'miete'])
         self.assertEqual(zeilen[-1][0], 'Summe')
         self.assertEqual(zeilen[-1][6:9], ['2856,00', '428,00', '2428,00'])
 

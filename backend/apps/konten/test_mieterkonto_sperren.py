@@ -28,7 +28,7 @@ from apps.objekte.models import Einheit, Objekt, Wirtschaftsjahr
 from apps.personen.models import EigentumsVerhaeltnis, Mietvertrag, Person
 
 D = Decimal
-MELDUNG = 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.'
+MELDUNG = 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt. Saldovortrag für Mieter unter Mieterkonto → Saldovortrag.'
 MELDUNG_ZUORDNUNG = 'Mieterkonten werden über die Mietzahlung gebucht.'   # zahlungs_zuordnung_service (Sperre bleibt dauerhaft)
 
 

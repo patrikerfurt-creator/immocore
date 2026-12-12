@@ -277,7 +277,7 @@ def _sepa_mandat_data(mandat):
     }
 
 
-MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.'
+MIETERKONTO_NICHT_BEBUCHBAR = 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt. Saldovortrag für Mieter unter Mieterkonto → Saldovortrag.'
 
 
 def _mieterkonto_sperre(pk_obj):

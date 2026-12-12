@@ -317,6 +317,8 @@ def _bezeichnung(ss) -> str:
         return f'Miete {ss.periode:%m/%Y}'
     if ss.typ == 'mahngebuehr' and ss.mahnung is not None:
         return f'Mahngebühr {ss.mahnung.mahnstufe}. Mahnung {ss.faellig_am:%d.%m.%Y}'
+    if ss_service.ist_saldovortrag(ss):
+        return f'Saldovortrag (Altbestand) zum {ss.faellig_am:%d.%m.%Y} (nur zur Information)'
     return ss_service.nebenforderung_text(ss.typ, ss.faellig_am)
 
 
@@ -431,7 +433,9 @@ def _bewerte_vertrag(personenkonto, konfig, stichtag: date, ausgeschlossen=froze
             betrag_offen=rest[ss.id], mahnstufe=stufe_von[ss.id],
         ) for ss in imverzug
     ]
-    neben = [ss for ss in offene if ss.typ != TYP_HAUPTFORDERUNG]
+    # Nebenposten = Kosten/Zinsen; ein Saldovortrag (Altbestand, 4f-4a) ist weder Haupt- noch Nebenposten:
+    # nicht mahnbar (D5), taucht nur als Info-Zeile in ``offene_posten_zeilen`` auf.
+    neben = [ss for ss in offene if ss.typ in _NEBEN_ART]
     posten += [
         MahnPosten(
             quelle=QUELLE_MIETE, ref_id=ss.id, opos_nr=ss.opos_nr, art=_NEBEN_ART[ss.typ], bezeichnung=_bezeichnung(ss),

@@ -100,7 +100,7 @@ class BuchungSerializer(serializers.ModelSerializer):
         for feld, pk_obj in kandidaten:
             if pk_obj is not None and pk_obj.vertrag_id is None:
                 raise serializers.ValidationError({
-                    feld: 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.',
+                    feld: 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt. Saldovortrag für Mieter unter Mieterkonto → Saldovortrag.',
                 })
 
         try:
@@ -782,11 +782,24 @@ class MietSollstellungSerializer(serializers.ModelSerializer):
             'status', 'storniert_am', 'storniert_von_name', 'storniert_grund',
             'lauf_id', 'erstellt_am', 'positionen',
             'mahnung_id', 'bezug_zahlung_id', 'gebuehr_kontoumsatz_id', 'grund_code', 'beleg_hinweis',
+            'vortrag_referenz',
         ]
         read_only_fields = fields
 
     def get_storniert_von_name(self, obj):
         return _benutzer_name(obj.storniert_von)
+
+
+class MietSaldovortragEingabeSerializer(serializers.Serializer):
+    """Eingabe von Vorschau und Anlage eines Mieter-Saldovortrags (Stufe 4f-4a). Beträge nie negativ."""
+    mietvertrag = serializers.UUIDField()
+    stichtag = serializers.DateField()
+    betrag_miete = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'), required=False, default=Decimal('0'))
+    betrag_nk = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'), required=False, default=Decimal('0'))
+    referenz = serializers.CharField(max_length=60, required=False, allow_blank=True, default='')
+    text = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
 
 
 class MietSollstellungslaufSerializer(serializers.ModelSerializer):

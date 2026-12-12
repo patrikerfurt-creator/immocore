@@ -43,13 +43,32 @@ def letzte_gestellte_leistung_bis(mietvertrag) -> Optional[date]:
     ).aggregate(m=Max('leistung_bis'))['m']
 
 
+def _saldovortrag_sperrfehler(mietvertrag) -> dict[str, str]:
+    """Sperre bei aktivem Saldovortrag (Stufe 4f-4a): die Umsatzsteuer-Option darf nicht geaendert werden."""
+    from apps.personen.models import Mietvertrag
+    gespeichert = Mietvertrag.objects.filter(pk=mietvertrag.pk).values('umsatzsteuer_option').first()
+    if gespeichert is None or bool(mietvertrag.umsatzsteuer_option) == bool(gespeichert['umsatzsteuer_option']):
+        return {}
+    return {
+        'umsatzsteuer_option': (
+            'Die Umsatzsteuer-Option kann nicht mehr geändert werden, weil für den Vertrag ein '
+            'Saldovortrag existiert. Zum Ändern muss zuerst der Saldovortrag storniert werden.'
+        ),
+    }
+
+
 def vertrag_sperrfehler(mietvertrag) -> dict[str, str]:
     """Fehler je Feld, wenn der (geaenderte) Vertrag gegen die Sperren verstoesst.
 
     Vergleicht ``mietvertrag`` mit dem gespeicherten Stand; bei neuen Instanzen oder
     Vertraegen ohne nicht stornierte Sollstellung ist nichts gesperrt.
     """
-    if mietvertrag._state.adding or not mietvertrag.hat_miet_sollstellungen():
+    if mietvertrag._state.adding:
+        return {}
+    if not mietvertrag.hat_miet_sollstellungen():
+        # Aktiver Saldovortrag (4f-4a): nur die USt-Option ist eingefroren (steuerfrei per Constraint).
+        if mietvertrag.hat_aktiven_saldovortrag():
+            return _saldovortrag_sperrfehler(mietvertrag)
         return {}
     from apps.personen.models import Mietvertrag
     gespeichert = (

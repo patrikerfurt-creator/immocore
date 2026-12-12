@@ -56,6 +56,7 @@ MIETOBJEKT_TYPEN = ('ZH', 'SEV')
 
 # Nebenforderungen des Mieters (Stufe 4d-2)
 TYP_MIETE = 'miete'
+TYP_SALDOVORTRAG = 'saldovortrag'    # Altbestand-Vortrag (Stufe 4f-4a); KEINE Nebenforderung
 NEBENFORDERUNG_TYPEN = ('mahngebuehr', 'verzugszinsen', 'ruecklastschriftgebuehr')
 NEBENFORDERUNG_BA = {'mahngebuehr': '023', 'verzugszinsen': '024', 'ruecklastschriftgebuehr': '941'}
 NEBENFORDERUNG_KONTO = {'mahngebuehr': '41940', 'verzugszinsen': '49800', 'ruecklastschriftgebuehr': '41941'}
@@ -69,8 +70,16 @@ _BA_TEXT = {
 
 
 def ist_nebenforderung(ss) -> bool:
-    """True bei Mahngebuehr, Verzugszinsen und Ruecklastschriftgebuehr (alles ausser typ 'miete')."""
-    return ss.typ != TYP_MIETE
+    """True bei Mahngebuehr, Verzugszinsen und Ruecklastschriftgebuehr.
+
+    Der Saldovortrag (typ 'saldovortrag', Stufe 4f-4a) ist weder Miete noch Nebenforderung: er ist
+    ueber den normalen Storno (REST) stornierbar, wird aber nicht gemahnt/verzinst.
+    """
+    return ss.typ in NEBENFORDERUNG_TYPEN
+
+
+def ist_saldovortrag(ss) -> bool:
+    return ss.typ == TYP_SALDOVORTRAG
 
 
 def ba_text(ba_nr: str) -> str:
@@ -371,6 +380,16 @@ def plane_miet_sollstellung(mietvertrag, periode: date) -> MietSollstellungPlan:
 
     wj = pruefe_periode_fuer_objekt(objekt, periode)
 
+    vortrag = MietSollstellung.objects.filter(
+        mietvertrag=mietvertrag, typ=TYP_SALDOVORTRAG, storniert_am__isnull=True, periode__gt=periode,
+    ).first()
+    if vortrag is not None:
+        raise ValidationError(
+            f'Für diesen Vertrag besteht ein Saldovortrag zum {vortrag.periode:%d.%m.%Y} (OPOS {vortrag.opos_nr}) '
+            f'— Perioden vor diesem Stichtag ({periode:%m/%Y}) werden nicht mehr gestellt. '
+            'Zum Ändern zuerst den Saldovortrag stornieren.'
+        )
+
     if mietvertrag.umsatzsteuer_option and not objekt.umsatzsteuer_pflichtig:
         raise ValidationError(
             'Der Vertrag hat eine Umsatzsteuer-Option, das Objekt ist aber „ohne Steuer“ — '
@@ -564,8 +583,18 @@ def _buche_nebenforderung_soll(ss, ba, konto, wj, mietvertrag, personenkonto, ob
     )
 
 
+def saldovortrag_text(datum: date, vertragsnr: str = '') -> str:
+    """Text eines Saldovortrags, z. B. 'Saldovortrag zum 01.01.2027 V-1'."""
+    return f'Saldovortrag zum {datum:%d.%m.%Y} {vertragsnr}'.strip()
+
+
 def nebenforderung_text(typ: str, datum: date, vertragsnr: str = '') -> str:
-    """Text einer Nebenforderung mit Entstehungsdatum (statt Periode), z. B. 'Mahngebühr 14.06.2027 V-1'."""
+    """Text einer Nebenforderung mit Entstehungsdatum (statt Periode), z. B. 'Mahngebühr 14.06.2027 V-1'.
+
+    Fuer typ 'saldovortrag' (4f-4a, kein KeyError) der Text des Saldovortrags.
+    """
+    if typ == TYP_SALDOVORTRAG:
+        return saldovortrag_text(datum, vertragsnr)
     return f'{ba_text(NEBENFORDERUNG_BA[typ])} {datum:%d.%m.%Y} {vertragsnr}'.strip()
 
 

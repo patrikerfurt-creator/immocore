@@ -59,6 +59,7 @@ TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
 # § 367 Abs. 1 BGB: Kosten -> Zinsen -> Hauptforderung. Stufe je MietSollstellung.typ (Design 4d, M1).
 TILGUNGSSTUFE_JE_TYP = {
     'miete': TILGUNGSSTUFE_HAUPTFORDERUNG,
+    'saldovortrag': TILGUNGSSTUFE_HAUPTFORDERUNG,     # Altbestand (4f-4a, Entscheidung D3): wie Miete, aelteste zuerst
     'mahngebuehr': 'kosten',
     'ruecklastschriftgebuehr': 'kosten',
     'verzugszinsen': 'zinsen',
@@ -378,6 +379,14 @@ def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decima
             )
         kz, satz = STEUER_KZ_NICHT_STEUERBAR, None
         text = f'Zahlung {ss_service.nebenforderung_text(ss.typ, ss.faellig_am, vertragsnr)}'
+    elif ss_service.ist_saldovortrag(ss):
+        # Saldovortrag (4f-4a): immer steuerfrei (Constraint); Text mit Stichtag statt Periode.
+        if ust_teil > 0:
+            raise ValidationError(
+                f'Inkonsistenter Saldovortrag {ss.opos_nr}: ein USt-Anteil ist nicht zulässig.'
+            )
+        kz, satz = 'ust_frei_4_12', None
+        text = f'Zahlung Saldovortrag {ss.faellig_am:%d.%m.%Y} {vertragsnr}'.strip()
     elif ss.umsatzsteuer_option:
         kz, satz = 'ust_pflichtig', pos.ust_satz
         text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'

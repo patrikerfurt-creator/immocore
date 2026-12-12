@@ -2369,6 +2369,81 @@ class MietSollstellungViewSet(viewsets.ReadOnlyModelViewSet):
         return response
 
 
+class MietSaldovortragViewSet(viewsets.ReadOnlyModelViewSet):
+    """Saldovortraege der Mieter (ZH/SEV, Stufe 4f-4a): Liste mit Abstimmung, Vorschau, Anlage.
+
+    Storno ueber den vorhandenen Endpunkt ``miet-sollstellungen/<id>/stornieren/`` (Grund Pflicht).
+    Nur steuerfreie Vertraege; kein Guthaben-Vortrag, kein CSV-Import.
+    """
+    serializer_class   = MietSollstellungSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = MietSollstellung.objects.filter(typ='saldovortrag').select_related(
+            'mietvertrag__einheit', 'mietvertrag__mieter', 'storniert_von',
+        ).prefetch_related('positionen__ba', 'positionen__erloeskonto')
+        p = self.request.query_params
+        if v := p.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := p.get('mietvertrag'):
+            qs = qs.filter(mietvertrag_id=_miet_uuid(v, 'mietvertrag'))
+        if v := p.get('status'):
+            qs = _miet_ss_status_filter(qs, v)
+        return qs.order_by('mietvertrag__vertragsnummer', '-periode')
+
+    def list(self, request, *args, **kwargs):
+        """Liste (unpaginiert) + Abstimmung der aktiven Vortraege. Query: objekt, mietvertrag, status."""
+        from apps.objekte.models import Objekt
+        from .services.miet_saldovortrag_service import abstimmung_miet_saldovortraege
+        objekt = None
+        if v := request.query_params.get('objekt'):
+            objekt = Objekt.objects.filter(pk=_miet_uuid(v, 'objekt')).first()
+            if objekt is None:
+                return Response({'error': 'Objekt nicht gefunden.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'abstimmung': _dezimal_als_text(abstimmung_miet_saldovortraege(objekt)),
+            'saldovortraege': self.get_serializer(self.get_queryset(), many=True).data,
+        })
+
+    def _eingabe(self, request):
+        """Validierte Eingabe -> (Mietvertrag, Stichtag, Betrag Miete, Betrag NK, Referenz, Text)."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from apps.personen.models import Mietvertrag
+        from .serializers import MietSaldovortragEingabeSerializer
+        eingabe = MietSaldovortragEingabeSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        d = eingabe.validated_data
+        mv = Mietvertrag.objects.select_related('einheit__objekt', 'mieter').filter(pk=d['mietvertrag']).first()
+        if mv is None:
+            raise DRFValidationError({'error': 'Mietvertrag nicht gefunden.'})
+        return mv, d['stichtag'], d['betrag_miete'], d['betrag_nk'], d['referenz'], d['text']
+
+    @action(detail=False, methods=['post'], url_path='vorschau')
+    def vorschau(self, request):
+        """Vorschau ohne Schreiben. Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, text?}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_saldovortrag_service import plane_miet_saldovortrag
+        mv, stichtag, miete, nk, _referenz, text = self._eingabe(request)
+        try:
+            plan = plane_miet_saldovortrag(mv, stichtag, miete, nk)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(_dezimal_als_text(plan.als_dict(text)))
+
+    def create(self, request, *args, **kwargs):
+        """Saldovortrag anlegen (201). Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, referenz?, text?}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.miet_saldovortrag_service import lege_miet_saldovortrag_an
+        mv, stichtag, miete, nk, referenz, text = self._eingabe(request)
+        try:
+            ss = lege_miet_saldovortrag_an(mv, stichtag, miete, nk, request.user, referenz=referenz, text=text)
+        except DjVE as e:
+            return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            MietSollstellungSerializer(self.get_queryset().get(pk=ss.pk)).data, status=status.HTTP_201_CREATED,
+        )
+
+
 _MIET_ZAHLUNG_STATUS = ('aktiv', 'storniert', 'zurueckgegeben')
 
 
@@ -2793,7 +2868,7 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             # Stufe 1: Mieterkonten sind reine Stammdaten — vor jeder Datenänderung abweisen.
             if personenkonto.vertrag_id is None:
                 return Response(
-                    {'error': 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt.'},
+                    {'error': 'Mieterkonten: Diese Buchung ist nicht möglich. Zahlungseingänge werden über die Mietzahlung gebucht; Abgang und Saldovortrag sind für Mieterkonten gesperrt. Saldovortrag für Mieter unter Mieterkonto → Saldovortrag.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 

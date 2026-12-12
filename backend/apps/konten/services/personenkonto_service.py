@@ -225,7 +225,9 @@ def _miet_eintraege(ss_qs) -> list[dict]:
     (Nebenbuch) ist nur die OP-Spalte und wirkt nicht auf den Saldo. Stornierte
     Sollstellungen werden mit `storniert=True` ausgeliefert und wirken nicht auf den Saldo.
     """
-    from apps.buchhaltung.services.miet_sollstellung_service import ist_nebenforderung, nebenforderung_text
+    from apps.buchhaltung.services.miet_sollstellung_service import (
+        ist_nebenforderung, ist_saldovortrag, nebenforderung_text,
+    )
 
     eintraege = []
     for ss in ss_qs:
@@ -234,6 +236,12 @@ def _miet_eintraege(ss_qs) -> list[dict]:
         # mit dem Entstehungsdatum statt der Periode.
         if ist_nebenforderung(ss):
             datum, text = ss.faellig_am, nebenforderung_text(ss.typ, ss.faellig_am)
+        elif ist_saldovortrag(ss):
+            # Saldovortrag (Altbestand, 4f-4a): Stichtag statt Periode, Referenz als Zusatz.
+            datum = ss.faellig_am
+            text = f'Saldovortrag (Altbestand) zum {ss.faellig_am:%d.%m.%Y}'
+            if ss.vortrag_referenz:
+                text += f' — {ss.vortrag_referenz}'
         else:
             datum, text = ss.periode, f"Miete {ss.periode.strftime('%m/%Y')}"
         eintraege.append({

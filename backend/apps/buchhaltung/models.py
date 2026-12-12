@@ -1863,6 +1863,7 @@ class MietSollstellung(models.Model):
         ('mahngebuehr',             'Mahngebühr'),
         ('verzugszinsen',           'Verzugszinsen'),
         ('ruecklastschriftgebuehr', 'Rücklastschriftgebühr (Weiterbelastung)'),
+        ('saldovortrag',            'Saldovortrag (Altbestand)'),
     ]
     BUCHUNGSMETHODE_CHOICES = [
         ('soll', 'Soll-Versteuerung (Sachbuchung bei Sollstellung)'),
@@ -1898,6 +1899,10 @@ class MietSollstellung(models.Model):
     )
     beleg_hinweis = models.TextField(
         blank=True, help_text='Nur Rücklastschriftgebühr ohne Bankumsatz: Beleg-Hinweis zur tatsächlich belasteten Bankgebühr.',
+    )
+    # Saldovortrag (Stufe 4f-4a): Referenz auf den Altsystem-Beleg/-Stand (frei, optional).
+    vortrag_referenz = models.CharField(
+        max_length=60, blank=True, help_text='Nur Saldovortrag: Referenz auf Altsystem-Beleg bzw. -Stand.',
     )
     periode       = models.DateField(help_text='Monatserster.')
     leistung_von  = models.DateField()
@@ -1976,6 +1981,16 @@ class MietSollstellung(models.Model):
             models.CheckConstraint(
                 condition=Q(typ='miete') | (Q(summe_ust=0) & Q(lauf__isnull=True)),
                 name='ck_miet_ss_nebenford_ohne_ust_lauf',
+            ),
+            # Saldovortrag (4f-4a): hoechstens ein aktiver je Vertrag; nur steuerfrei (4f-5 lockert), nie aus einem Lauf.
+            models.UniqueConstraint(
+                fields=['mietvertrag'],
+                condition=Q(typ='saldovortrag', storniert_am__isnull=True),
+                name='uniq_miet_ss_saldovortrag_aktiv',
+            ),
+            models.CheckConstraint(
+                condition=~Q(typ='saldovortrag') | Q(umsatzsteuer_option=False, summe_ust=0, lauf__isnull=True),
+                name='ck_miet_ss_saldovortrag_steuerfrei',
             ),
             models.UniqueConstraint(
                 fields=['mahnung', 'typ'],

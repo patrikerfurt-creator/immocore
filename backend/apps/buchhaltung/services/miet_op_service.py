@@ -20,7 +20,7 @@ _NULL = Decimal('0.00')
 
 CSV_KOPF = [
     'OPOS-Nr', 'Vertragsnummer', 'Mieter', 'Einheit', 'Periode', 'Fällig am',
-    'Brutto', 'Bezahlt', 'Rest', 'Tage überfällig', 'Buchungsmethode',
+    'Brutto', 'Bezahlt', 'Rest', 'Tage überfällig', 'Buchungsmethode', 'Typ',
 ]
 
 
@@ -100,10 +100,10 @@ def offene_posten_csv(ergebnis: dict) -> str:
             p['opos_nr'], p['vertragsnummer'], p['mieter_name'], p['einheit_nr'],
             p['periode'].strftime('%m/%Y'), p['faellig_am'].strftime('%d.%m.%Y'),
             _komma(p['summe_brutto']), _komma(p['ist_betrag']), _komma(p['rest']),
-            p['tage_ueberfaellig'], p['buchungsmethode'],
+            p['tage_ueberfaellig'], p['buchungsmethode'], p['typ'],
         ])
     g = ergebnis['summe_gesamt']
     schreiber.writerow([
-        'Summe', '', '', '', '', '', _komma(g['summe_brutto']), _komma(g['ist_betrag']), _komma(g['rest']), '', '',
+        'Summe', '', '', '', '', '', _komma(g['summe_brutto']), _komma(g['ist_betrag']), _komma(g['rest']), '', '', '',
     ])
     return ausgabe.getvalue()
