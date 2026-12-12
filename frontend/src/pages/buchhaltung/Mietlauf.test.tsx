@@ -98,7 +98,10 @@ describe('Mietlauf — Zugang', () => {
     rendere()
     expect(screen.getByText(MIETLAUF_ZAHLUNG_HINWEIS)).toBeInTheDocument()
     expect(MIETLAUF_ZAHLUNG_HINWEIS).not.toMatch(/Stufe 4/)
-    expect(MIETLAUF_ZAHLUNG_HINWEIS).toContain('Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich')
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).toContain('Abgang und manuelle Buchungen sind für Mieterkonten nicht möglich')
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).toContain('Saldovortrag')
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).not.toContain('Abgang, Saldovortrag')
+    expect(MIETLAUF_ZAHLUNG_HINWEIS).not.toContain('folgt')
     expect(await screen.findByText('Bisherige Läufe')).toBeInTheDocument()
   })
 

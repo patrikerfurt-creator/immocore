@@ -6,6 +6,7 @@ import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 import { NebenforderungBadge } from './NebenforderungBadge'
+import { SaldovortragAbstimmungBox } from './MietSaldovortrag'
 
 export const MIETER_OP_MAHNHINWEIS =
   'Das Mahnwesen für Mieter gibt es unter „Mahnwesen Mieter“, es ist aber noch hinter einem Freigabe-Schalter (Steuerberater/Anwalt); bis zur Freigabe bitte manuell mahnen.'
@@ -136,6 +137,8 @@ export function MieterOffenePosten() {
         </div>
       )}
       {exportiert && <div className="text-xs text-green-700">CSV wurde erzeugt.</div>}
+
+      <SaldovortragAbstimmungBox objektId={objektId} />
 
       {opQuery.isError && (
         <div role="alert" className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-700 whitespace-pre-line">

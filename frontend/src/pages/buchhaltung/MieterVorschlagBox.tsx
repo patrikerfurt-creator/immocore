@@ -1,4 +1,5 @@
 import type { BankBuchung, BankBuchungTilgungsvorschau } from '../../types'
+import { SOLLSTELLUNG_TYP_LABEL } from './NebenforderungBadge'
 import { AMPEL_LABELS, ampelFuer, type Ampel } from './mieterVorschlag'
 
 const EUR = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
@@ -7,13 +8,6 @@ const AMPEL_KLASSEN: Record<Ampel, string> = {
   gruen: 'bg-green-100 text-green-800',
   gelb:  'bg-yellow-100 text-yellow-800',
   rot:   'bg-red-100 text-red-700',
-}
-
-const SOLLSTELLUNG_TYP_LABELS: Record<string, string> = {
-  miete:                   'Miete',
-  mahngebuehr:             'Mahngebühr',
-  verzugszinsen:           'Verzugszinsen',
-  ruecklastschriftgebuehr: 'Rücklastschriftgebühr',
 }
 
 export const VORSCHAU_HINWEIS =
@@ -72,7 +66,7 @@ function Tilgungsvorschau({ v }: { v: BankBuchungTilgungsvorschau }) {
                     </span>
                   )}
                 </td>
-                <td className="px-2 py-1">{SOLLSTELLUNG_TYP_LABELS[z.typ] ?? z.typ}</td>
+                <td className="px-2 py-1">{SOLLSTELLUNG_TYP_LABEL[z.typ] ?? z.typ}</td>
                 <td className="px-2 py-1">{periodeText(z.periode)}</td>
                 <td className="px-2 py-1 text-right tabular-nums">{EUR(z.rest)}</td>
                 <td className="px-2 py-1 text-right tabular-nums">

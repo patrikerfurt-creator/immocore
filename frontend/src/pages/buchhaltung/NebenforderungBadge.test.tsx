@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { NebenforderungBadge, istNebenforderungstyp, NEBENFORDERUNG_LABEL } from './NebenforderungBadge'
+import { NebenforderungBadge, istNebenforderungstyp, NEBENFORDERUNG_LABEL, SOLLSTELLUNG_TYP_LABEL } from './NebenforderungBadge'
 
 describe('NebenforderungBadge', () => {
   it('Klartext je Nebenforderungstyp', () => {
@@ -20,5 +20,14 @@ describe('NebenforderungBadge', () => {
     expect(container).toBeEmptyDOMElement()
     expect(istNebenforderungstyp('mahngebuehr')).toBe(true)
     expect(istNebenforderungstyp('miete')).toBe(false)
+  })
+
+  it('Saldovortrag: eigenes Label "Saldovortrag", keine Nebenforderung', () => {
+    expect(SOLLSTELLUNG_TYP_LABEL.saldovortrag).toBe('Saldovortrag')
+    expect(SOLLSTELLUNG_TYP_LABEL.miete).toBe('Miete')
+    expect(istNebenforderungstyp('saldovortrag')).toBe(false)
+    render(<NebenforderungBadge typ="saldovortrag" />)
+    expect(screen.getByTestId('saldovortrag-badge')).toHaveTextContent('Saldovortrag')
+    expect(screen.queryByTestId('nebenforderung-badge')).not.toBeInTheDocument()
   })
 })

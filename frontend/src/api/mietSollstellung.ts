@@ -110,6 +110,7 @@ export interface MietSollstellung {
   einheit_nr: string
   einheit_bezeichnung: string
   personenkonto_id: string
+  /** 'miete' | 'saldovortrag' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' */
   typ: string
   periode: string
   leistung_von: string
@@ -142,6 +143,8 @@ export interface MietSollstellung {
   gebuehr_kontoumsatz_id?: string | null
   grund_code?: string | null
   beleg_hinweis?: string | null
+  /** Stufe 4f-4: Altsystem-Beleg/-Stand eines Saldovortrags (typ 'saldovortrag'). */
+  vortrag_referenz?: string | null
 }
 
 export interface MietLaufFilter {

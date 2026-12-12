@@ -7,8 +7,15 @@ import { AxiosError } from 'axios'
 import { MieterOffenePosten, MIETER_OP_MAHNHINWEIS, MIETER_OP_MAHNLINK_TEXT, MIETER_GUTHABEN_WARNUNG } from './MieterOffenePosten'
 import { mietZahlungApi } from '../../api/mietZahlung'
 import type { MietGuthabenUebersicht, MietOffenePostenAntwort } from '../../api/mietZahlung'
+import { mietSaldovortragApi } from '../../api/mietSaldovortrag'
 import { useObjektStore } from '../../stores/objekt'
 
+vi.mock('../../api/mietSaldovortrag', () => ({
+  mietSaldovortragApi: {
+    liste: vi.fn().mockResolvedValue({ abstimmung: { anzahl: 0, summe_miete: '0.00', summe_nk: '0.00', summe_gesamt: '0.00', summe_buchungen_90080: null, abweichung: null }, saldovortraege: [] }),
+    vorschau: vi.fn(), anlegen: vi.fn(),
+  },
+}))
 vi.mock('../../api/mietZahlung', () => ({
   mietZahlungApi: {
     offenePosten: vi.fn(),
@@ -18,6 +25,8 @@ vi.mock('../../api/mietZahlung', () => ({
 }))
 
 const api = vi.mocked(mietZahlungApi)
+const svApi = vi.mocked(mietSaldovortragApi)
+const ABST_LEER = { anzahl: 0, summe_miete: '0.00', summe_nk: '0.00', summe_gesamt: '0.00', summe_buchungen_90080: null, abweichung: null }
 
 const OP: MietOffenePostenAntwort = {
   objekt_id: 'o1', stichtag: '2026-12-10', nur_ueberfaellig: false,
@@ -60,6 +69,7 @@ beforeEach(() => {
   useObjektStore.setState({ selectedId: 'o1', selectedName: 'Haus', selectedNummer: 'H1', selectedTyp: 'ZH' })
   api.offenePosten.mockResolvedValue(OP)
   api.guthabenUebersicht.mockResolvedValue(GUTHABEN)
+  svApi.liste.mockResolvedValue({ abstimmung: ABST_LEER, saldovortraege: [] })
 })
 
 afterEach(() => {
@@ -67,6 +77,26 @@ afterEach(() => {
 })
 
 describe('MieterOffenePosten', () => {
+  it('zeigt die Abstimmung der Saldovorträge des Objekts, wenn es aktive Vorträge gibt', async () => {
+    svApi.liste.mockResolvedValue({
+      abstimmung: {
+        anzahl: 2, summe_miete: '2000.00', summe_nk: '300.00', summe_gesamt: '2300.00',
+        summe_buchungen_90080: '2300.00', abweichung: '0.00',
+      },
+      saldovortraege: [],
+    })
+    rendere()
+    expect(await screen.findByTestId('sv-abstimmung')).toBeInTheDocument()
+    expect(svApi.liste).toHaveBeenCalledWith({ objekt: 'o1' })
+    expect(screen.getByTestId('sv-abst-gesamt')).toHaveTextContent('2.300,00')
+  })
+
+  it('ohne Saldovorträge keine Abstimmungsbox', async () => {
+    rendere()
+    expect(await screen.findByText('OPOS-M-0001')).toBeInTheDocument()
+    expect(screen.queryByTestId('sv-abstimmung')).not.toBeInTheDocument()
+  })
+
   it('lädt mit Stichtag heute und zeigt Tabelle, Summen je Mieter und Gesamtsumme', async () => {
     rendere()
     expect(await screen.findByText('OPOS-M-0001')).toBeInTheDocument()

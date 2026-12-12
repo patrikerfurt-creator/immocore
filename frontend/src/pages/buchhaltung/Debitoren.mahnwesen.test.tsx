@@ -12,6 +12,12 @@ import { mietSollstellungApi } from '../../api/mietSollstellung'
 import { mietMahnwesenApi, type MietMahnung } from '../../api/mietMahnwesen'
 import type { PersonenkontoSaldo } from '../../types'
 
+vi.mock('../../api/mietSaldovortrag', () => ({
+  mietSaldovortragApi: {
+    liste: vi.fn().mockResolvedValue({ abstimmung: { anzahl: 0, summe_miete: '0.00', summe_nk: '0.00', summe_gesamt: '0.00', summe_buchungen_90080: null, abweichung: null }, saldovortraege: [] }),
+    vorschau: vi.fn(), anlegen: vi.fn(),
+  },
+}))
 vi.mock('../../api/buchhaltung', () => ({
   buchhaltungApi: { personenkontenMitSaldo: vi.fn(), kontoauszug: vi.fn(), konten: vi.fn() },
 }))

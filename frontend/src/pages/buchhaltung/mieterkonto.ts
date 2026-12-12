@@ -1,8 +1,12 @@
 import type { PersonenkontoSaldo } from '../../types'
 
-/** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten weiterhin gesperrt sind (Zahlungseingang ist möglich). */
+/** Tooltip/Text für alle buchenden Aktionen, die bei Mieterkonten weiterhin gesperrt sind (Zahlungseingang und Saldovortrag sind möglich). */
 export const MIETERKONTO_HINWEIS =
-  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.'
+  'Abgang und manuelle Buchungen sind für Mieterkonten nicht möglich. Den Saldovortrag (Altbestand) übernehmen Sie bei steuerfreien Verträgen am Mieterkonto über „Saldovortrag“. SEPA-Lastschrift ist unter „Mieter-Lastschrift“, das Mahnwesen unter „Mahnwesen Mieter“ möglich.'
+
+/** Hinweis im WEG-Saldovortrag-Dialog (Dialogbuchhaltung): Mieterkonten sind dort nicht wählbar. */
+export const SAVO_MIETER_HINWEIS =
+  'Dieser Saldovortrag gilt für Eigentümerkonten. Den Saldovortrag für Mieter (Altbestand offener Mieten, steuerfreie Verträge) übernehmen Sie am Mieterkonto: Debitoren, Mieterkonto öffnen, „Saldovortrag“.'
 
 export type DebitorenartFilter = 'alle' | 'eigentuemer' | 'mieter'
 export type MieterUstFilter = 'alle' | 'steuerfrei' | 'steuerpflichtig'

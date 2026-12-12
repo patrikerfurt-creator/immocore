@@ -11,6 +11,7 @@ import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import { NebenforderungBadge } from './NebenforderungBadge'
 import { MieterMahnhistorie } from './MieterMahnhistorie'
+import { SaldovortragAktion, SaldovortragBox } from './MietSaldovortrag'
 import {
   GuthabenVerrechnenDialog, RuecklastschriftDialog, RuecklastschriftGebuehrDialog, ZahlungBegruendungDialog,
   ZahlungErfassenDialog,
@@ -429,6 +430,7 @@ export function KontoauszugView({
               Zahlung erfassen
             </Button>
           )}
+          {mieterkonto && <SaldovortragAktion konto={konto} />}
           <Button
             variant="secondary"
             size="sm"
@@ -522,6 +524,8 @@ export function KontoauszugView({
           </div>
         </div>
       </div>
+
+      {mieterkonto && <SaldovortragBox konto={konto} />}
 
       {mieterkonto && <MieterMahnhistorie konto={konto} />}
 

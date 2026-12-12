@@ -122,7 +122,7 @@ export interface MietOffenerPosten {
   rest: string
   tage_ueberfaellig: number
   buchungsmethode: Buchungsmethode
-  /** Stufe 4d: 'miete' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr'; optional für ältere Antworten/Mocks. */
+  /** 'miete' | 'saldovortrag' (Stufe 4f-4) | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' (Stufe 4d); optional für ältere Antworten/Mocks. */
   typ?: string
 }
 

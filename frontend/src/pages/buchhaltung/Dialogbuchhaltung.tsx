@@ -6,7 +6,7 @@ import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { useObjektStore } from '../../stores/objekt'
 import { Button } from '../../components/ui/Button'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
-import { istMieterkonto } from './mieterkonto'
+import { SAVO_MIETER_HINWEIS, istMieterkonto } from './mieterkonto'
 import type {
   Konto, Buchungsart, PersonenkontoSaldo, Kreditor, KreditorOP, Wirtschaftsjahr,
 } from '../../types'
@@ -750,6 +750,9 @@ export function Dialogbuchhaltung() {
           {/* ── Saldovortrag (BA 99) — gegen 90080, Soll/Haben-Wahl, mehrere Abrechnungsarten ── */}
           {istSavo && (
             <div>
+              <p className="mb-4 rounded border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900" data-testid="savo-mieter-hinweis">
+                {SAVO_MIETER_HINWEIS}
+              </p>
               {/* Personenkonto */}
               <div className="mb-5">
                 <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">Personenkonto *</label>

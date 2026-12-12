@@ -431,7 +431,7 @@ export interface KontoauszugPosition {
   /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung und ggf. der Lastschriftlauf. */
   quelle?: 'manuell' | 'ebanking' | 'lastschrift'
   lastschrift_lauf_id?: string | null
-  /** Nur Sollstellungszeilen von Mieterkonten: 'miete' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr'. */
+  /** Nur Sollstellungszeilen von Mieterkonten: 'miete' | 'saldovortrag' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr'. */
   sollstellungs_typ?: string
 }
 
@@ -631,7 +631,7 @@ export interface BankBuchungMieterAlternative {
 export interface BankBuchungTilgungsZeile {
   sollstellung_id: string
   opos_nr: string
-  typ: 'miete' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' | string
+  typ: 'miete' | 'saldovortrag' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' | string
   periode: string
   faellig_am: string
   rest: string

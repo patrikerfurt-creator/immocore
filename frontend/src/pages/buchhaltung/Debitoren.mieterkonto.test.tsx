@@ -7,6 +7,12 @@ import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import type { PersonenkontoSaldo } from '../../types'
 
+vi.mock('../../api/mietSaldovortrag', () => ({
+  mietSaldovortragApi: {
+    liste: vi.fn().mockResolvedValue({ abstimmung: { anzahl: 0, summe_miete: '0.00', summe_nk: '0.00', summe_gesamt: '0.00', summe_buchungen_90080: null, abweichung: null }, saldovortraege: [] }),
+    vorschau: vi.fn(), anlegen: vi.fn(),
+  },
+}))
 vi.mock('../../api/buchhaltung', () => ({
   buchhaltungApi: {
     personenkontenMitSaldo: vi.fn(),
@@ -29,7 +35,7 @@ const mockAuszug = vi.mocked(buchhaltungApi.kontoauszug)
 const mockBA = vi.mocked(buchhaltungApi.verfuegbareForderungsarten)
 
 const HINWEIS =
-  'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.'
+  'Abgang und manuelle Buchungen sind für Mieterkonten nicht möglich. Den Saldovortrag (Altbestand) übernehmen Sie bei steuerfreien Verträgen am Mieterkonto über „Saldovortrag“. SEPA-Lastschrift ist unter „Mieter-Lastschrift“, das Mahnwesen unter „Mahnwesen Mieter“ möglich.'
 
 function konto(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
   return {

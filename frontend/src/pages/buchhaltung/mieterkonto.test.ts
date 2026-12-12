@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto } from './mieterkonto'
+import { MIETERKONTO_HINWEIS, SAVO_MIETER_HINWEIS, filtereDebitoren, istMieterkonto } from './mieterkonto'
 import type { PersonenkontoSaldo } from '../../types'
 
 function zeile(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
@@ -27,11 +27,20 @@ describe('istMieterkonto', () => {
     expect(istMieterkonto({})).toBe(false)
   })
 
-  it('Hinweistext nennt die weiterhin gesperrten Aktionen (Zahlungseingang ist möglich)', () => {
+  it('Hinweistext nennt die weiterhin gesperrten Aktionen (Zahlungseingang und Saldovortrag sind möglich)', () => {
     expect(MIETERKONTO_HINWEIS).toBe(
-      'Abgang, Saldovortrag und manuelle Buchungen sind für Mieterkonten nicht möglich; SEPA-Lastschrift ist unter „Mieter-Lastschrift“ möglich, das Mahnwesen folgt.',
+      'Abgang und manuelle Buchungen sind für Mieterkonten nicht möglich. Den Saldovortrag (Altbestand) übernehmen Sie bei steuerfreien Verträgen am Mieterkonto über „Saldovortrag“. SEPA-Lastschrift ist unter „Mieter-Lastschrift“, das Mahnwesen unter „Mahnwesen Mieter“ möglich.',
     )
     expect(MIETERKONTO_HINWEIS).not.toMatch(/Stufe 4/)
+    // Veraltete Aussagen sind weg: Saldovortrag ist nicht mehr gesperrt, das Mahnwesen folgt nicht mehr.
+    expect(MIETERKONTO_HINWEIS).not.toContain('Abgang, Saldovortrag')
+    expect(MIETERKONTO_HINWEIS).not.toContain('folgt')
+  })
+
+  it('WEG-Saldovortrag-Hinweis verweist auf den Ort des Mieter-Saldovortrags', () => {
+    expect(SAVO_MIETER_HINWEIS).toContain('Eigentümerkonten')
+    expect(SAVO_MIETER_HINWEIS).toContain('am Mieterkonto')
+    expect(SAVO_MIETER_HINWEIS).toContain('„Saldovortrag“')
   })
 })
 
