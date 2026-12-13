@@ -1,0 +1,903 @@
+"""
+Umsatzsteuer-Voranmeldung ZH/SEV (Stufe 5a-1) — AUSWERTUNG, rein lesend.
+
+Dieses Modul schreibt nichts: keine Buchung, kein Modell, keine Migration. Es wertet das Hauptbuch
+(``Buchung``) eines oder mehrerer Mietobjekte fuer einen Voranmeldungszeitraum aus und liefert die
+Zahlen der Umsatzsteuer-Voranmeldung als BEITRAG der Objekte (kein ELSTER, keine Gesamt-UStVA des
+Unternehmers: es gibt kein Modell "Steuerpflichtiger"; mehrere Objekte werden nur summiert).
+
+Aufbau (eine Funktion = eine Aufgabe):
+
+* ``werte_aus``                  Einstieg: prueft Eingaben, liest, klassifiziert, stimmt ab -> ``UStAuswertung``.
+* ``ust_voranmeldung_csv``       CSV-Text (Semikolon, Betraege mit Komma; ohne BOM) einer Auswertung.
+
+Datenquelle und Klassifikation (Design 5a, Abschnitt 1)
+-------------------------------------------------------
+Alle ``Buchung`` der Objekte mit Buchungsdatum im Zeitraum und ``status != 'entwurf'``. NICHT
+``exclude(status='storniert')``: Miet-Stornos setzen das Original nicht auf 'storniert', und der generische
+Storno (BuchungViewSet.stornieren) setzt es zwar, kopiert aber den Steuerschluessel nicht. Jeder Storno
+saldiert sich ueber seine Gegenbuchung (Beine vertauscht, Datum des Stornos). Eine Gegenbuchung ohne eigenen
+Steuerschluessel erbt Schluessel und Satz ihres Originals (``storno_von``).
+
+Vorzeichen: es gibt keine negativen Betraege. Am Sachkonto-Bein (das andere Bein ist das Personenkonto mit
+``soll_konto``/``haben_konto`` = None): Haben = +, Soll = -. Das USt-Konto (1776 bzw. das ``ust_konto`` der
+Sollstellungspositionen) liefert die Umsatzsteuer, jedes andere Sachkonto die Bemessungsgrundlage;
+gruppiert wird nach (steuer_kz, ust_satz).
+
+Zeitliche Zuordnung (kein eigener Periodenschluessel): maßgeblich ist das Buchungsdatum — bei der
+Soll-Methode ``leistung_von`` der Sollstellung, bei der Ist-Methode Zahlungs- bzw. Verrechnungsdatum
+(Lastschrift: Faelligkeit), bei Stornos/Ruecklastschriften das Datum der Gegenbuchung.
+"""
+from __future__ import annotations
+
+import csv
+import io
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from typing import Optional
+
+from django.core.exceptions import ValidationError
+
+from apps.buchhaltung.services import miet_sollstellung_service as ss_service
+from apps.buchhaltung.services.miet_sollstellung_service import KONTO_UST, MIETOBJEKT_TYPEN, monatsende
+
+D = Decimal
+_CENT = D('0.01')
+_NULL = D('0.00')
+_HUNDERT = D('100')
+
+KONTO_VORSTEUER = '1576'
+
+STEUER_KZ_PFLICHTIG = 'ust_pflichtig'
+STEUER_KZ_FREI = 'ust_frei_4_12'
+STEUER_KZ_NICHT_STEUERBAR = ss_service.STEUER_KZ_NICHT_STEUERBAR
+_BEKANNTE_SCHLUESSEL = ('', STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI, STEUER_KZ_NICHT_STEUERBAR)
+
+STATUS_OK, STATUS_WARNUNG, STATUS_FEHLER = 'ok', 'warnung', 'fehler'
+
+# ---------------------------------------------------------------------------
+# Kennzahlen-Zuordnung (Kz) — gegen das UStVA-Formular des Anmeldejahres pruefen!
+# ---------------------------------------------------------------------------
+# Kz-Zuordnung: gegen UStVA-Formular des Anmeldejahres prüfen.
+# Die Kennzahlen aendern sich von Jahr zu Jahr geringfuegig (Formular-Version). Diese Tabelle ist die
+# EINZIGE Stelle im Code, die Kz-Nummern kennt; vor jeder Nutzung fuer ein neues Anmeldejahr
+# gegen UStVA-Formular des Anmeldejahres prüfen (Steuerberater / BMF).
+KZ_BMG_SATZ = {D('19'): '81', D('7'): '86'}          # Bemessungsgrundlage (volle Euro) je Steuersatz
+KZ_ANDERE_SAETZE = '35/36'                            # 35 = Bemessungsgrundlage, 36 = Steuer (andere Saetze)
+KZ_STEUERFREI = '48'                                  # steuerfreie Umsaetze ohne Vorsteuerabzug (§ 4 Nr. 12 UStG)
+KZ_VORSTEUER = '66'                                   # Vorsteuerbetraege aus Rechnungen anderer Unternehmer
+KZ_VERBLEIBEND = '83'                                 # verbleibende USt-Vorauszahlung (hier: Beitrag des Objekts)
+KZ_BEZEICHNUNG = {
+    '81': 'Lieferungen und sonstige Leistungen zu 19 % (Bemessungsgrundlage)',
+    '86': 'Lieferungen und sonstige Leistungen zu 7 % (Bemessungsgrundlage)',
+    KZ_ANDERE_SAETZE: 'Lieferungen und sonstige Leistungen zu anderen Steuersätzen (Bemessungsgrundlage / Steuer)',
+    KZ_STEUERFREI: 'Steuerfreie Umsätze ohne Vorsteuerabzug (§ 4 Nr. 12 UStG, Vermietung)',
+    KZ_VORSTEUER: 'Abziehbare Vorsteuerbeträge aus Rechnungen anderer Unternehmer',
+    KZ_VERBLEIBEND: 'Beitrag des Objekts zur verbleibenden USt-Vorauszahlung (USt - Vorsteuer)',
+}
+
+HINWEIS_KZ_FORMULAR = (
+    'Die Kennzahlen-Zuordnung (Kz 81, 86, 35/36, 48, 66, 83) ist in der Konstanten-Tabelle des Service hinterlegt '
+    'und vor Nutzung gegen das UStVA-Formular des Anmeldejahres zu prüfen.'
+)
+HINWEIS_KZ66 = 'Vorsteuer (Kz 66): bis Stufe 5b nicht erfasst — der Wert 0,00 bedeutet „nicht ermittelt“, nicht „keine Vorsteuer“.'
+HINWEIS_KZ83 = (
+    'Kz 83 ist nur der Beitrag dieses Objekts (Umsatzsteuer abzüglich erfasster Vorsteuer). Die Gesamt-Voranmeldung '
+    'des Unternehmers (weitere Umsätze, Vorsteuer aus anderen Quellen, Sondervorauszahlung) ist hier nicht abgebildet.'
+)
+HINWEIS_13B = (
+    'Umsätze und Vorsteuer nach § 13b UStG (Leistungsempfänger schuldet die Steuer; u. a. Kz 46/47, 84/85, 67) '
+    'werden nicht ermittelt.'
+)
+HINWEIS_KZ39 = (
+    'Dauerfristverlängerung: Kz 39 (Anrechnung der Sondervorauszahlung) wird nicht ermittelt; ob eine '
+    'Dauerfristverlängerung besteht, ist im System nicht hinterlegt.'
+)
+HINWEIS_J2 = 'rechtlich ungeklärt (J2, Steuerberater)'
+HINWEIS_J2_TEXT = (
+    'Rechnerische Umsatzsteuer auf Vorauszahlungen und Guthaben steuerpflichtiger Verträge zum Stichtag. Sie ist '
+    f'NICHT in den Kennzahlen enthalten — {HINWEIS_J2}.'
+)
+HINWEIS_PARAGRAPH_20 = (
+    'Ist-Versteuerung (§ 20 UStG): die Voraussetzungen (Antrag/Genehmigung bzw. gesetzliche Grenzen) sind '
+    'Sache des Unternehmers und werden hier nicht geprüft.'
+)
+OFFENE_FRAGEN_STEUERBERATER = (
+    'S1: Gehört der Altbestand eines Saldovortrags (steuerfrei) im Zahlungsmonat in Kz 48?',
+    'S2: Wird das Storno einer Sollstellung (Soll-Versteuerung) im Zeitraum des Stornos oder des Ursprungs berücksichtigt?',
+    'S3: Wird die Umsatzsteuer-Minderung einer Rücklastschrift (Ist-Versteuerung) im Zeitraum des Rücklastschrift-Datums gemeldet?',
+    'S4: Entsteht die Ist-USt einer Lastschrift zum Fälligkeitsdatum oder zur Gutschrift (J10)?',
+    'S5: Sind Nebenforderungen (Mahngebühr, Verzugszinsen, Rücklastschriftgebühr) nicht steuerbar (M15)?',
+    'S6: Gehören steuerfreie Umsätze von Objekten „ohne Steuer“ desselben Unternehmers in Kz 48?',
+    'J2: Entsteht Umsatzsteuer schon auf Vorauszahlungen/Guthaben (Ist) bzw. auf Zahlungen vor Leistungsbeginn (Soll)?',
+)
+
+
+# ---------------------------------------------------------------------------
+# Ergebnis
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class UStZeile:
+    """Eine Zeile der Auswertung. ``art``: 'kennzahl' | 'davon' | 'beitrag' | 'info'.
+
+    ``bemessungsgrundlage`` ist bei Kennzahlen auf volle Euro abgerundet (wie im Formular),
+    ``bemessungsgrundlage_exakt`` die Cent-Summe. ``steuer`` ist die GEBUCHTE Umsatzsteuer (Cent);
+    ``steuer_elster`` die aus der abgerundeten Bemessungsgrundlage gerechnete Steuer (nur Information).
+    """
+    kz: str
+    bezeichnung: str
+    art: str
+    bemessungsgrundlage: Optional[Decimal]
+    bemessungsgrundlage_exakt: Optional[Decimal]
+    steuer: Optional[Decimal]
+    steuer_elster: Optional[Decimal]
+    ust_satz: Optional[Decimal]
+    quelle: str
+
+
+@dataclass(frozen=True)
+class UStAbstimmung:
+    """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, erst Stufe 5a-2); ``status``: ok|warnung|fehler."""
+    nummer: int
+    kennung: str
+    titel: str
+    status: str
+    text: str
+    betrag: Optional[Decimal] = None
+
+
+@dataclass(frozen=True)
+class UStJ2Zeile:
+    """Rechnerische USt auf Vorauszahlung/Guthaben je Vertrag (Hinweisblock J2, nicht in den Kennzahlen)."""
+    objekt_id: object
+    objekt: str
+    mietvertrag_id: object
+    vertragsnummer: str
+    mieter: str
+    art: str                    # 'guthaben' | 'vorauszahlung_kuenftige_sollstellung'
+    ust_satz: Decimal
+    brutto: Decimal
+    rechnerische_ust: Decimal
+
+
+@dataclass(frozen=True)
+class UStJ2Block:
+    """J2-Hinweisblock (Option A): Ist und Soll getrennt, je Vertrag, Stichtag = Ende des Zeitraums."""
+    stichtag: date
+    hinweis: str
+    ist: tuple
+    soll: tuple
+    summe_ust_ist: Decimal
+    summe_ust_soll: Decimal
+
+
+@dataclass(frozen=True)
+class UStAuswertung:
+    """Ergebnis von ``werte_aus`` (unveraenderlich)."""
+    objekte: tuple
+    von: date
+    bis: date
+    zeitraum_art: str                       # 'monat' | 'quartal'
+    zeilen: tuple
+    abstimmungen: tuple
+    nachmeldungen: tuple                    # Platzhalter (Abstimmung 6, kommt mit Stufe 5a-2): hier immer leer
+    j2: UStJ2Block
+    hinweise: tuple
+    warnungen: tuple
+    offene_fragen: tuple
+    frist: date                             # Abgabefrist 10. Folgemonat (nur Anzeige)
+    frist_dauerfristverlaengerung: date     # +1 Monat (nur Anzeige)
+
+    def als_dict(self) -> dict:
+        """Dict mit Decimal-/date-Werten (die REST-Schicht serialisiert)."""
+        return _tupel_zu_listen(asdict(self))
+
+
+def _tupel_zu_listen(wert):
+    if isinstance(wert, dict):
+        return {k: _tupel_zu_listen(v) for k, v in wert.items()}
+    if isinstance(wert, (list, tuple)):
+        return [_tupel_zu_listen(v) for v in wert]
+    return wert
+
+
+# ---------------------------------------------------------------------------
+# Kleine Helfer
+# ---------------------------------------------------------------------------
+
+def _auf_cent(betrag: Decimal) -> Decimal:
+    return betrag.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _volle_euro(betrag: Decimal) -> Decimal:
+    """Auf volle Euro abgerundet (Richtung 0), als Betrag mit zwei Nachkommastellen."""
+    return betrag.to_integral_value(rounding=ROUND_DOWN).quantize(_CENT)
+
+
+def _satz_text(satz: Optional[Decimal]) -> str:
+    return 'ohne Satz' if satz is None else f'{satz.normalize():f} %'
+
+
+def _satz_reihenfolge(satz: Optional[Decimal]) -> tuple:
+    """19 % (Kz 81) zuerst, dann 7 % (Kz 86), dann die uebrigen Saetze aufsteigend, ohne Satz zuletzt."""
+    if satz is None:
+        return (3, D('0'))
+    return ({D('19'): 0, D('7'): 1}.get(satz, 2), satz)
+
+
+def _kz_fuer_satz(satz: Optional[Decimal]) -> str:
+    return KZ_BMG_SATZ.get(satz, KZ_ANDERE_SAETZE) if satz is not None else KZ_ANDERE_SAETZE
+
+
+def _naechster_monatserster(tag: date) -> date:
+    return date(tag.year + (tag.month == 12), tag.month % 12 + 1, 1)
+
+
+# ---------------------------------------------------------------------------
+# Eingaben pruefen
+# ---------------------------------------------------------------------------
+
+def _pruefe_objekte(objekte) -> list:
+    """Dedupliziert, nur ZH/SEV (WEG -> Fehler), mindestens ein Objekt."""
+    gesehen, ergebnis = set(), []
+    for objekt in objekte or ():
+        if objekt.pk in gesehen:
+            continue
+        gesehen.add(objekt.pk)
+        if objekt.objekt_typ not in MIETOBJEKT_TYPEN:
+            raise ValidationError(
+                f'Die Umsatzsteuer-Voranmeldung gibt es nur für ZH- und SEV-Objekte — '
+                f'„{objekt.bezeichnung}“ ist ein WEG-Objekt.'
+            )
+        ergebnis.append(objekt)
+    if not ergebnis:
+        raise ValidationError('Mindestens ein Objekt ist erforderlich.')
+    return ergebnis
+
+
+def _pruefe_zeitraum(von, bis) -> str:
+    """Monat oder Kalenderquartal (Monatserster bis Monatsletzter, ein Jahr); liefert 'monat' | 'quartal'."""
+    if not isinstance(von, date) or not isinstance(bis, date):
+        raise ValidationError('von und bis müssen Datumswerte sein.')
+    if von.day != 1:
+        raise ValidationError('Der Zeitraum muss mit einem Monatsersten beginnen (von).')
+    if bis != monatsende(bis):
+        raise ValidationError('Der Zeitraum muss mit einem Monatsletzten enden (bis).')
+    if bis < von:
+        raise ValidationError('bis darf nicht vor von liegen.')
+    if von.year != bis.year:
+        raise ValidationError('Der Zeitraum darf den Jahreswechsel nicht überschreiten (Monat oder Quartal eines Kalenderjahres).')
+    monate = bis.month - von.month + 1
+    if monate == 1:
+        return 'monat'
+    if monate == 3 and von.month in (1, 4, 7, 10):
+        return 'quartal'
+    raise ValidationError(
+        'Der Zeitraum muss ein Kalendermonat oder ein Kalenderquartal sein '
+        '(Jan–Mär, Apr–Jun, Jul–Sep, Okt–Dez).'
+    )
+
+
+def _ust_kontonummern(objekte) -> frozenset:
+    """1776 plus die USt-Konten der Sollstellungspositionen dieser Objekte."""
+    from apps.buchhaltung.models import MietSollstellungPosition
+
+    nummern = set(
+        MietSollstellungPosition.objects.filter(sollstellung__objekt__in=objekte, ust_konto__isnull=False)
+        .values_list('ust_konto__kontonummer', flat=True).distinct()
+    )
+    nummern.add(KONTO_UST)
+    return frozenset(nummern)
+
+
+# ---------------------------------------------------------------------------
+# Klassifikation der Buchungen
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _Summen:
+    """Sammelstand der Klassifikation (intern, veraenderlich)."""
+    bmg: dict = field(default_factory=dict)             # (steuer_kz, satz) -> Betrag
+    ust: dict = field(default_factory=dict)             # satz -> gebuchte USt (nur ust_pflichtig)
+    ust_n: dict = field(default_factory=dict)           # satz -> Anzahl USt-Buchungen
+    ust_gesamt: Decimal = _NULL                         # gesamte Bewegung auf USt-Konten
+    ust_ohne_schluessel: Decimal = _NULL
+    ust_ohne_schluessel_n: int = 0
+    vorsteuer_1576: Decimal = _NULL
+    erloes_ohne_schluessel: Decimal = _NULL
+    erloes_ohne_schluessel_n: int = 0
+    unbekannter_schluessel_n: int = 0
+    fremd_n: int = 0                                    # Buchungen mit Schluessel ohne Nebenbuch-Bezug
+    fremd_betrag: Decimal = _NULL
+    fremd_ust_n: int = 0                                # davon auf USt-Konten (fuer Abstimmung 4)
+    ss_haupt: Decimal = _NULL                           # USt-Bewegung der Buchungen mit miet_sollstellung
+    ss_gegen: Decimal = _NULL                           # davon Gegenbuchungen
+    z_haupt: Decimal = _NULL                            # USt-Bewegung der Buchungen mit miet_zahlung
+    z_gegen: dict = field(default_factory=dict)         # original_id -> Betrag (Gegenbuchungen, mit Vorzeichen)
+    kz48: list = field(default_factory=list)            # (Basis-Id, Betrag) steuerfreie Erloesbeine
+
+
+def _addiere(mapping: dict, schluessel, betrag: Decimal) -> None:
+    mapping[schluessel] = mapping.get(schluessel, _NULL) + betrag
+
+
+def _schluessel(b) -> tuple:
+    """(steuer_kz, ust_satz) der Buchung; eine Gegenbuchung ohne Schluessel erbt ihn vom Original."""
+    kz, satz = b.steuer_kz or '', b.ust_satz
+    if not kz and b.storno_von_id is not None:
+        original = b.storno_von
+        kz = original.steuer_kz or ''
+        if satz is None:
+            satz = original.ust_satz
+    return kz, satz
+
+
+def _hat_nebenbuch_bezug(b) -> bool:
+    if b.miet_sollstellung_id or b.miet_zahlung_id:
+        return True
+    original = b.storno_von if b.storno_von_id is not None else None
+    return original is not None and bool(original.miet_sollstellung_id or original.miet_zahlung_id)
+
+
+def _beine(b) -> list:
+    """Sachkonto-Beine der Buchung als [(Vorzeichen, Konto)]: Haben +1, Soll -1."""
+    beine = []
+    if b.haben_konto_id is not None:
+        beine.append((1, b.haben_konto))
+    if b.soll_konto_id is not None:
+        beine.append((-1, b.soll_konto))
+    return beine
+
+
+def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
+    """Ein Durchlauf ueber alle Buchungen des Zeitraums (ohne Entwuerfe); sammelt alle Summen."""
+    s = _Summen()
+    for b in buchungen:
+        kz, satz = _schluessel(b)
+        beine = _beine(b)
+        ust_beine = [(v, k) for v, k in beine if k.kontonummer in ust_konten]
+        vorsteuer_beine = [(v, k) for v, k in beine if k.kontonummer == KONTO_VORSTEUER]
+        for v, _k in vorsteuer_beine:
+            s.vorsteuer_1576 += v * b.betrag
+        if kz not in _BEKANNTE_SCHLUESSEL:
+            s.unbekannter_schluessel_n += 1
+        bezug = _hat_nebenbuch_bezug(b)
+        if kz and not bezug:
+            s.fremd_n += 1
+            s.fremd_betrag += b.betrag
+            if ust_beine:
+                s.fremd_ust_n += 1
+
+        if ust_beine:
+            bewegung = sum((v * b.betrag for v, _k in ust_beine), _NULL)
+            s.ust_gesamt += bewegung
+            if kz == STEUER_KZ_PFLICHTIG:
+                _addiere(s.ust, satz, bewegung)
+                s.ust_n[satz] = s.ust_n.get(satz, 0) + 1
+            else:
+                s.ust_ohne_schluessel += bewegung
+                s.ust_ohne_schluessel_n += 1
+            if b.miet_sollstellung_id:
+                s.ss_haupt += bewegung
+                if b.storno_von_id is not None:
+                    s.ss_gegen += bewegung
+            elif b.miet_zahlung_id:
+                s.z_haupt += bewegung
+                if b.storno_von_id is not None:
+                    s.z_gegen[b.storno_von_id] = s.z_gegen.get(b.storno_von_id, _NULL) + bewegung
+            continue
+        if vorsteuer_beine:
+            continue
+
+        # Bemessungsgrundlage: ein Sachkonto-Bein (Mieter-Pfad). Zwei Sachkonten = Fremdbuchung bzw. generischer
+        # Storno: Bilanzkonten (Klasse 0/1: Bank, Forderungen, ...) sind Gegenkonto und zaehlen nicht.
+        if len(beine) == 2:
+            beine = [(v, k) for v, k in beine if not k.kontonummer.startswith(('0', '1'))]
+        bewegung = sum((v * b.betrag for v, _k in beine), _NULL)
+        if not beine:
+            continue
+        if kz in (STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI, STEUER_KZ_NICHT_STEUERBAR):
+            gruppe = (kz, satz if kz == STEUER_KZ_PFLICHTIG else None)
+            _addiere(s.bmg, gruppe, bewegung)
+            if kz == STEUER_KZ_FREI:
+                s.kz48.append((b.storno_von_id or b.id, bewegung))
+        elif not kz and any(k.kontonummer.startswith('4') for _v, k in beine):
+            s.erloes_ohne_schluessel += bewegung
+            s.erloes_ohne_schluessel_n += 1
+    return s
+
+
+def _saldovortrag_anteil(summen: _Summen) -> Decimal:
+    """Teil der steuerfreien Erloese (Kz 48), der aus der Zahlung eines Saldovortrags stammt (Ist-Methode).
+
+    Die Zuordnung laeuft ueber ``MietZahlungZuordnung.buchung_netto`` -> ``sollstellung.typ``; eine
+    Gegenbuchung zaehlt ueber ihr Original (``storno_von``) mit.
+    """
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    if not summen.kz48:
+        return _NULL
+    basis_ids = {basis for basis, _betrag in summen.kz48}
+    sv_ids = set(
+        MietZahlungZuordnung.objects.filter(buchung_netto_id__in=basis_ids, sollstellung__typ=ss_service.TYP_SALDOVORTRAG)
+        .values_list('buchung_netto_id', flat=True)
+    )
+    return sum((betrag for basis, betrag in summen.kz48 if basis in sv_ids), _NULL)
+
+
+# ---------------------------------------------------------------------------
+# Zeilen (Kennzahlen)
+# ---------------------------------------------------------------------------
+
+def _zeilen_bemessung(summen: _Summen) -> list:
+    """Kz 81 / 86 (immer) und 35/36 (je abweichendem Satz) aus den Gruppen 'ust_pflichtig'."""
+    saetze = {satz for (kz, satz) in summen.bmg if kz == STEUER_KZ_PFLICHTIG} | set(summen.ust)
+    saetze |= {D('19'), D('7')}
+    zeilen = []
+    for satz in sorted(saetze, key=_satz_reihenfolge):
+        kz = _kz_fuer_satz(satz)
+        bmg = summen.bmg.get((STEUER_KZ_PFLICHTIG, satz), _NULL)
+        steuer = summen.ust.get(satz, _NULL)
+        bmg_euro = _volle_euro(bmg)
+        elster = _auf_cent(bmg_euro * satz / _HUNDERT) if satz is not None else None
+        if kz == KZ_ANDERE_SAETZE:
+            bez = f'{KZ_BEZEICHNUNG[kz]} — {_satz_text(satz)}'
+        else:
+            bez = KZ_BEZEICHNUNG[kz]
+        zeilen.append(UStZeile(
+            kz=kz, bezeichnung=bez, art='kennzahl', bemessungsgrundlage=bmg_euro,
+            bemessungsgrundlage_exakt=bmg, steuer=steuer, steuer_elster=elster, ust_satz=satz,
+            quelle=(
+                f'Hauptbuch: Erlösbuchungen (Steuerschlüssel {STEUER_KZ_PFLICHTIG}, Satz {_satz_text(satz)}) '
+                f'und USt-Konto; Haben minus Soll im Zeitraum. Bemessungsgrundlage auf volle Euro abgerundet.'
+            ),
+        ))
+    return zeilen
+
+
+def _zeilen_steuerfrei(summen: _Summen, davon_saldovortrag: Decimal) -> list:
+    bmg = summen.bmg.get((STEUER_KZ_FREI, None), _NULL)
+    return [
+        UStZeile(
+            kz=KZ_STEUERFREI, bezeichnung=KZ_BEZEICHNUNG[KZ_STEUERFREI], art='kennzahl',
+            bemessungsgrundlage=_volle_euro(bmg), bemessungsgrundlage_exakt=bmg, steuer=None, steuer_elster=None,
+            ust_satz=None,
+            quelle=f'Hauptbuch: Erlösbuchungen mit Steuerschlüssel {STEUER_KZ_FREI}; Haben minus Soll im Zeitraum.',
+        ),
+        UStZeile(
+            kz=KZ_STEUERFREI, bezeichnung='davon Saldovortrag (Altbestand, im Zahlungsmonat; offene Frage S1)',
+            art='davon', bemessungsgrundlage=_volle_euro(davon_saldovortrag),
+            bemessungsgrundlage_exakt=davon_saldovortrag, steuer=None, steuer_elster=None, ust_satz=None,
+            quelle='Zahlungsbuchungen, die über MietZahlungZuordnung.buchung_netto einer Sollstellung '
+                   'typ „saldovortrag“ zugeordnet sind (Ist-Methode). Soll-Methode: nie in Kz 48.',
+        ),
+    ]
+
+
+def _zeilen_rest(summen: _Summen) -> list:
+    """Kz 66 (immer 0), Kz 83 (Beitrag), Info-Zeilen (nicht steuerbar, Erloese ohne Schluessel)."""
+    ust_gesamt = sum(summen.ust.values(), _NULL)
+    zeilen = [
+        UStZeile(
+            kz=KZ_VORSTEUER, bezeichnung=KZ_BEZEICHNUNG[KZ_VORSTEUER], art='kennzahl', bemessungsgrundlage=None,
+            bemessungsgrundlage_exakt=None, steuer=_NULL, steuer_elster=None, ust_satz=None,
+            quelle='bis Stufe 5b nicht erfasst (Wert 0,00 = nicht ermittelt).',
+        ),
+        UStZeile(
+            kz=KZ_VERBLEIBEND, bezeichnung=KZ_BEZEICHNUNG[KZ_VERBLEIBEND], art='beitrag', bemessungsgrundlage=None,
+            bemessungsgrundlage_exakt=None, steuer=ust_gesamt, steuer_elster=None, ust_satz=None,
+            quelle='Summe der gebuchten Umsatzsteuer (alle Sätze) minus Kz 66; nicht die Gesamt-UStVA.',
+        ),
+    ]
+    nicht_steuerbar = summen.bmg.get((STEUER_KZ_NICHT_STEUERBAR, None), _NULL)
+    zeilen.append(UStZeile(
+        kz='', bezeichnung='Nicht steuerbare Einnahmen (Nebenforderungen: Mahngebühr, Verzugszinsen, '
+                           'Rücklastschriftgebühr) — nur Information, nicht in der Voranmeldung (offene Frage S5)',
+        art='info', bemessungsgrundlage=None, bemessungsgrundlage_exakt=nicht_steuerbar, steuer=None,
+        steuer_elster=None, ust_satz=None,
+        quelle=f'Hauptbuch: Steuerschlüssel {STEUER_KZ_NICHT_STEUERBAR}; Haben minus Soll im Zeitraum.',
+    ))
+    zeilen.append(UStZeile(
+        kz='', bezeichnung=f'Erlösbuchungen ohne Steuerschlüssel ({summen.erloes_ohne_schluessel_n} Buchungen) '
+                           '— nur Information, nicht in der Voranmeldung',
+        art='info', bemessungsgrundlage=None, bemessungsgrundlage_exakt=summen.erloes_ohne_schluessel, steuer=None,
+        steuer_elster=None, ust_satz=None,
+        quelle='Hauptbuch: Buchungen auf Erlöskonten (4xxxx) ohne Steuerschlüssel.',
+    ))
+    return zeilen
+
+
+# ---------------------------------------------------------------------------
+# Abstimmungen
+# ---------------------------------------------------------------------------
+
+def _abstimmung_saetze(summen: _Summen) -> list:
+    """(1) gebuchte USt je Satz gegen Bemessungsgrundlage x Satz (Rundungsdifferenz)."""
+    titel = 'Umsatzsteuer je Satz gegen Bemessungsgrundlage × Satz'
+    ergebnis = []
+    saetze = {satz for (kz, satz) in summen.bmg if kz == STEUER_KZ_PFLICHTIG} | set(summen.ust)
+    for satz in sorted(saetze, key=_satz_reihenfolge):
+        bmg = summen.bmg.get((STEUER_KZ_PFLICHTIG, satz), _NULL)
+        gebucht = summen.ust.get(satz, _NULL)
+        kennung = f'1 ({_satz_text(satz)})'
+        if satz is None:
+            ergebnis.append(UStAbstimmung(
+                1, kennung, titel, STATUS_WARNUNG,
+                f'Buchungen mit Steuerschlüssel {STEUER_KZ_PFLICHTIG} ohne Steuersatz: Bemessungsgrundlage {bmg}, '
+                f'gebuchte USt {gebucht} — nicht abstimmbar.', gebucht,
+            ))
+            continue
+        erwartet = _auf_cent(bmg * satz / _HUNDERT)
+        differenz = gebucht - erwartet
+        n = max(1, summen.ust_n.get(satz, 0))
+        toleranz = _CENT * n
+        elster = _auf_cent(_volle_euro(bmg) * satz / _HUNDERT)
+        zusatz = (
+            f' Steuer aus abgerundeter Bemessungsgrundlage (volle Euro, wie im Formular): {elster}, '
+            f'Differenz zur gebuchten USt {gebucht - elster}.'
+        )
+        if differenz == 0:
+            status, text = STATUS_OK, f'Gebuchte USt {gebucht} = Bemessungsgrundlage {bmg} × {_satz_text(satz)}.'
+        elif abs(differenz) <= toleranz:
+            status = STATUS_WARNUNG
+            text = (f'Rundungsdifferenz {differenz}: gebuchte USt {gebucht}, Bemessungsgrundlage {bmg} × '
+                    f'{_satz_text(satz)} = {erwartet} (USt wird je Position gerundet).')
+        else:
+            status = STATUS_FEHLER
+            text = (f'Abweichung {differenz} über der Rundungstoleranz: gebuchte USt {gebucht}, '
+                    f'Bemessungsgrundlage {bmg} × {_satz_text(satz)} = {erwartet}.')
+        ergebnis.append(UStAbstimmung(1, kennung, titel, status, text + zusatz, differenz))
+    if not ergebnis:
+        ergebnis.append(UStAbstimmung(1, '1', titel, STATUS_OK, 'Keine Umsatzsteuer im Zeitraum.', _NULL))
+    return ergebnis
+
+
+def _abstimmung_schluessel(summen: _Summen) -> UStAbstimmung:
+    """(2) gesamte Bewegung auf den USt-Konten gegen die Bewegung mit Steuerschluessel."""
+    titel = 'Bewegung auf dem USt-Konto gegen Bewegung mit Steuerschlüssel'
+    mit = sum(summen.ust.values(), _NULL)
+    ohne = summen.ust_ohne_schluessel
+    text = (f'Gesamte Bewegung auf {KONTO_UST}: {summen.ust_gesamt}; davon mit Steuerschlüssel '
+            f'{STEUER_KZ_PFLICHTIG}: {mit}; ohne (gültigen) Schlüssel: {ohne} ({summen.ust_ohne_schluessel_n} Buchungen).')
+    if summen.ust_ohne_schluessel_n == 0:
+        return UStAbstimmung(2, '2', titel, STATUS_OK, text, ohne)
+    if ohne != 0:
+        return UStAbstimmung(
+            2, '2', titel, STATUS_FEHLER,
+            text + ' Buchungen auf dem USt-Konto ohne Steuerschlüssel fehlen in der Voranmeldung.', ohne,
+        )
+    return UStAbstimmung(
+        2, '2', titel, STATUS_WARNUNG,
+        text + ' Die Buchungen ohne Schlüssel heben sich im Zeitraum auf (Original und Storno).', ohne,
+    )
+
+
+def _abstimmung_herkunft(summen: _Summen) -> list:
+    """(3) Buchungen mit Steuerschluessel stammen aus Sollstellung/Zahlung, sonst Fremdbuchung; unbekannte Schluessel."""
+    titel = 'Herkunft der Buchungen mit Steuerschlüssel'
+    ergebnis = []
+    if summen.fremd_n:
+        ergebnis.append(UStAbstimmung(
+            3, '3', titel, STATUS_WARNUNG,
+            f'Fremdbuchung: {summen.fremd_n} Buchung(en) mit Steuerschlüssel (Summe {summen.fremd_betrag}) haben weder '
+            'Miet-Sollstellung noch Mietzahlung und sind nicht gegen das Nebenbuch abstimmbar.', summen.fremd_betrag,
+        ))
+    else:
+        ergebnis.append(UStAbstimmung(
+            3, '3', titel, STATUS_OK, 'Alle Buchungen mit Steuerschlüssel stammen aus Miet-Sollstellung oder Mietzahlung.',
+        ))
+    if summen.unbekannter_schluessel_n:
+        ergebnis.append(UStAbstimmung(
+            3, '3b', titel, STATUS_WARNUNG,
+            f'{summen.unbekannter_schluessel_n} Buchung(en) mit unbekanntem Steuerschlüssel (nicht in der Auswertung).',
+        ))
+    return ergebnis
+
+
+def _abstimmung_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> list:
+    """(4) Nebenbuchabgleich der USt: Sollstellungspositionen (Soll) und Zuordnungen (Ist) gegen das Hauptbuch."""
+    from apps.buchhaltung.models import MietSollstellungPosition, MietZahlungZuordnung
+
+    titel = 'Nebenbuch (Sollstellung/Zuordnung) gegen Hauptbuch'
+    ergebnis = []
+
+    # Soll: Originalbuchungen tragen das Datum leistung_von der Sollstellung; Stornos sind Gegenbuchungen.
+    soll_nb = sum((
+        p.ust_betrag for p in MietSollstellungPosition.objects.filter(
+            sollstellung__objekt__in=objekte, sollstellung__buchungsmethode='soll',
+            sollstellung__leistung_von__gte=von, sollstellung__leistung_von__lte=bis,
+        ).only('ust_betrag')
+    ), _NULL)
+    soll_erwartet = soll_nb + summen.ss_gegen
+    soll_diff = summen.ss_haupt - soll_erwartet
+    ergebnis.append(UStAbstimmung(
+        4, '4a', titel, STATUS_OK if soll_diff == 0 else STATUS_FEHLER,
+        (f'Soll-Methode: USt der Sollstellungs-Positionen mit Leistungsbeginn im Zeitraum {soll_nb} '
+         f'+ Storno-Gegenbuchungen {summen.ss_gegen} = {soll_erwartet}; Hauptbuch (Buchungen mit Miet-Sollstellung) '
+         f'{summen.ss_haupt}; Differenz {soll_diff}.'), soll_diff,
+    ))
+
+    # Ist: Originalbuchungen = Zuordnung.buchung_ust (Datum = Zahlungs-/Verrechnungsdatum); NICHT ueber
+    # storniert_am (eine Ruecklastschrift bucht zum Ruecklastschrift-Datum, nicht zum Stornozeitpunkt).
+    ist_nb = sum((
+        z.ust_teil for z in MietZahlungZuordnung.objects.filter(
+            zahlung__objekt__in=objekte, buchung_ust__isnull=False,
+            buchung_ust__buchungsdatum__gte=von, buchung_ust__buchungsdatum__lte=bis,
+        ).exclude(buchung_ust__status='entwurf').only('ust_teil')
+    ), _NULL)
+    original_ids = set(
+        MietZahlungZuordnung.objects.filter(buchung_ust_id__in=list(summen.z_gegen))
+        .values_list('buchung_ust_id', flat=True)
+    ) if summen.z_gegen else set()
+    ist_gegen = sum((betrag for oid, betrag in summen.z_gegen.items() if oid in original_ids), _NULL)
+    ist_erwartet = ist_nb + ist_gegen
+    ist_diff = summen.z_haupt - ist_erwartet
+    ergebnis.append(UStAbstimmung(
+        4, '4b', titel, STATUS_OK if ist_diff == 0 else STATUS_FEHLER,
+        (f'Ist-Methode: USt-Anteil der Zuordnungen mit Buchungsdatum im Zeitraum {ist_nb} '
+         f'+ Storno-/Rücklastschrift-Gegenbuchungen {ist_gegen} = {ist_erwartet}; Hauptbuch (Buchungen mit '
+         f'Mietzahlung) {summen.z_haupt}; Differenz {ist_diff}.'), ist_diff,
+    ))
+    if summen.fremd_ust_n:
+        ergebnis.append(UStAbstimmung(
+            4, '4c', titel, STATUS_WARNUNG,
+            f'Nicht abstimmbar: {summen.fremd_ust_n} Buchung(en) auf dem USt-Konto ohne Miet-Sollstellung/Mietzahlung '
+            '(Fremdbuchungen haben kein Nebenbuch).',
+        ))
+    return ergebnis
+
+
+def _abstimmung_entwuerfe(objekte, von: date, bis: date, ust_konten: frozenset) -> UStAbstimmung:
+    """(5) Entwuerfe auf USt-/Vorsteuerkonto bzw. mit Steuerschluessel im Zeitraum sind ein Fehler."""
+    from django.db.models import Q
+    from apps.buchhaltung.models import Buchung
+
+    konten = set(ust_konten) | {KONTO_VORSTEUER}
+    n = Buchung.objects.filter(
+        objekt__in=objekte, status='entwurf', buchungsdatum__gte=von, buchungsdatum__lte=bis,
+    ).filter(
+        Q(soll_konto__kontonummer__in=konten) | Q(haben_konto__kontonummer__in=konten) | ~Q(steuer_kz=''),
+    ).count()
+    titel = 'Entwürfe auf USt-/Vorsteuerkonto'
+    if n == 0:
+        return UStAbstimmung(5, '5', titel, STATUS_OK, 'Keine Entwürfe auf USt-/Vorsteuerkonten im Zeitraum.')
+    return UStAbstimmung(
+        5, '5', titel, STATUS_FEHLER,
+        f'{n} Entwurf/Entwürfe auf {KONTO_UST}/{KONTO_VORSTEUER} oder mit Steuerschlüssel im Zeitraum — '
+        'sie sind nicht in den Zahlen; zuerst festschreiben oder verwerfen.',
+        D(n),
+    )
+
+
+# ---------------------------------------------------------------------------
+# J2-Hinweisblock (Option A)
+# ---------------------------------------------------------------------------
+
+def _wirksam(zuordnung) -> date:
+    return zuordnung.verrechnet_am or zuordnung.zahlung.zahlungsdatum
+
+
+def _j2_guthaben_zeilen(objekt, stichtag: date) -> list:
+    """Guthaben steuerpflichtiger Vertraege je Vertrag (aus ``miet_guthaben_uebersicht``), Brutto -> rechnerische USt."""
+    from apps.buchhaltung.services.miet_zahlung_service import miet_guthaben_uebersicht
+
+    je_vertrag: dict = {}
+    for g in miet_guthaben_uebersicht(objekt, stichtag):
+        eintrag = je_vertrag.setdefault(g.mietvertrag_id, [g, _NULL])
+        eintrag[1] += g.guthaben
+    zeilen = []
+    for g, brutto in je_vertrag.values():
+        ust = _auf_cent(brutto * g.ust_satz / (_HUNDERT + g.ust_satz))
+        zeilen.append((g.buchungsmethode, UStJ2Zeile(
+            objekt_id=objekt.id, objekt=objekt.bezeichnung, mietvertrag_id=g.mietvertrag_id,
+            vertragsnummer=g.vertragsnummer, mieter=g.mieter, art='guthaben', ust_satz=g.ust_satz,
+            brutto=brutto, rechnerische_ust=ust,
+        )))
+    return zeilen
+
+
+def _j2_vorauszahlung_zeilen(objekt, stichtag: date) -> list:
+    """Soll-Methode: Zahlungen bis zum Stichtag auf Sollstellungen, deren Leistung erst danach beginnt."""
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    zuordnungen = MietZahlungZuordnung.objects.filter(
+        zahlung__objekt=objekt, sollstellung__buchungsmethode='soll', sollstellung__umsatzsteuer_option=True,
+        sollstellung__leistung_von__gt=stichtag, ust_teil__gt=0,
+    ).select_related('zahlung__mietvertrag__mieter', 'sollstellung')
+    je_vertrag: dict = {}
+    for zu in zuordnungen:
+        if _wirksam(zu) > stichtag:
+            continue
+        if zu.storniert_am is not None and zu.storniert_am.date() <= stichtag:
+            continue
+        mv = zu.zahlung.mietvertrag
+        eintrag = je_vertrag.setdefault(mv.id, [mv, zu.sollstellung.ust_satz, _NULL, _NULL])
+        eintrag[2] += zu.betrag
+        eintrag[3] += zu.ust_teil
+    return [
+        ('soll', UStJ2Zeile(
+            objekt_id=objekt.id, objekt=objekt.bezeichnung, mietvertrag_id=mv.id, vertragsnummer=mv.vertragsnummer,
+            mieter=str(mv.mieter), art='vorauszahlung_kuenftige_sollstellung', ust_satz=satz, brutto=brutto,
+            rechnerische_ust=ust,
+        ))
+        for mv, satz, brutto, ust in je_vertrag.values()
+    ]
+
+
+def _j2_block(objekte, stichtag: date) -> UStJ2Block:
+    """Rechnerische USt auf Vorauszahlungen/Guthaben zum Stichtag (nicht in den Kennzahlen)."""
+    ist, soll = [], []
+    for objekt in objekte:
+        for methode, zeile in _j2_guthaben_zeilen(objekt, stichtag) + _j2_vorauszahlung_zeilen(objekt, stichtag):
+            (soll if methode == 'soll' else ist).append(zeile)
+    return UStJ2Block(
+        stichtag=stichtag, hinweis=HINWEIS_J2_TEXT, ist=tuple(ist), soll=tuple(soll),
+        summe_ust_ist=sum((z.rechnerische_ust for z in ist), _NULL),
+        summe_ust_soll=sum((z.rechnerische_ust for z in soll), _NULL),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Hinweise / Warnungen
+# ---------------------------------------------------------------------------
+
+def _frist(bis: date, zusatzmonate: int) -> date:
+    erster = _naechster_monatserster(bis)
+    for _ in range(zusatzmonate):
+        erster = _naechster_monatserster(erster)
+    return erster.replace(day=10)
+
+
+def _objekt_hinweise(objekte) -> list:
+    hinweise = []
+    for o in objekte:
+        if not o.umsatzsteuer_pflichtig:
+            hinweise.append(f'{o.bezeichnung}: Objekt ist als „ohne Steuer“ geführt (nicht umsatzsteuerpflichtig).')
+        elif o.versteuerung == 'soll':
+            hinweise.append(f'{o.bezeichnung}: Soll-Versteuerung (Umsatzsteuer entsteht mit der Leistung/Sollstellung).')
+        else:
+            hinweise.append(
+                f'{o.bezeichnung}: Ist-Versteuerung (Umsatzsteuer entsteht mit der Vereinnahmung). {HINWEIS_PARAGRAPH_20}'
+            )
+    return hinweise
+
+
+def _warnungen(objekte, summen: _Summen, bis: date) -> list:
+    warnungen = []
+    if len({o.versteuerung for o in objekte}) > 1:
+        warnungen.append(
+            'Die Objekte haben unterschiedliche Versteuerungsarten (Soll/Ist). Die Auswertung summiert sie trotzdem — '
+            'bitte fachlich prüfen.'
+        )
+    if bis >= ss_service._heute():
+        warnungen.append('Der Zeitraum ist noch nicht abgelaufen — die Werte sind vorläufig.')
+    if any(satz not in KZ_BMG_SATZ for (kz, satz) in summen.bmg if kz == STEUER_KZ_PFLICHTIG) or any(
+        satz not in KZ_BMG_SATZ for satz in summen.ust
+    ):
+        warnungen.append('Umsätze zu anderen Steuersätzen als 19 % und 7 % (Kz 35/36) vorhanden — bitte prüfen.')
+    if summen.vorsteuer_1576 != 0:
+        warnungen.append(
+            f'Auf {KONTO_VORSTEUER} liegt eine Bewegung von {summen.vorsteuer_1576}; sie wird bis Stufe 5b nicht in '
+            'Kz 66 übernommen.'
+        )
+    if any(not o.umsatzsteuer_pflichtig for o in objekte) and summen.ust:
+        warnungen.append('Ein Objekt „ohne Steuer“ hat Buchungen mit Umsatzsteuer — bitte fachlich klären.')
+    return warnungen
+
+
+def _hinweise(objekte, frist: date, frist_dauer: date) -> list:
+    hinweise = _objekt_hinweise(objekte)
+    if len(objekte) > 1:
+        hinweise.append(
+            f'Summe über {len(objekte)} Objekte: gehören die Objekte zu einem Steuerpflichtigen? Nur dann ist die '
+            'Summe als gemeinsame Voranmeldung verwendbar.'
+        )
+    hinweise += [
+        f'Abgabefrist: {frist:%d.%m.%Y} (10. Tag nach Ablauf des Zeitraums; mit Dauerfristverlängerung '
+        f'{frist_dauer:%d.%m.%Y}; nur Anzeige, Wochenend-/Feiertagsverschiebung nicht berücksichtigt).',
+        HINWEIS_KZ66, HINWEIS_KZ83, HINWEIS_13B, HINWEIS_KZ39, HINWEIS_KZ_FORMULAR,
+        'Die Auswertung ist rein lesend: es wird nichts gebucht oder gemeldet (kein ELSTER).',
+    ]
+    return hinweise
+
+
+def _objekt_infos(objekte) -> tuple:
+    return tuple(
+        {'id': o.id, 'bezeichnung': o.bezeichnung, 'objektnummer': o.objektnummer, 'objekt_typ': o.objekt_typ,
+         'umsatzsteuer_pflichtig': o.umsatzsteuer_pflichtig, 'versteuerung': o.versteuerung}
+        for o in objekte
+    )
+
+
+# ---------------------------------------------------------------------------
+# Einstieg
+# ---------------------------------------------------------------------------
+
+def werte_aus(objekte, von: date, bis: date) -> UStAuswertung:
+    """Wertet die Umsatzsteuer-Voranmeldung fuer ``objekte`` im Zeitraum ``von``..``bis`` aus (nur lesend).
+
+    ``objekte``: ZH/SEV-Objekte (WEG -> ``ValidationError``); mehrere Objekte werden nur SUMMIERT (Warnung bei
+    unterschiedlicher ``versteuerung``). ``von``: Monatserster, ``bis``: Monatsletzter, genau ein Kalendermonat
+    oder ein Kalenderquartal. Jede Verletzung ist ein ``ValidationError``; es wird nie geschrieben.
+    """
+    from apps.buchhaltung.models import Buchung
+
+    objekte = _pruefe_objekte(objekte)
+    art = _pruefe_zeitraum(von, bis)
+    ust_konten = _ust_kontonummern(objekte)
+
+    buchungen = (
+        Buchung.objects.filter(objekt__in=objekte, buchungsdatum__gte=von, buchungsdatum__lte=bis)
+        .exclude(status='entwurf')     # NICHT exclude(status='storniert'): Storno saldiert sich ueber die Gegenbuchung
+        .select_related('soll_konto', 'haben_konto', 'storno_von')
+        .order_by('buchungsdatum', 'erstellt_am', 'id')
+    )
+    summen = _klassifiziere(buchungen, ust_konten)
+
+    zeilen = _zeilen_bemessung(summen) + _zeilen_steuerfrei(summen, _saldovortrag_anteil(summen)) + _zeilen_rest(summen)
+    abstimmungen = (
+        _abstimmung_saetze(summen) + [_abstimmung_schluessel(summen)] + _abstimmung_herkunft(summen)
+        + _abstimmung_nebenbuch(objekte, von, bis, summen) + [_abstimmung_entwuerfe(objekte, von, bis, ust_konten)]
+    )
+    frist, frist_dauer = _frist(bis, 0), _frist(bis, 1)
+    return UStAuswertung(
+        objekte=_objekt_infos(objekte), von=von, bis=bis, zeitraum_art=art,
+        zeilen=tuple(zeilen), abstimmungen=tuple(abstimmungen), nachmeldungen=(),
+        j2=_j2_block(objekte, bis),
+        hinweise=tuple(_hinweise(objekte, frist, frist_dauer)),
+        warnungen=tuple(_warnungen(objekte, summen, bis)),
+        offene_fragen=OFFENE_FRAGEN_STEUERBERATER,
+        frist=frist, frist_dauerfristverlaengerung=frist_dauer,
+    )
+
+
+# ---------------------------------------------------------------------------
+# CSV
+# ---------------------------------------------------------------------------
+
+CSV_KOPF = ('Kz', 'Bezeichnung', 'Bemessungsgrundlage', 'Steuer', 'Quelle')
+
+
+def _komma(betrag: Optional[Decimal]) -> str:
+    return '' if betrag is None else str(betrag).replace('.', ',')
+
+
+def _text(wert: str) -> str:
+    """Schutz vor Formel-Injektion in Tabellenkalkulationen (Textzellen, die mit = + - @ beginnen)."""
+    return f"'{wert}" if wert[:1] in ('=', '+', '-', '@') else wert
+
+
+def ust_voranmeldung_csv(a: UStAuswertung) -> str:
+    """CSV-Text (Semikolon, Betraege mit Komma, ohne BOM) einer ``UStAuswertung``.
+
+    Spalten: Kz;Bezeichnung;Bemessungsgrundlage;Steuer;Quelle — danach Warnungs-, Hinweis-, Abstimmungs- und
+    J2-Zeilen (Kz-Spalte nennt die Art der Zeile).
+    """
+    ausgabe = io.StringIO()
+    w = csv.writer(ausgabe, delimiter=';')
+    w.writerow(CSV_KOPF)
+    for z in a.zeilen:
+        bmg = z.bemessungsgrundlage if z.bemessungsgrundlage is not None else z.bemessungsgrundlage_exakt
+        w.writerow([z.kz, _text(z.bezeichnung), _komma(bmg), _komma(z.steuer), _text(z.quelle)])
+    w.writerow(['Zeitraum', f'{a.von:%d.%m.%Y} – {a.bis:%d.%m.%Y} ({a.zeitraum_art})', '', '', ''])
+    for o in a.objekte:
+        w.writerow(['Objekt', _text(f"{o['objektnummer']} {o['bezeichnung']}"), '', '', ''])
+    for text in a.warnungen:
+        w.writerow(['Warnung', _text(text), '', '', ''])
+    for text in a.hinweise:
+        w.writerow(['Hinweis', _text(text), '', '', ''])
+    for ab in a.abstimmungen:
+        w.writerow([f'Abstimmung {ab.kennung}', _text(f'{ab.titel}: {ab.text}'), _komma(ab.betrag), '', ab.status])
+    for text in a.offene_fragen:
+        w.writerow(['Frage Steuerberater', _text(text), '', '', ''])
+    j2 = a.j2
+    w.writerow(['J2 (nicht in Kz)', _text(j2.hinweis), '', _komma(j2.summe_ust_ist + j2.summe_ust_soll), f'Stichtag {j2.stichtag:%d.%m.%Y}'])
+    for methode, liste in (('Ist', j2.ist), ('Soll', j2.soll)):
+        for z in liste:
+            w.writerow([
+                f'J2 {methode}', _text(f'{z.objekt} / {z.vertragsnummer} {z.mieter} ({z.art}, brutto {z.brutto})'),
+                _komma(z.brutto), _komma(z.rechnerische_ust), _text(HINWEIS_J2),
+            ])
+    return ausgabe.getvalue()

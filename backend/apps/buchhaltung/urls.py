@@ -21,6 +21,7 @@ from .views import (
     MietRuecklastschriftHinweisViewSet,
     AutoLaufProtokollViewSet,
     SepaZahlungslaufViewSet,
+    UStVoranmeldungViewSet,
 )
 from .views_wkz import (
     WKZVorlageViewSet,
@@ -59,6 +60,7 @@ router.register(r'miet-laeufe',             MietSollstellungslaufViewSet,      b
 router.register(r'miet-sollstellungen',     MietSollstellungViewSet,           basename='miet-sollstellungen')
 router.register(r'miet-saldovortraege',     MietSaldovortragViewSet,           basename='miet-saldovortraege')
 router.register(r'miet-zahlungen',          MietZahlungViewSet,                basename='miet-zahlungen')
+router.register(r'ust-voranmeldungen',      UStVoranmeldungViewSet,            basename='ust-voranmeldungen')
 router.register(r'miet-lastschriftlaeufe',  MietLastschriftLaufViewSet,        basename='miet-lastschriftlaeufe')
 router.register(r'miet-ruecklastschrift-hinweise', MietRuecklastschriftHinweisViewSet, basename='miet-ruecklastschrift-hinweise')
 router.register(r'auto-lauf-protokolle',    AutoLaufProtokollViewSet,           basename='auto-lauf-protokolle')

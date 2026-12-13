@@ -3369,3 +3369,60 @@ class MietRuecklastschriftHinweisViewSet(viewsets.ReadOnlyModelViewSet):
         except InvalidOperation:
             raise DRFValidationError({'error': 'gebuehr.betrag: ungültiger Betrag.'})
         return {'betrag': betrag, 'grund_code': roh.get('grund_code') or '', 'beleg_hinweis': roh.get('beleg_hinweis') or ''}
+
+
+class UStVoranmeldungViewSet(viewsets.ViewSet):
+    """Umsatzsteuer-Voranmeldung ZH/SEV (Stufe 5a-1): reine Auswertung, nur lesend (kein Schreiben, kein ELSTER).
+
+    GET auswertung/?objekt=<id>[&objekt=<id>…]&von=YYYY-MM-DD&bis=YYYY-MM-DD  (JSON)
+    GET auswertung-export/  (gleiche Query; CSV, UTF-8 mit BOM)
+    Mehrere Objekte werden nur summiert. WEG-Objekte, falsche Zeiträume o. Ä.: 400 mit {'error': Meldung}.
+    """
+    permission_classes = [IsAuthenticated]
+
+    @staticmethod
+    def _objekte(request) -> list:
+        from apps.objekte.models import Objekt
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        roh = request.query_params.getlist('objekt') or request.query_params.getlist('objekt_id')
+        if not roh:
+            raise DRFValidationError({'error': 'objekt erforderlich.'})
+        ids = {_miet_uuid(wert, 'objekt') for wert in roh}
+        objekte = list(Objekt.objects.filter(pk__in=ids))
+        if len(objekte) != len(ids):
+            raise DRFValidationError({'error': 'Objekt nicht gefunden.'})
+        return objekte
+
+    def _auswertung(self, request):
+        """(Auswertung, None) oder (None, 400-Response); Eingabefehler als DRF-400, Fachfehler als {'error': ...}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.ust_voranmeldung_service import werte_aus
+        objekte = self._objekte(request)
+        von = _miet_datum(request.query_params.get('von'), 'von')
+        bis = _miet_datum(request.query_params.get('bis'), 'bis')
+        try:
+            return werte_aus(objekte, von, bis), None
+        except DjVE as e:
+            return None, Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['get'], url_path='auswertung')
+    def auswertung(self, request):
+        ergebnis, fehler = self._auswertung(request)
+        if fehler is not None:
+            return fehler
+        return Response(_dezimal_als_text(ergebnis.als_dict()))
+
+    @action(detail=False, methods=['get'], url_path='auswertung-export')
+    def auswertung_export(self, request):
+        from .services.ust_voranmeldung_service import ust_voranmeldung_csv
+        ergebnis, fehler = self._auswertung(request)
+        if fehler is not None:
+            return fehler
+        response = HttpResponse(
+            ust_voranmeldung_csv(ergebnis).encode('utf-8-sig'),
+            content_type='text/csv; charset=utf-8-sig',
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="ust-voranmeldung-{ergebnis.von:%Y-%m-%d}-{ergebnis.bis:%Y-%m-%d}.csv"'
+        )
+        return response
