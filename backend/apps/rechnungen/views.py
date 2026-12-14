@@ -431,6 +431,10 @@ class RechnungViewSet(viewsets.ModelViewSet):
                 setattr(rechnung, feld, _dec(data.get(feld)))
         if 'vorsteuer_kz' in data:
             rechnung.vorsteuer_kz = data.get('vorsteuer_kz') or ''
+        # Ein (z.B. aus der E-Rechnung uebernommener) USt-Betrag passt nach geaenderten Betraegen evtl. nicht mehr:
+        # verwerfen statt 400/500, ausser der Nutzer sendet den USt-Betrag ausdruecklich mit.
+        if ('betrag_netto' in data or 'betrag_brutto' in data) and 'ust_betrag' not in data:
+            vorsteuer_service.verwerfe_veralteten_ust_betrag(rechnung)
         for feld in ('rechnungsdatum', 'faelligkeitsdatum', 'skonto_faellig_bis'):
             if feld in data:
                 setattr(rechnung, feld, _date(data.get(feld)))
@@ -644,8 +648,8 @@ class RechnungViewSet(viewsets.ModelViewSet):
         return Response(antwort)
 
     # Status, in denen eine Rechnung nicht mehr abgelehnt werden kann
-    # (bereits freigegeben/bezahlt oder schon abgelehnt).
-    _ABLEHNUNG_GESPERRT = ('freigegeben', 'bezahlt', 'abgelehnt')
+    # (bereits freigegeben/bezahlt/storniert oder schon abgelehnt).
+    _ABLEHNUNG_GESPERRT = ('freigegeben', 'bezahlt', 'abgelehnt', 'storniert')
 
     def _rechnung_ablehnen(self, rechnung, user, begruendung):
         """Gemeinsame Ablehn-Logik: Freigabe-Entscheidung, Status, Log.
@@ -880,6 +884,39 @@ class RechnungViewSet(viewsets.ModelViewSet):
             ),
         )
         return Response(RechnungSerializer(rechnung, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path='stornieren-freigabe')
+    def stornieren_freigabe(self, request, pk=None):
+        """Storno der Freigabe einer UNBEZAHLTEN Rechnung mit Vorsteuerabzug (Stufe 5b-1b). Body: ``{"grund": "..."}``.
+
+        Gegenbuchungen aller Phase-1-Beine zum Originaldatum, Kreditor-OP und Rechnung 'storniert' (atomar).
+        400: Grund fehlt, Rechnung ohne Vorsteuerabzug/bezahlt/falscher Status, Zeitraum per USt-Voranmeldung verbucht,
+        Wirtschaftsjahr geschlossen; 403: keine Freigabeberechtigung; 409: bereits storniert.
+        """
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .services.rechnung_freigabe_service import darf_freigeben
+        from .services.rechnung_storno_service import RechnungStornoKonflikt, storniere_rechnung_freigabe
+
+        rechnung = self.get_object()
+        if not darf_freigeben(rechnung, request.user):
+            return Response(
+                {'error': 'Keine Freigabeberechtigung für diese Betragsstufe/dieses Objekt.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            gegenbuchungen = storniere_rechnung_freigabe(rechnung, request.data.get('grund'), request.user)
+        except RechnungStornoKonflikt as exc:
+            return Response({'error': exc.message}, status=status.HTTP_409_CONFLICT)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        antwort = dict(RechnungSerializer(rechnung, context={'request': request}).data)
+        antwort['storno_buchungen'] = [
+            {'id': str(b.id), 'betrag': str(b.betrag), 'buchungsdatum': b.buchungsdatum.isoformat(),
+             'soll_konto': b.soll_konto.kontonummer, 'haben_konto': b.haben_konto.kontonummer,
+             'steuer_kz': b.steuer_kz}
+            for b in gegenbuchungen
+        ]
+        return Response(antwort)
 
     @action(detail=True, methods=['post'], url_path='bankabgang')
     def bankabgang(self, request, pk=None):
@@ -1306,6 +1343,8 @@ class RechnungViewSet(viewsets.ModelViewSet):
         for feld in ('leistungstext', 'rechnungsnummer', 'betrag_brutto', 'rechnungsdatum'):
             if val := data.get(feld):
                 setattr(rechnung, feld, val)
+        if data.get('betrag_brutto'):
+            vorsteuer_service.verwerfe_veralteten_ust_betrag(rechnung)
 
         rechnung.kreditor      = kreditor
         rechnung.objekt        = objekt

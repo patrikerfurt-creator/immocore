@@ -6,6 +6,8 @@ Dieses Modul bucht NICHTS. Es beantwortet die Fragen, die Freigabe (``rechnung_o
 auf Modulebene).
 
 * ``vorsteuer_aktiv``                 Objekt ist ZH/SEV mit Umsatzsteuerpflicht (nur dort gibt es Vorsteuerlogik).
+* ``ust_betrag_aus_beleg``            USt-Betrag aus einer E-Rechnung (Factur-X) nur bei Plausibilitaet uebernehmen.
+* ``verwerfe_veralteten_ust_betrag``  nach Aenderung von Netto/Brutto einen nicht mehr passenden USt-Betrag verwerfen.
 * ``pruefe_vorsteuer_felder``         reine Wertepruefung der Erfassungsfelder (kz/USt/netto/brutto) -> abziehbarer Betrag.
 * ``plane_vorsteuer``                 alle Pflichtpruefungen der FREIGABE (inkl. F4 gemischtes Objekt) -> ``VorsteuerPlan``.
 * ``positionen_der_rechnung``         Rechnung als Positionen (Splits oder eine Einzelposition) mit Brutto/USt/Satz.
@@ -185,6 +187,46 @@ def pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto) -> Decimal:
             raise ValidationError('Bei „Vorsteuer voll abziehbar“ muss der USt-Betrag der Rechnung angegeben werden.')
         return ust_betrag
     return _NULL
+
+
+def ust_betrag_aus_beleg(netto, brutto, ust):
+    """USt-Betrag aus dem Beleg (Factur-X ``TaxTotalAmount``) -> ``(wert, hinweis)``.
+
+    ``wert`` ist der Betrag nur, wenn er plausibel ist: Netto, Brutto und USt vorhanden, USt >= 0 und genau
+    brutto = netto + USt (sonst wuerde die Datenbank-Bedingung ``ck_rg_brutto_gleich_netto_plus_ust`` verletzt und die
+    Vorsteuer waere unzuverlaessig). Sonst ``wert=None`` und ``hinweis`` mit dem Grund (fuer das Verarbeitungslog).
+    Ohne USt im Beleg (``ust is None``): ``(None, '')`` — der OCR-/KI-Pfad erfindet nie einen Betrag.
+    """
+    if ust is None:
+        return None, ''
+    if netto is None or brutto is None:
+        return None, f'USt-Betrag {ust} aus der E-Rechnung nicht übernommen: Netto- oder Bruttobetrag fehlt.'
+    if ust < 0:
+        return None, f'USt-Betrag {ust} aus der E-Rechnung nicht übernommen: negativer Betrag.'
+    if brutto != netto + ust:
+        return None, (
+            f'USt-Betrag {ust} aus der E-Rechnung nicht übernommen: Brutto ({brutto}) entspricht nicht '
+            f'Netto ({netto}) + USt ({ust}).'
+        )
+    return ust, ''
+
+
+def verwerfe_veralteten_ust_betrag(rechnung) -> bool:
+    """Setzt ``rechnung.ust_betrag`` auf None, wenn nach einer Aenderung von Netto/Brutto brutto != netto + USt gilt.
+
+    Schutz vor der Datenbank-Bedingung ``ck_rg_brutto_gleich_netto_plus_ust`` (sonst 500 statt Eingabe): Ein aus der
+    E-Rechnung uebernommener USt-Betrag passt nach einer Korrektur der Betraege nicht mehr. Bei einer mit Vorsteuerabzug
+    freigegebenen Rechnung ('voll') wird NICHTS verworfen (Snapshot; der Schutz dort meldet die Aenderung). Nur im Speicher,
+    gespeichert wird vom Aufrufer. Rueckgabe: True, wenn verworfen wurde.
+    """
+    if rechnung.ust_betrag is None or rechnung.betrag_netto is None or rechnung.betrag_brutto is None:
+        return False
+    if rechnung.op_buchung_id and rechnung.vorsteuer_kz == KZ_VOLL:
+        return False
+    if rechnung.betrag_brutto == rechnung.betrag_netto + rechnung.ust_betrag:
+        return False
+    rechnung.ust_betrag = None
+    return True
 
 
 def _aktive_vertraege(objekt_id, stichtag):

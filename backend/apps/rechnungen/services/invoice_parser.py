@@ -355,6 +355,14 @@ def extract_invoice_data(filepath: str) -> dict:
     if not _leer(ai.get('property_address')):
         quellen['property_address'] = 'ki'
 
+    # USt-Betrag (Stufe 5b-1b): NUR aus der E-Rechnungs-XML (``TaxTotalAmount``), nie aus der KI geschaetzt. Positiv wie
+    # Brutto/Netto (die Gutschrift traegt das Vorzeichen im Flag). Ob er plausibel ist, prueft der Aufrufer
+    # (``vorsteuer_service.ust_betrag_aus_beleg``); hier wird nur durchgereicht.
+    vat_xml = xml.get('vat_amount')
+    vat_amount = abs(vat_xml) if isinstance(vat_xml, Decimal) else None
+    if vat_amount is not None:
+        quellen['vat_amount'] = 'xml'
+
     return {
         'text': text,
         'invoice_number': invoice_number_raw,
@@ -364,6 +372,7 @@ def extract_invoice_data(filepath: str) -> dict:
         'gross_amount': gross_amount,
         'net_amount': net_amount,
         'vat_rate': _safe_decimal(_waehle('vat_rate', xml, ai, quellen)),
+        'vat_amount': vat_amount,
         'currency': _waehle('currency', xml, ai, quellen) or 'EUR',
         'supplier': supplier,
         'supplier_normalized': normalize_supplier_name(supplier),

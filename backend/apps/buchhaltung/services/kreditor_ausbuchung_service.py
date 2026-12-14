@@ -34,6 +34,11 @@ from apps.buchhaltung.models import Buchung, Buchungsart, KreditorOP
 BA_AUSBUCHUNG = '056'
 BELEG_REFERENZ_PREFIX = 'KREDITOR-OP-AUSBUCHUNG'
 
+MSG_VORSTEUER_GESPERRT = (
+    'Ausbuchung bei Rechnungen mit Vorsteuer noch nicht unterstützt '
+    '(Steuerberater klären, § 17 Abs. 2 Nr. 1 UStG)'
+)
+
 
 def _als_date(wert):
     if isinstance(wert, date):
@@ -116,7 +121,7 @@ def ausbuchen(objekt, op_nummern: list, gegenkonto, buchungsdatum, user,
 
     ops = list(
         KreditorOP.objects
-        .select_related('kreditor')
+        .select_related('kreditor', 'rechnung')
         .filter(objekt=objekt, op_nummer__in=nummern)
         .order_by('op_nummer')
     )
@@ -127,6 +132,11 @@ def ausbuchen(objekt, op_nummern: list, gegenkonto, buchungsdatum, user,
         )
 
     for op in ops:
+        # Vorsteuer ZH/SEV (Stufe 5b-1b, F8q): Die Ausbuchung wuerde die bereits abgezogene Vorsteuer (1576) stehen
+        # lassen — die Berichtigung nach § 17 Abs. 2 Nr. 1 UStG ist noch nicht gebaut. Ganze Ausbuchung abgelehnt,
+        # nichts gebucht. '' (Altbestand/WEG) und 'nicht' bleiben unveraendert.
+        if op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll':
+            raise ValidationError(f'OP-{op.op_nummer}: {MSG_VORSTEUER_GESPERRT}')
         if op.status not in ('offen', 'teilbezahlt'):
             raise ValidationError(
                 f'OP-{op.op_nummer} hat den Status "{op.get_status_display()}" '

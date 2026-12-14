@@ -19,6 +19,7 @@ from apps.rechnungen.models import Kreditor, KreditorRegel, Rechnung, Verarbeitu
 from apps.rechnungen.services.invoice_parser import (
     extract_invoice_data, get_file_hash,
 )
+from apps.rechnungen.services.vorsteuer_service import verwerfe_veralteten_ust_betrag
 
 ERLAUBTE_ENDUNGEN = {'.pdf', '.png', '.jpg', '.jpeg', '.tiff', '.tif'}
 PFLICHTFELDER = {
@@ -65,6 +66,16 @@ def _herkunft(parsed: dict) -> dict:
         'quellen': parsed.get('quellen') or {},
         'e_rechnung_profil': parsed.get('e_rechnung_profil') or '',
     }
+
+
+def _ust_betrag_aus_parsed(parsed: dict):
+    """USt-Betrag der E-Rechnung (Stufe 5b-1b) -> ``(wert, hinweis)``; nur bei plausiblen Beträgen ein Wert.
+
+    Der OCR-/KI-Pfad liefert keinen ``vat_amount`` und bleibt damit unverändert (kein erfundener Betrag).
+    """
+    from .vorsteuer_service import ust_betrag_aus_beleg
+
+    return ust_betrag_aus_beleg(parsed.get('net_amount'), parsed.get('gross_amount'), parsed.get('vat_amount'))
 
 
 def gleiche_kreditor_ab(supplier: str, iban: str):
@@ -413,6 +424,7 @@ def verarbeite_datei(datei_pfad: str, archiv_root: Path) -> dict:
         shutil.move(str(pfad), str(ziel_pfad))
 
         ist_gutschrift = parsed.get('is_credit_note', False)
+        ust_betrag, ust_hinweis = _ust_betrag_aus_parsed(parsed)
         rechnung = Rechnung.objects.create(
             dateiname=dateiname,
             pfad=str(ziel_pfad),
@@ -432,6 +444,7 @@ def verarbeite_datei(datei_pfad: str, archiv_root: Path) -> dict:
             betrag_brutto=parsed.get('gross_amount'),   # immer positiv (abs-Wert)
             betrag_netto=parsed.get('net_amount'),       # immer positiv (abs-Wert)
             mwst_satz=parsed.get('vat_rate'),
+            ust_betrag=ust_betrag,                       # nur Factur-X und nur plausibel (brutto = netto + ust)
             waehrung=parsed.get('currency') or 'EUR',
             leistungsbeschreibung=parsed.get('description') or '',
             leistungstext=parsed.get('description') or '',
@@ -475,6 +488,10 @@ def verarbeite_datei(datei_pfad: str, archiv_root: Path) -> dict:
             status=status,
             details=notiz,
         )
+        if ust_hinweis:
+            Verarbeitungslog.objects.create(
+                rechnung=rechnung, aktion='E-Rechnung: USt-Betrag nicht übernommen', status=status, details=ust_hinweis,
+            )
 
     # Nach dem Commit: 3-stufige Erkennungspipeline für neue (nicht-Duplikat)
     # Rechnungen. v1.1 Phase D: der Auto-Buchungs-Zweig (op_freigeben ohne
@@ -563,6 +580,12 @@ def ocr_erneut_ausfuehren(rechnung: Rechnung) -> Rechnung:
     rechnung.betrag_brutto           = parsed.get('gross_amount')   # immer positiv (abs-Wert)
     rechnung.betrag_netto            = parsed.get('net_amount')      # immer positiv (abs-Wert)
     rechnung.mwst_satz               = parsed.get('vat_rate')
+    # USt-Betrag: nur Factur-X und plausibel; ein früher gespeicherter Wert, der zu den neuen Beträgen nicht mehr passt,
+    # wird verworfen (sonst verletzte das Speichern ck_rg_brutto_gleich_netto_plus_ust).
+    ust_betrag, ust_hinweis = _ust_betrag_aus_parsed(parsed)
+    rechnung.ust_betrag              = ust_betrag if ust_betrag is not None else rechnung.ust_betrag
+    if verwerfe_veralteten_ust_betrag(rechnung) and not ust_hinweis:
+        ust_hinweis = 'Ein früher erfasster USt-Betrag passte nicht zu den neu erkannten Beträgen und wurde verworfen.'
     rechnung.leistungsbeschreibung   = parsed.get('description') or ''
     rechnung.leistungstext           = parsed.get('description') or ''
     rechnung.textauszug              = (parsed.get('text') or '')[:5000]
@@ -600,4 +623,9 @@ def ocr_erneut_ausfuehren(rechnung: Rechnung) -> Rechnung:
         status=rechnung.status,
         details=rechnung.verarbeitungsnotiz,
     )
+    if ust_hinweis:
+        Verarbeitungslog.objects.create(
+            rechnung=rechnung, aktion='E-Rechnung: USt-Betrag nicht übernommen', status=rechnung.status,
+            details=ust_hinweis,
+        )
     return rechnung

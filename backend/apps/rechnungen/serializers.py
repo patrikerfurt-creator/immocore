@@ -107,6 +107,17 @@ class RechnungSerializer(serializers.ModelSerializer):
         from .services import vorsteuer_service as vs
 
         inst = self.instance
+        # Ein gespeicherter (z.B. aus der E-Rechnung uebernommener) USt-Betrag, der nach geaenderten Betraegen nicht mehr
+        # zu netto + ust = brutto passt, wird verworfen — sonst scheitert das Speichern an der Datenbank-Bedingung.
+        if inst is not None and ('betrag_netto' in attrs or 'betrag_brutto' in attrs) and 'ust_betrag' not in attrs:
+            from types import SimpleNamespace
+            neu = SimpleNamespace(
+                ust_betrag=inst.ust_betrag, op_buchung_id=inst.op_buchung_id, vorsteuer_kz=inst.vorsteuer_kz,
+                betrag_netto=attrs.get('betrag_netto', inst.betrag_netto),
+                betrag_brutto=attrs.get('betrag_brutto', inst.betrag_brutto),
+            )
+            if vs.verwerfe_veralteten_ust_betrag(neu):
+                attrs['ust_betrag'] = None
         fest = {f: attrs[f] for f in vs.FELDER_NACH_FREIGABE_FEST if f in attrs}
         betrifft_vorsteuer = any(f in attrs for f in ('vorsteuer_kz', 'ust_betrag'))
         if not betrifft_vorsteuer and not (inst is not None and inst.vorsteuer_kz == vs.KZ_VOLL and fest):

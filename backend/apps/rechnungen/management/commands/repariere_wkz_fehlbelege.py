@@ -57,6 +57,7 @@ class Command(BaseCommand):
         from datetime import date
         from django.core.exceptions import ValidationError
         from django.db import transaction
+        from apps.buchhaltung.models import Buchung, KreditorOP
         from apps.rechnungen.models import Rechnung, Verarbeitungslog
         from apps.rechnungen.services.rechnung_op_service import (
             rechnung_freigeben as op_freigeben,
@@ -125,6 +126,17 @@ class Command(BaseCommand):
                 f'  {kennung}  {r.betrag_brutto} €  Objekt {getattr(r.objekt, "objektnummer", "?")}  '
                 f'-> zurueck auf normalen Weg, OP neu erzeugen'
             )
+
+            # Vorsteuer ZH/SEV (Stufe 5b-1b): Eine Rechnung, die schon Vorsteuer-Buchungen (eingangsrechnung) oder einen
+            # Kreditor-OP traegt, wird NIE angefasst (sonst Doppelbuchung der Vorsteuer bzw. OP-Konflikt).
+            if (Buchung.objects.filter(eingangsrechnung=r).exists()
+                    or KreditorOP.objects.filter(rechnung=r).exists()):
+                self.stdout.write(self.style.WARNING(
+                    f'  ÜBERSPRUNGEN {kennung}: Rechnung hat bereits Buchungen/Kreditor-OP (Vorsteuer) — '
+                    f'nicht angefasst, bitte manuell prüfen.'
+                ))
+                uebersprungen += 1
+                continue
 
             # Vorsteuer ZH/SEV (Stufe 5b-1a): In Objekten mit Umsatzsteuer verlangt die Freigabe eine ausdrueckliche
             # Vorsteuer-Entscheidung (voll/nicht). Fehlt sie, wird NICHT stillschweigend ohne Vorsteuer freigegeben,

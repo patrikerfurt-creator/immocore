@@ -21,6 +21,10 @@ abgerechnete Jahr hinaus vorgetragen sind.
 Sonderfall: Existiert im Altjahr keine festgeschriebene Buchung zum OP
 (Buchung fehlt oder steht noch im Entwurf), gibt es dort nichts aufzulösen.
 Dann wird ausschließlich der OP vorgetragen, ohne Buchungen.
+
+Vorsteuer ZH/SEV (Stufe 5b-1b, F8q): OPs von Rechnungen mit ``vorsteuer_kz='voll'`` werden NICHT vorgetragen — die
+Ursprungsbuchung des OP trägt nur den Nettobetrag, die Vorsteuer liegt auf 1576. Der Vortrag ist ein Batch: diese OPs
+werden übersprungen und unter ``uebersprungen`` im Ergebnis gemeldet; die übrigen OPs laufen unverändert.
 """
 from datetime import date
 
@@ -34,6 +38,11 @@ from apps.objekte.models import Wirtschaftsjahr
 
 BA_SALDOVORTRAG = '99'
 BELEG_REFERENZ_PREFIX = 'KREDITOR-OP-VORTRAG'
+
+HINWEIS_VORSTEUER_UEBERSPRUNGEN = (
+    'Rechnung mit Vorsteuerabzug: Saldovortrag noch nicht unterstützt (Vorsteuer liegt auf 1576, '
+    'Steuerberater klären) — der Posten wurde NICHT vorgetragen und bleibt offen.'
+)
 
 
 def _belegnr(buchungsdatum: date) -> str:
@@ -115,7 +124,7 @@ def vortrage_kreditor_ops(ja, op_ids: list, user) -> dict:
 
     ops = list(
         KreditorOP.objects
-        .select_related('kreditor', 'buchung', 'buchung__soll_konto', 'buchung__haben_konto')
+        .select_related('kreditor', 'buchung', 'buchung__soll_konto', 'buchung__haben_konto', 'rechnung')
         .filter(objekt=objekt, op_nummer__in=nummern)
         .order_by('op_nummer')
     )
@@ -125,6 +134,17 @@ def vortrage_kreditor_ops(ja, op_ids: list, user) -> dict:
             'Kreditor-OP nicht gefunden (oder gehört zu einem anderen Objekt): '
             + ', '.join(f'OP-{n}' for n in sorted(fehlend))
         )
+
+    uebersprungen = [
+        {
+            'op_nummer': op.op_nummer,
+            'kreditor': op.kreditor.name,
+            'betrag': str(op.betrag_offen),
+            'hinweis': HINWEIS_VORSTEUER_UEBERSPRUNGEN,
+        }
+        for op in ops if op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll'
+    ]
+    ops = [op for op in ops if not (op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll')]
 
     for op in ops:
         if op.status not in ('offen', 'teilbezahlt'):
@@ -224,4 +244,5 @@ def vortrage_kreditor_ops(ja, op_ids: list, user) -> dict:
         'summe': str(sum(op.betrag_offen for op in ops)),
         'anzahl_gebucht': sum(1 for e in ergebnisse if e['gebucht']),
         'ops': ergebnisse,
+        'uebersprungen': uebersprungen,
     }

@@ -7,8 +7,11 @@ Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Servic
                                           abgeschlossenen Zeitraum desselben Objekts -> ``UStZeitraumGesperrt``.
 * ``pruefe_buchung_nicht_ust_voranmeldung``  Verrechnungsbuchungen einer Voranmeldung sind gegen generischen Storno,
                                           neu_buchen, PUT/PATCH/DELETE geschuetzt (nur ueber die Voranmeldung stornieren).
-* ``pruefe_buchung_nicht_ust_finanzamt_zahlung``  dasselbe fuer Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b);
-                                          ``pruefe_buchung_nicht_ust_verrechnung`` ruft beide Guards.
+* ``pruefe_buchung_nicht_ust_finanzamt_zahlung``  dasselbe fuer Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b).
+* ``pruefe_buchung_nicht_eingangsrechnung``  dasselbe fuer Buchungen einer Eingangsrechnung mit Vorsteuer (Stufe 5b-1b):
+                                          nur ueber die Rechnung bearbeiten/stornieren.
+                                          ``pruefe_buchung_nicht_ust_verrechnung`` ruft alle drei Guards (die vier Aufrufstellen
+                                          in ``BuchungViewSet`` bleiben damit unveraendert).
 
 Steuerrelevant ist eine Buchung, wenn ihr ``steuer_kz`` ``ust_pflichtig`` oder ``ust_frei_4_12`` ist ODER eines ihrer
 Sachkonto-Beine das Konto 1776 (Umsatzsteuer) bzw. 1576 (Vorsteuer) ist. ``nicht_steuerbar`` (Nebenforderungen ohne
@@ -33,6 +36,9 @@ MSG_BUCHUNG_UST_VORANMELDUNG = (
 MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG = (
     'Buchung einer Zahlung/Erstattung zur Umsatzsteuer-Voranmeldung; nur über den Finanzamt-Zahlungsweg stornieren '
     '(E-Banking-Storno bzw. Finanzamt-Zahlung stornieren).'
+)
+MSG_BUCHUNG_EINGANGSRECHNUNG = (
+    'Buchung gehört zu einer Eingangsrechnung mit Vorsteuer; nur über die Rechnung bearbeiten/stornieren.'
 )
 
 
@@ -109,7 +115,18 @@ def pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung) -> None:
         raise ValidationError(MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG)
 
 
+def pruefe_buchung_nicht_eingangsrechnung(buchung) -> None:
+    """Lehnt Buchungen einer Eingangsrechnung mit Vorsteuer ab (Stufe 5b-1b): Phase 1, Aufwand, Skonto, Storno-Gegenbuchungen.
+
+    Gilt fuer generischen Storno, neu_buchen, PUT/PATCH/DELETE. Korrektur nur ueber die Rechnung (Freigabe-Storno bzw.
+    Gutschrift). Die Bank-Buchungen (Phase 3, E-Banking) tragen ``eingangsrechnung`` nicht und bleiben unberuehrt.
+    """
+    if getattr(buchung, 'eingangsrechnung_id', None):
+        raise ValidationError(MSG_BUCHUNG_EINGANGSRECHNUNG)
+
+
 def pruefe_buchung_nicht_ust_verrechnung(buchung) -> None:
-    """Beide Guards: Verrechnungsbuchung einer Voranmeldung und Buchung einer Finanzamt-Zahlung."""
+    """Alle Guards: Verrechnungsbuchung einer Voranmeldung, Buchung einer Finanzamt-Zahlung, Buchung einer Eingangsrechnung."""
     pruefe_buchung_nicht_ust_voranmeldung(buchung)
     pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung)
+    pruefe_buchung_nicht_eingangsrechnung(buchung)
