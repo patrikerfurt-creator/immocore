@@ -203,7 +203,7 @@ class Buchung(models.Model):
         max_length=20, blank=True, default='',
         help_text="Steuerschlüssel: '' (keiner), 'ust_pflichtig', 'ust_frei_4_12', "
                   "'nicht_steuerbar' (Nebenforderungen Mieter: Mahngebühr, Verzugszinsen, Rücklastschriftgebühr; "
-                  "ust_satz leer).",
+                  "ust_satz leer), 'vorsteuer' (1576-Bein einer Eingangsrechnung, Stufe 5b; eingangsrechnung gesetzt).",
     )
     # USt-Voranmeldung (Stufe 5a-2): gesetzt nur bei den Verrechnungsbuchungen (und deren Storno-Gegenbuchungen)
     # einer verbuchten Voranmeldung. Solche Buchungen zaehlen nicht in die Auswertung des Zeitraums und sind
@@ -212,6 +212,14 @@ class Buchung(models.Model):
         'UStVoranmeldung', on_delete=models.PROTECT,
         null=True, blank=True, related_name='verrechnungsbuchungen',
         help_text='Gesetzt bei den Verrechnungsbuchungen einer USt-Voranmeldung (inkl. Storno-Gegenbuchung).',
+    )
+    # Vorsteuer ZH/SEV (Stufe 5b-1a): gesetzt auf allen Buchungen der Phasen 1 und 2 einer Eingangsrechnung mit
+    # vorsteuer_kz='voll' (auch Skonto-Korrektur). Das 1576-Bein traegt zusaetzlich steuer_kz='vorsteuer' + ust_satz.
+    # Altbestand, WEG und Rechnungen ohne Vorsteuer: immer leer.
+    eingangsrechnung = models.ForeignKey(
+        'rechnungen.Rechnung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='buchungen_vorsteuer',
+        help_text='Gesetzt bei den Buchungen einer Eingangsrechnung mit Vorsteuerabzug (Stufe 5b).',
     )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
@@ -225,6 +233,13 @@ class Buchung(models.Model):
         verbose_name = 'Buchung'
         verbose_name_plural = 'Buchungen'
         ordering = ['-buchungsdatum', '-erstellt_am']
+        constraints = [
+            # Der Steuerschluessel 'vorsteuer' gibt es nur an Buchungen einer Eingangsrechnung (Stufe 5b).
+            models.CheckConstraint(
+                condition=~models.Q(steuer_kz='vorsteuer') | models.Q(eingangsrechnung__isnull=False),
+                name='ck_buchung_vorsteuer_mit_rechnung',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         felder = ('soll_konto', 'haben_konto')

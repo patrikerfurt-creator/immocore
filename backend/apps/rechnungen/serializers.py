@@ -7,7 +7,7 @@ class RechnungSplitPositionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = RechnungSplitPosition
-        fields = ['id', 'aufwandskonto', 'aufwandskonto_label', 'betrag', 'position']
+        fields = ['id', 'aufwandskonto', 'aufwandskonto_label', 'betrag', 'position', 'ust_satz', 'ust_betrag']
 
     def get_aufwandskonto_label(self, obj):
         k = obj.aufwandskonto
@@ -94,7 +94,36 @@ class RechnungSerializer(serializers.ModelSerializer):
     class Meta:
         model = Rechnung
         fields = '__all__'
-        read_only_fields = ['id', 'erstellt_am', 'sha256_hash']
+        read_only_fields = ['id', 'erstellt_am', 'sha256_hash', 'vorsteuer_betrag']
+
+    def validate(self, attrs):
+        """Vorsteuer ZH/SEV (Stufe 5b-1a): Kennzeichen/USt prüfen, ``vorsteuer_betrag`` mitführen (Snapshot-Schutz).
+
+        Nur aktiv, wenn Vorsteuer-Felder im Request stehen bzw. die Rechnung schon mit Vorsteuerabzug freigegeben ist;
+        alle anderen Schreibzugriffe laufen unverändert.
+        """
+        attrs = super().validate(attrs)
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .services import vorsteuer_service as vs
+
+        inst = self.instance
+        fest = {f: attrs[f] for f in vs.FELDER_NACH_FREIGABE_FEST if f in attrs}
+        betrifft_vorsteuer = any(f in attrs for f in ('vorsteuer_kz', 'ust_betrag'))
+        if not betrifft_vorsteuer and not (inst is not None and inst.vorsteuer_kz == vs.KZ_VOLL and fest):
+            return attrs
+
+        def wert(feld):
+            return attrs[feld] if feld in attrs else getattr(inst, feld, None)
+
+        try:
+            if inst is not None:
+                vs.pruefe_vorsteuer_nach_freigabe_unveraendert(inst, fest)
+            attrs['vorsteuer_betrag'] = vs.pruefe_vorsteuer_felder(
+                wert('objekt'), wert('vorsteuer_kz'), wert('ust_betrag'), wert('betrag_netto'), wert('betrag_brutto'),
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return attrs
 
     def get_darf_freigeben(self, obj):
         """Limit-basierte Freigabeberechtigung des aktuellen Users (Spec 4.2)."""
@@ -228,6 +257,8 @@ class RechnungListSerializer(serializers.ModelSerializer):
             'skonto_faellig_bis', 'skonto_genutzt',
             'kostenverursacher_id', 'erfasst_von_name',
             'splits',
+            # --- Vorsteuer ZH/SEV (Stufe 5b-1a) ---
+            'ust_betrag', 'vorsteuer_kz', 'vorsteuer_betrag',
         ]
 
     def get_kreditor_name(self, obj):

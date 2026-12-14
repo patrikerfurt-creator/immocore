@@ -18,6 +18,7 @@ from .serializers import (
     FreigabeSerializer, VerarbeitungslogSerializer,
     RechnungsMatchRegelSerializer, RechnungsErkennungsLogSerializer,
 )
+from .services import vorsteuer_service
 
 
 def _finde_dubletten_kandidaten(name: str, iban=None, schwelle: float = 0.65) -> list:
@@ -425,9 +426,11 @@ class RechnungViewSet(viewsets.ModelViewSet):
             if feld in data:
                 setattr(rechnung, feld, data.get(feld) or '')
         for feld in ('betrag_netto', 'betrag_brutto', 'mwst_satz', 'betrag_haushaltsnah',
-                     'skonto_prozent', 'skonto_betrag'):
+                     'skonto_prozent', 'skonto_betrag', 'ust_betrag'):
             if feld in data:
                 setattr(rechnung, feld, _dec(data.get(feld)))
+        if 'vorsteuer_kz' in data:
+            rechnung.vorsteuer_kz = data.get('vorsteuer_kz') or ''
         for feld in ('rechnungsdatum', 'faelligkeitsdatum', 'skonto_faellig_bis'):
             if feld in data:
                 setattr(rechnung, feld, _date(data.get(feld)))
@@ -443,6 +446,18 @@ class RechnungViewSet(viewsets.ModelViewSet):
             rechnung.erfasst_von = request.user
         if rechnung.betrag_haushaltsnah is None:
             rechnung.betrag_haushaltsnah = Decimal('0')
+
+        # Vorsteuer ZH/SEV (Stufe 5b-1a): Kennzeichen/USt prüfen, abziehbaren Betrag mitführen; nach der Freigabe
+        # einer Rechnung mit Vorsteuerabzug sind die Felder fest (Snapshot).
+        try:
+            vorsteuer_service.pruefe_vorsteuer_nach_freigabe_unveraendert(
+                rechnung, {f: getattr(rechnung, f) for f in vorsteuer_service.FELDER_NACH_FREIGABE_FEST})
+            rechnung.vorsteuer_betrag = vorsteuer_service.pruefe_vorsteuer_felder(
+                Objekt.objects.filter(pk=rechnung.objekt_id).first() if rechnung.objekt_id else None,
+                rechnung.vorsteuer_kz, rechnung.ust_betrag,
+                rechnung.betrag_netto, rechnung.betrag_brutto)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             rechnung.clean()                       # fachliche Validierungen (Spec 3.1)
@@ -463,6 +478,17 @@ class RechnungViewSet(viewsets.ModelViewSet):
             if gueltig and len(gueltig) < 2:
                 return Response({'error': 'Mindestens 2 Split-Positionen erforderlich.'},
                                 status=status.HTTP_400_BAD_REQUEST)
+            if rechnung.op_buchung_id and rechnung.vorsteuer_kz == 'voll':
+                return Response(
+                    {'error': 'Die Rechnung ist mit Vorsteuerabzug freigegeben — Split-Positionen können nicht mehr '
+                              'geändert werden.'},
+                    status=status.HTTP_400_BAD_REQUEST)
+            for s in gueltig:
+                s_ust = _dec(s.get('ust_betrag'))
+                if s_ust is not None and not (Decimal('0') <= s_ust <= _dec(s['betrag'])):
+                    return Response(
+                        {'error': 'Der USt-Betrag einer Split-Position muss zwischen 0 und dem Positionsbetrag liegen.'},
+                        status=status.HTTP_400_BAD_REQUEST)
             if gueltig:
                 summe = sum((_dec(s['betrag']) for s in gueltig), Decimal('0'))
                 if rechnung.betrag_brutto and abs(summe - rechnung.betrag_brutto) > Decimal('0.005'):
@@ -475,6 +501,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
                 RechnungSplitPosition.objects.create(
                     rechnung=rechnung, aufwandskonto_id=s['aufwandskonto'],
                     betrag=_dec(s['betrag']), position=i,
+                    ust_satz=_dec(s.get('ust_satz')), ust_betrag=_dec(s.get('ust_betrag')),
                 )
 
         # v1.1 zweistufig: Stufe 1 bucht NIE. 'zur_freigabe' (und der
@@ -535,6 +562,18 @@ class RechnungViewSet(viewsets.ModelViewSet):
         except ValueError:
             buchungsdatum = None
 
+        # Vorsteuer ZH/SEV (Stufe 5b-1a): Entscheidung/USt optional aus dem Freigabe-Dialog; sonst gelten die am
+        # Rechnungsdatensatz erfassten Werte. Pflichtprüfung und Snapshot macht der Service.
+        vorsteuer_kw = {}
+        if 'vorsteuer_kz' in request.data:
+            vorsteuer_kw['vorsteuer_kz'] = request.data.get('vorsteuer_kz') or ''
+        if request.data.get('ust_betrag') not in (None, ''):
+            from decimal import Decimal, InvalidOperation
+            try:
+                vorsteuer_kw['ust_betrag'] = Decimal(str(request.data.get('ust_betrag')))
+            except (InvalidOperation, ValueError):
+                return Response({'error': 'Ungültiger USt-Betrag.'}, status=status.HTTP_400_BAD_REQUEST)
+
         # Match-Regel-Update NUR mit ausdrücklicher Zustimmung im
         # Frontend-Dialog (Spec v1.1 Kap. 5.3) — Default: nicht lernen.
         lernen = request.data.get('lernen', False)
@@ -546,7 +585,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
             # Aufwand je Split (aufwandskonto=None + hat_splits). Ein mitgesendetes
             # aufwandskonto_id wird bewusst ignoriert — Splits sind die Kontierung.
             try:
-                op_freigeben(rechnung, None, request.user, buchungsdatum=buchungsdatum)
+                op_freigeben(rechnung, None, request.user, buchungsdatum=buchungsdatum, **vorsteuer_kw)
             except DjangoValidationError as exc:
                 return Response({'error': exc.message}, status=status.HTTP_400_BAD_REQUEST)
         elif neues_konto_id:
@@ -569,13 +608,13 @@ class RechnungViewSet(viewsets.ModelViewSet):
                     return Response({'error': 'Aufwandskonto nicht gefunden oder gehört nicht zu diesem Objekt'}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 aufwandskonto = rechnung.aufwandskonto
-                op_freigeben(rechnung, aufwandskonto, request.user, buchungsdatum=buchungsdatum)
+                op_freigeben(rechnung, aufwandskonto, request.user, buchungsdatum=buchungsdatum, **vorsteuer_kw)
             except DjangoValidationError as exc:
                 return Response({'error': exc.message}, status=status.HTTP_400_BAD_REQUEST)
         elif rechnung.aufwandskonto_id:
             # Aufwandskonto bereits gesetzt — direkt OP-Buchung durchführen
             try:
-                op_freigeben(rechnung, rechnung.aufwandskonto, request.user, buchungsdatum=buchungsdatum)
+                op_freigeben(rechnung, rechnung.aufwandskonto, request.user, buchungsdatum=buchungsdatum, **vorsteuer_kw)
             except DjangoValidationError as exc:
                 return Response({'error': exc.message}, status=status.HTTP_400_BAD_REQUEST)
         else:
@@ -593,11 +632,16 @@ class RechnungViewSet(viewsets.ModelViewSet):
             entscheidung='freigegeben',
             begruendung=request.data.get('begruendung', ''),
         )
+        warnungen = getattr(rechnung, 'vorsteuer_warnungen', None) or []
         Verarbeitungslog.objects.create(
             rechnung=rechnung, aktion='Freigegeben', status='freigegeben',
-            details=f'Freigabe durch {request.user.get_full_name() or request.user.username}',
+            details=f'Freigabe durch {request.user.get_full_name() or request.user.username}'
+                    + (f' | Vorsteuer-Hinweis: {" ".join(warnungen)}' if warnungen else ''),
         )
-        return Response(RechnungSerializer(rechnung, context={'request': request}).data)
+        antwort = dict(RechnungSerializer(rechnung, context={'request': request}).data)
+        if warnungen:
+            antwort['warnungen'] = warnungen
+        return Response(antwort)
 
     # Status, in denen eine Rechnung nicht mehr abgelehnt werden kann
     # (bereits freigegeben/bezahlt oder schon abgelehnt).

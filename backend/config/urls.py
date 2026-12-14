@@ -95,6 +95,11 @@ def reset_testdaten(request):
         counts['hausgeld_sollstellungen'], _ = HausgeldSollstellung.objects.all().delete()
         counts['hausgeld_laeufe'],         _ = HausgeldSollstellungslauf.objects.all().delete()
         counts['wirtschaftsplaene'],       _ = Wirtschaftsplan.objects.all().delete()
+        # Buchung.eingangsrechnung (Stufe 5b, PROTECT -> Rechnung): Verweis loesen. Die Vorsteuer-Beine (steuer_kz
+        # 'vorsteuer') brauchen den Verweis per CheckConstraint, sie werden hier geloescht; sonstige Beine behalten
+        # ihre Buchung (geht unten mit Buchung.all().delete()).
+        Buchung.objects.filter(eingangsrechnung__isnull=False, steuer_kz='vorsteuer').delete()
+        Buchung.objects.filter(eingangsrechnung__isnull=False).update(eingangsrechnung=None)
         counts['rechnungen'],              _ = Rechnung.objects.all().delete()
         # E-Banking: CamtImportLog, Kontoumsatz (+ BankErkennungsLog via CASCADE), BankImport
         counts['camt_logs'],               _ = CamtImportLog.objects.all().delete()

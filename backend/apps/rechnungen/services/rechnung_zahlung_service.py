@@ -10,6 +10,15 @@ Gutschrift (ist_gutschrift=True):
   Phase 2: Buchung 1: Soll 15900 / Haben Aufwandskonto (55xxx)   → Aufwand reduzieren
            Buchung 2: Soll 13600 / Haben Kreditorenkonto (70xxx)  → Forderung ausgleichen
   Phase 3: Buchung:   Soll Bank (18xxx) / Haben 13600             → Bankeingang
+
+Vorsteuer ZH/SEV (Stufe 5b-1a), NUR bei ``vorsteuer_kz='voll'`` (Vorsteuer wurde schon bei der Freigabe auf 1576 gebucht,
+15900 und 70xxx enthalten dort den Nettobetrag bzw. Brutto):
+  Phase 2: Aufwand wird NETTO gebucht (Soll Aufwand / Haben 15900, je Split netto = split.betrag - split.ust_betrag),
+           Kreditor Soll 70xxx / Haben 13600 über BRUTTO (abzüglich Skonto).
+  Skonto:  geteilt (F5, §17 UStG): Soll 70xxx skonto_netto / Haben 15900 UND Soll 70xxx skonto_ust / Haben 1576
+           (steuer_kz 'vorsteuer', ust_satz), Buchungsdatum = Zahlungsdatum; der Aufwand sinkt um den Netto-Skonto.
+  Alle diese Buchungen tragen ``eingangsrechnung``. Phase 3 bleibt unverändert (brutto bzw. Zahlbetrag).
+Für '' und 'nicht' (Altbestand, WEG, Objekte ohne Steuer) bleibt die Logik BYTE-GLEICH (Regel F8).
 """
 from decimal import Decimal
 from datetime import date
@@ -21,6 +30,14 @@ from apps.konten.models import Konto
 from apps.rechnungen.konstanten import (
     KONTO_SCHWEBENDE_ER,
     KONTO_ZAHLUNGSAUSGANG,
+)
+from apps.rechnungen.services.vorsteuer_service import (
+    KZ_VOLL,
+    STEUER_KZ_VORSTEUER,
+    finde_konto_vorsteuer,
+    positionen_der_rechnung,
+    ust_je_satz,
+    verteile_skonto,
 )
 
 
@@ -74,6 +91,9 @@ def buche_aufwand_aus_schwebe(rechnung, buchungsdatum: date, gebucht_von):
 
     Idempotent über `rechnung.aufwand_buchung`. Gibt die Buchung zurück (bei
     Splits die erste) oder None, wenn nichts zu tun war.
+
+    Bei ``vorsteuer_kz='voll'`` (Stufe 5b-1a) wird der Aufwand NETTO gebucht (je Split split.betrag - split.ust_betrag),
+    weil die Vorsteuer bei der Freigabe schon auf 1576 liegt; die Buchungen tragen ``eingangsrechnung``.
     """
     from apps.konten.services import konto_im_jahr
 
@@ -106,6 +126,8 @@ def buche_aufwand_aus_schwebe(rechnung, buchungsdatum: date, gebucht_von):
         f"— Auflösung 15900"
     )
 
+    mit_vorsteuer = rechnung.vorsteuer_kz == KZ_VOLL
+
     def _buche(konto_aufwand, betrag, zusatz=''):
         return Buchung.objects.create(
             objekt=rechnung.objekt,
@@ -120,18 +142,21 @@ def buche_aufwand_aus_schwebe(rechnung, buchungsdatum: date, gebucht_von):
             wirtschaftsjahr_nr=wj.jahr if wj else jahr,
             status='festgeschrieben',
             erstellt_von=gebucht_von,
+            eingangsrechnung=rechnung if mit_vorsteuer else None,
         )
 
     splits = list(rechnung.splits.select_related('aufwandskonto').all())
     erste = None
     if splits:
         for split in splits:
-            b = _buche(konto_im_jahr(split.aufwandskonto, jahr), split.betrag,
+            netto_oder_brutto = split.betrag - (split.ust_betrag or Decimal('0')) if mit_vorsteuer else split.betrag
+            b = _buche(konto_im_jahr(split.aufwandskonto, jahr), netto_oder_brutto,
                        f" (Split {split.position + 1}/{len(splits)})")
             erste = erste or b
     else:
-        erste = _buche(konto_im_jahr(rechnung.aufwandskonto, jahr),
-                       abs(rechnung.betrag_brutto))
+        betrag_aufwand = abs(rechnung.betrag_brutto) - (rechnung.ust_betrag or Decimal('0')) if mit_vorsteuer \
+            else abs(rechnung.betrag_brutto)
+        erste = _buche(konto_im_jahr(rechnung.aufwandskonto, jahr), betrag_aufwand)
 
     rechnung.aufwand_buchung = erste
     if not rechnung.buchung_id:
@@ -140,6 +165,7 @@ def buche_aufwand_aus_schwebe(rechnung, buchungsdatum: date, gebucht_von):
     return erste
 
 
+@transaction.atomic
 def rechnung_bezahlen(rechnung, buchungsdatum: date, gebucht_von):
     """
     Phase 2 – Zahlungslauf.
@@ -147,6 +173,10 @@ def rechnung_bezahlen(rechnung, buchungsdatum: date, gebucht_von):
     Buchung 1: Soll Aufwandskonto (50xxx) / Haben 15900
     Buchung 2: Soll Kreditorenkonto (70xxx) / Haben 13600
     Schließt KreditorOP (status='bezahlt', betrag_offen=0).
+
+    Atomar (Stufe 5b-1a): scheitert eine Buchung — z.B. das Skonto-1576-Bein in einem per USt-Voranmeldung verbuchten
+    Zeitraum (``UStZeitraumGesperrt``) —, wird der gesamte Vorgang zurückgerollt (kein Teilzustand).
+    Bei ``vorsteuer_kz='voll'`` siehe ``_bezahle_mit_vorsteuer``.
     """
     if rechnung.status == "bezahlt":
         raise ValidationError("Rechnung ist bereits bezahlt.")
@@ -208,6 +238,12 @@ def rechnung_bezahlen(rechnung, buchungsdatum: date, gebucht_von):
         f"{rechnung.kreditor.name if rechnung.kreditor else 'Lieferant'}"
     )
     ref = rechnung.rechnungsnummer or str(rechnung.id)
+
+    if rechnung.vorsteuer_kz == KZ_VOLL:
+        return _bezahle_mit_vorsteuer(
+            rechnung, buchungsdatum, gebucht_von, konto_15900, konto_13600, kreditor_konto, wj,
+            belegnr, text, ref,
+        )
 
     # ── Split-Buchungen ──────────────────────────────────────────────────────
     # Aufwandskonten ins Jahr des Buchungsdatums auflösen — die FKs zeigen auf
@@ -383,6 +419,103 @@ def rechnung_bezahlen(rechnung, buchungsdatum: date, gebucht_von):
     rechnung.status = "bezahlt"
     rechnung.save(update_fields=["aufwand_buchung", "buchung", "status", "skonto_genutzt"])
 
+    return buchung_aufwand, buchung_kreditor
+
+
+def _bezahle_mit_vorsteuer(rechnung, buchungsdatum, gebucht_von, konto_15900, konto_13600, kreditor_konto, wj,
+                           belegnr, text, ref):
+    """Phase 2 bei vorsteuer_kz='voll' (Stufe 5b-1a); läuft innerhalb der Transaktion von ``rechnung_bezahlen``.
+
+    Normale Rechnung (je Position = Split bzw. die ganze Rechnung):
+      Soll Aufwand / Haben 15900          netto_i - skonto_netto_i
+      Soll 70xxx   / Haben 13600          brutto - skonto
+      mit Skonto:  Soll 70xxx / Haben 15900   skonto_netto (gesamt)
+                   Soll 70xxx / Haben 1576    skonto_ust je Steuersatz (steuer_kz 'vorsteuer', ust_satz)
+    Gutschrift: Soll 15900 / Haben Aufwand (netto_i) und Soll 13600 / Haben 70xxx (brutto); Skonto wird — wie bisher —
+    bei Gutschriften nicht angewendet. 15900 und 70xxx sind nach der Zahlung exakt 0. Das Skonto-Bein auf 1576 liegt am
+    Zahlungsdatum; in einem per USt-Voranmeldung verbuchten Zeitraum wirft ``Buchung.save`` ``UStZeitraumGesperrt`` und
+    ``rechnung_bezahlen`` rollt alles zurück.
+    """
+    from apps.konten.services import konto_im_jahr
+
+    ist_gutschrift = getattr(rechnung, 'ist_gutschrift', False)
+    brutto = rechnung.betrag_brutto
+    positionen = positionen_der_rechnung(rechnung)
+    summe = sum((p.brutto for p in positionen), Decimal('0'))
+    if abs(summe - brutto) > Decimal('0.005'):
+        raise ValidationError(f"Split-Summe {summe} ≠ Rechnungsbetrag {brutto} — bitte Splits korrigieren.")
+
+    skonto = Decimal('0.00')
+    if not ist_gutschrift and skonto_anwendbar(rechnung, buchungsdatum):
+        skonto = rechnung.skonto_betrag
+    anteile = verteile_skonto(positionen, skonto) if skonto > 0 else []
+    skonto_netto_je_pos = {a.index: a.netto for a in anteile}
+
+    def _buche(soll, haben, betrag, buchungstext, **extra):
+        return Buchung.objects.create(
+            objekt=rechnung.objekt,
+            soll_konto=soll,
+            haben_konto=haben,
+            betrag=betrag,
+            buchungsdatum=buchungsdatum,
+            buchungstext=buchungstext,
+            belegnr=belegnr,
+            beleg_referenz=ref,
+            wirtschaftsjahr=wj,
+            wirtschaftsjahr_nr=wj.jahr if wj else buchungsdatum.year,
+            status='festgeschrieben',
+            erstellt_von=gebucht_von,
+            eingangsrechnung=rechnung,
+            **extra,
+        )
+
+    # Aufwand je Position (netto abzüglich Netto-Skonto)
+    jahr = buchungsdatum.year
+    buchung_aufwand = None
+    for p in positionen:
+        aufwand = p.netto - skonto_netto_je_pos.get(p.index, Decimal('0.00'))
+        if aufwand == 0:
+            continue
+        konto_aufwand = konto_im_jahr(p.aufwandskonto, jahr)
+        pos_text = f"{text} (Split {p.index + 1}/{len(positionen)})" if p.ist_split else text
+        if ist_gutschrift:
+            b = _buche(konto_15900, konto_aufwand, aufwand, pos_text)
+        else:
+            b = _buche(konto_aufwand, konto_15900, aufwand, pos_text)
+        buchung_aufwand = buchung_aufwand or b
+
+    # Kreditor-Ausgleich (Zahlungsteil)
+    if ist_gutschrift:
+        buchung_kreditor = _buche(konto_13600, kreditor_konto, brutto, text)
+    else:
+        buchung_kreditor = _buche(kreditor_konto, konto_13600, brutto - skonto, text)
+
+    # Skonto: Netto-Teil gegen 15900, USt-Teil je Steuersatz gegen 1576 (Vorsteuerkorrektur zum Zahlungsdatum)
+    if skonto > 0:
+        skonto_netto = sum((a.netto for a in anteile), Decimal('0.00'))
+        if skonto_netto > 0:
+            _buche(kreditor_konto, konto_15900, skonto_netto, f"{text} (Skonto netto {skonto_netto})")
+        ust_summen = ust_je_satz(anteile)
+        if ust_summen:
+            konto_1576 = finde_konto_vorsteuer(rechnung.objekt_id, buchungsdatum)
+            for satz, ust in ust_summen:
+                _buche(kreditor_konto, konto_1576, ust, f"{text} (Skonto Vorsteuer {ust})",
+                       steuer_kz=STEUER_KZ_VORSTEUER, ust_satz=satz)
+        rechnung.skonto_genutzt = True
+
+    try:
+        op = rechnung.kreditor_op
+        op.zahlung_buchung = buchung_kreditor
+        op.betrag_offen = Decimal('0.00')
+        op.status = 'bezahlt'
+        op.save(update_fields=['zahlung_buchung', 'betrag_offen', 'status'])
+    except KreditorOP.DoesNotExist:
+        pass
+
+    rechnung.aufwand_buchung = buchung_aufwand
+    rechnung.buchung = buchung_aufwand
+    rechnung.status = 'bezahlt'
+    rechnung.save(update_fields=['aufwand_buchung', 'buchung', 'status', 'skonto_genutzt'])
     return buchung_aufwand, buchung_kreditor
 
 

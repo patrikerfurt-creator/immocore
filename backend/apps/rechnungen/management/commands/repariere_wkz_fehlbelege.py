@@ -55,10 +55,13 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         from datetime import date
+        from django.core.exceptions import ValidationError
+        from django.db import transaction
         from apps.rechnungen.models import Rechnung, Verarbeitungslog
         from apps.rechnungen.services.rechnung_op_service import (
             rechnung_freigeben as op_freigeben,
         )
+        from apps.rechnungen.services.vorsteuer_service import plane_vorsteuer
 
         nummer = options.get('rechnung')
         alle = options['alle']
@@ -122,18 +125,33 @@ class Command(BaseCommand):
                 f'  {kennung}  {r.betrag_brutto} €  Objekt {getattr(r.objekt, "objektnummer", "?")}  '
                 f'-> zurueck auf normalen Weg, OP neu erzeugen'
             )
+
+            # Vorsteuer ZH/SEV (Stufe 5b-1a): In Objekten mit Umsatzsteuer verlangt die Freigabe eine ausdrueckliche
+            # Vorsteuer-Entscheidung (voll/nicht). Fehlt sie, wird NICHT stillschweigend ohne Vorsteuer freigegeben,
+            # sondern die Rechnung uebersprungen (erst in der Rechnungserfassung nachtragen).
+            try:
+                plane_vorsteuer(r, buchungsdatum or r.rechnungsdatum or date.today())
+            except ValidationError as exc:
+                self.stdout.write(self.style.WARNING(
+                    f'  ÜBERSPRUNGEN {kennung}: Vorsteuer-Angaben fehlen/unzulässig — {" ".join(exc.messages)}'
+                ))
+                uebersprungen += 1
+                continue
+
             if not commit:
                 continue
 
             try:
                 # Status aus 'wkz_beleg' zurueck in einen freigabefaehigen Zustand,
-                # dann regulaere OP-Buchung ueber den Freigabe-Service.
-                r.status = 'in_buchhaltung'
-                r.save(update_fields=['status'])
-                op_freigeben(
-                    r, r.aufwandskonto, user,
-                    buchungsdatum=buchungsdatum or r.rechnungsdatum,
-                )
+                # dann regulaere OP-Buchung ueber den Freigabe-Service (atomar: bei einem Fehler bleibt der
+                # urspruengliche Status erhalten).
+                with transaction.atomic():
+                    r.status = 'in_buchhaltung'
+                    r.save(update_fields=['status'])
+                    op_freigeben(
+                        r, r.aufwandskonto, user,
+                        buchungsdatum=buchungsdatum or r.rechnungsdatum,
+                    )
                 Verarbeitungslog.objects.create(
                     rechnung=r,
                     aktion='WKZ-Fehlbeleg korrigiert',

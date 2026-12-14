@@ -74,7 +74,9 @@ class BuchungSerializer(serializers.ModelSerializer):
         fields = '__all__'
         # miet_sollstellung / miet_zahlung werden nur von den Miet-Services gesetzt, ust_voranmeldung nur vom
         # Voranmeldungs-Service (sonst liesse sich die USt-Zeitraumsperre per FK umgehen).
-        read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung', 'ust_voranmeldung']
+        # eingangsrechnung (Stufe 5b) setzt nur der Rechnungs-Service (Vorsteuer-Beine einer Eingangsrechnung).
+        read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung', 'ust_voranmeldung',
+                            'eingangsrechnung']
 
     def validate(self, attrs):
         """
@@ -86,6 +88,15 @@ class BuchungSerializer(serializers.ModelSerializer):
         from .services.kreditor_buchung_service import kreditorkonto_ergaenzen
 
         attrs = super().validate(attrs)
+
+        # Stufe 5b: der Steuerschluessel 'vorsteuer' gehoert zum 1576-Bein einer Eingangsrechnung (DB-Constraint:
+        # eingangsrechnung gesetzt) und kann nicht ueber die generische Buchungs-API vergeben werden.
+        if attrs.get('steuer_kz') == 'vorsteuer' and (
+            self.instance is None or self.instance.steuer_kz != 'vorsteuer'
+        ):
+            raise serializers.ValidationError(
+                {'steuer_kz': 'Der Steuerschlüssel „vorsteuer“ wird nur von der Eingangsrechnung vergeben.'}
+            )
 
         # Stufe 1: Mieterkonten sind reine Stammdaten — keine Buchung darauf.
         # Geprüft wird das (ggf. geänderte) Personenkonto der Buchung und das

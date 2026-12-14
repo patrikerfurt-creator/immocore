@@ -10,6 +10,16 @@ Gutschrift (ist_gutschrift=True):
                        KreditorOP.betrag_ursprung = -Betrag (Lieferant schuldet WEG)
 
 Phase 2 (Zahlung):   → rechnung_zahlung_service
+
+Vorsteuer ZH/SEV (Stufe 5b-1a): Nur bei Rechnungen mit ``vorsteuer_kz='voll'`` (Objekt ZH/SEV mit Umsatzsteuer, bei der
+Freigabe ausdrücklich gewählt) wird die Phase 1 in ZWEI Buchungen (je Steuersatz ein weiteres 1576-Bein) mit derselben
+Belegnummer geteilt, Status 'festgeschrieben':
+
+  Soll 15900 NETTO  / Haben Kreditor 70xxx NETTO
+  Soll 1576  USt    / Haben Kreditor 70xxx USt     (steuer_kz='vorsteuer', ust_satz), eingangsrechnung gesetzt
+
+Der KreditorOP bleibt über den BRUTTO-Betrag. Gutschrift: alle Beine vertauscht. Für '' (Altbestand, WEG, Objekte ohne
+Steuer) und 'nicht' bleibt die Buchung BYTE-GLEICH wie bisher (Regel F8).
 """
 from datetime import date
 from django.core.exceptions import ValidationError
@@ -24,6 +34,11 @@ from apps.rechnungen.konstanten import (
     KONTO_SCHWEBENDE_ER,
 )
 from apps.rechnungen.services.rechnung_buchungstext_service import einzelkosten_suffix
+from apps.rechnungen.services.vorsteuer_service import (
+    STEUER_KZ_VORSTEUER,
+    finde_konto_vorsteuer,
+    plane_vorsteuer,
+)
 
 
 def _naechste_belegnr(buchungsdatum: date) -> str:
@@ -106,7 +121,8 @@ def _validiere_aufwandskonto(konto: Konto, objekt_id) -> None:
 
 
 @transaction.atomic
-def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buchungsdatum: date = None):
+def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buchungsdatum: date = None,
+                       vorsteuer_kz=None, ust_betrag=None):
     """
     Phase 1: OP-Buchung anlegen und KreditorOP erstellen.
 
@@ -115,6 +131,10 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
 
     freigegeben_von darf None sein (System-Auto-Buchung via Erkennungs-Pipeline).
     buchungsdatum: Nachbuchung in vergangenes WJ — defaults to today.
+    vorsteuer_kz / ust_betrag (optional, Stufe 5b-1a): überschreiben die Werte am Rechnungsdatensatz (Freigabe-Dialog);
+    sonst gelten die dort erfassten Werte. In Objekten mit Umsatzsteuer (ZH/SEV) ist die ausdrückliche Wahl 'voll' oder
+    'nicht' Pflicht, sonst ValidationError. Das Kennzeichen wird bei der Freigabe als Snapshot festgehalten.
+    Warnungen (z.B. USt weicht von Netto x Satz ab) stehen danach in ``rechnung.vorsteuer_warnungen``.
     """
     if rechnung.op_buchung_id:
         raise ValidationError("OP-Buchung existiert bereits.")
@@ -134,6 +154,11 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
         raise ValidationError("Kein Betrag vorhanden – Freigabe nicht möglich.")
     if not rechnung.kreditor_id:
         raise ValidationError("Kein Kreditor zugeordnet – Freigabe nicht möglich.")
+
+    if vorsteuer_kz is not None:
+        rechnung.vorsteuer_kz = vorsteuer_kz
+    if ust_betrag is not None:
+        rechnung.ust_betrag = ust_betrag
 
     hat_splits = rechnung.splits.exists()
     if aufwandskonto is not None:
@@ -168,6 +193,10 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
     wj = konto_15900.wirtschaftsjahr
     ist_gutschrift = getattr(rechnung, 'ist_gutschrift', False)
 
+    # Vorsteuer (Stufe 5b-1a): Pflichtangaben prüfen, BEVOR irgendetwas gebucht wird.
+    plan = plane_vorsteuer(rechnung, heute)
+    konto_1576 = finde_konto_vorsteuer(rechnung.objekt_id, heute) if plan.voll else None
+
     # Buchungsrichtung: bei Gutschrift Soll/Haben invertiert
     if ist_gutschrift:
         # Gutschrift: Lieferant schuldet WEG → Forderung
@@ -182,24 +211,33 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
         haben_konto = kreditor_konto
         buchungstext_prefix = "ER"   # Eingangsrechnung
 
-    buchung = Buchung.objects.create(
-        objekt=rechnung.objekt,
-        soll_konto=soll_konto,
-        haben_konto=haben_konto,
-        betrag=rechnung.betrag_brutto,
-        buchungsdatum=heute,
-        buchungstext=(
-            f"{buchungstext_prefix} {rechnung.rechnungsnummer or rechnung.dateiname or str(rechnung.id)[:8]}"
-            f" / {kreditor_str}"
-            f"{einzelkosten_suffix(rechnung)}"
-        ),
-        belegnr=_naechste_belegnr(heute),
-        beleg_referenz=rechnung.rechnungsnummer or str(rechnung.id),
-        wirtschaftsjahr=wj,
-        wirtschaftsjahr_nr=wj.jahr if wj else heute.year,
-        status="entwurf",
-        erstellt_von=freigegeben_von,
+    buchungstext = (
+        f"{buchungstext_prefix} {rechnung.rechnungsnummer or rechnung.dateiname or str(rechnung.id)[:8]}"
+        f" / {kreditor_str}"
+        f"{einzelkosten_suffix(rechnung)}"
     )
+    belegnr = _naechste_belegnr(heute)
+
+    if plan.voll:
+        buchung = _buche_freigabe_mit_vorsteuer(
+            rechnung, plan, konto_15900, kreditor_konto, konto_1576, ist_gutschrift,
+            heute, buchungstext, belegnr, wj, freigegeben_von,
+        )
+    else:
+        buchung = Buchung.objects.create(
+            objekt=rechnung.objekt,
+            soll_konto=soll_konto,
+            haben_konto=haben_konto,
+            betrag=rechnung.betrag_brutto,
+            buchungsdatum=heute,
+            buchungstext=buchungstext,
+            belegnr=belegnr,
+            beleg_referenz=rechnung.rechnungsnummer or str(rechnung.id),
+            wirtschaftsjahr=wj,
+            wirtschaftsjahr_nr=wj.jahr if wj else heute.year,
+            status="entwurf",
+            erstellt_von=freigegeben_von,
+        )
 
     # KreditorOP: bei Gutschrift negativer Betrag (Forderung gegen Lieferant)
     op_betrag = -rechnung.betrag_brutto if ist_gutschrift else rechnung.betrag_brutto
@@ -224,11 +262,55 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
             rechnung.aufwandskonto = erster_split.aufwandskonto
     rechnung.op_buchung = buchung
     rechnung.status = "freigegeben"   # v1.1: Freigabe erteilt, OP gebucht
+    # Snapshot der Vorsteuer-Entscheidung (danach unveränderlich, siehe vorsteuer_service)
+    rechnung.vorsteuer_kz = plan.kz
+    rechnung.vorsteuer_betrag = plan.vorsteuer_betrag
+    rechnung.vorsteuer_warnungen = plan.warnungen
 
     # GoBD: Beleg wird mit der OP-Buchung unveränderlich
     if rechnung.beleg_dokument_id:
         sperre_beleg_revisionssicher(rechnung.beleg_dokument)
 
-    rechnung.save(update_fields=["aufwandskonto", "op_buchung", "status"])
+    rechnung.save(update_fields=[
+        "aufwandskonto", "op_buchung", "status", "vorsteuer_kz", "vorsteuer_betrag", "ust_betrag",
+    ])
 
     return rechnung
+
+
+def _buche_freigabe_mit_vorsteuer(rechnung, plan, konto_15900, kreditor_konto, konto_1576, ist_gutschrift,
+                                  datum, buchungstext, belegnr, wj, erstellt_von) -> Buchung:
+    """Phase 1 bei vorsteuer_kz='voll': Netto-Buchung + je Steuersatz ein 1576-Bein, gleiche Belegnummer, festgeschrieben.
+
+    Normal:     Soll 15900 / Haben 70xxx (netto)  und  Soll 1576 / Haben 70xxx (USt, steuer_kz 'vorsteuer', ust_satz).
+    Gutschrift: alle Beine vertauscht (Haben 1576). Liegt ``datum`` in einem per USt-Voranmeldung verbuchten Zeitraum,
+    wirft ``Buchung.save`` ``UStZeitraumGesperrt`` — die umschliessende Transaktion rollt dann alles zurück.
+    Gibt die Netto-Buchung zurück (sie wird ``Rechnung.op_buchung`` und ``KreditorOP.buchung``).
+    """
+    def _anlegen(soll_normal, haben_normal, betrag, text, **extra):
+        soll, haben = (haben_normal, soll_normal) if ist_gutschrift else (soll_normal, haben_normal)
+        return Buchung.objects.create(
+            objekt=rechnung.objekt,
+            soll_konto=soll,
+            haben_konto=haben,
+            betrag=betrag,
+            buchungsdatum=datum,
+            buchungstext=text,
+            belegnr=belegnr,
+            beleg_referenz=rechnung.rechnungsnummer or str(rechnung.id),
+            wirtschaftsjahr=wj,
+            wirtschaftsjahr_nr=wj.jahr if wj else datum.year,
+            status="festgeschrieben",
+            erstellt_von=erstellt_von,
+            eingangsrechnung=rechnung,
+            **extra,
+        )
+
+    netto = rechnung.betrag_brutto - plan.vorsteuer_betrag
+    netto_buchung = _anlegen(konto_15900, kreditor_konto, netto, buchungstext)
+    for satz, ust in plan.ust_je_satz:
+        _anlegen(
+            konto_1576, kreditor_konto, ust, f"{buchungstext} (Vorsteuer {satz.normalize():f} %)",
+            steuer_kz=STEUER_KZ_VORSTEUER, ust_satz=satz,
+        )
+    return netto_buchung

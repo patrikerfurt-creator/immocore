@@ -436,10 +436,61 @@ class Rechnung(models.Model):
                   'validierung, hinweis, ampel}}. Reine Darstellungsdaten.',
     )
 
+    # --- Vorsteuer ZH/SEV (Stufe 5b-1a) -------------------------------------
+    # '' = Altbestand / Objekt ohne Vorsteuer (Buchung wie bisher), 'nicht' = Objekt mit USt, aber kein
+    # Vorsteuerabzug (Buchung wie bisher, brutto), 'voll' = Vorsteuer wird bei Freigabe auf 1576 gebucht.
+    # Spaeter (Stufe 5c) kommt 'anteilig' hinzu. Bei Freigabe wird das Kennzeichen als Snapshot festgehalten.
+    VORSTEUER_KZ_KEINE = ''
+    VORSTEUER_KZ_VOLL = 'voll'
+    VORSTEUER_KZ_NICHT = 'nicht'
+    VORSTEUER_KZ_CHOICES = [
+        ('', 'Nicht festgelegt (Altbestand / Objekt ohne Umsatzsteuer)'),
+        ('voll', 'Vorsteuer voll abziehbar'),
+        ('nicht', 'Kein Vorsteuerabzug'),
+    ]
+    ust_betrag = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text='Auf der Rechnung ausgewiesene Umsatzsteuer (§ 14 Abs. 4 Nr. 8 UStG); brutto = netto + USt.',
+    )
+    vorsteuer_kz = models.CharField(
+        max_length=10, blank=True, default='', choices=VORSTEUER_KZ_CHOICES,
+        help_text="'' = Altbestand/ohne Vorsteuerlogik, 'voll' = Vorsteuer wird bei der Freigabe gebucht, "
+                  "'nicht' = kein Abzug. Nach der Freigabe unveraenderlich (Snapshot).",
+    )
+    vorsteuer_betrag = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal('0'),
+        help_text="Abziehbarer Vorsteuerbetrag (Snapshot): 0 bei ''/'nicht', = ust_betrag bei 'voll'.",
+    )
+
     class Meta:
         verbose_name = 'Rechnung'
         verbose_name_plural = 'Rechnungen'
         ordering = ['-erstellt_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(vorsteuer_kz__in=['', 'voll', 'nicht']),
+                name='ck_rg_vorsteuer_kz_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ust_betrag__isnull=True) | models.Q(ust_betrag__gte=0),
+                name='ck_rg_ust_nicht_negativ',
+            ),
+            # Altzeilen haben ust_betrag NULL; ist netto oder brutto NULL, ist der Vergleich NULL (= erfuellt).
+            # Die Pflicht zu beiden Betraegen bei 'voll' prueft der Service (vorsteuer_service).
+            models.CheckConstraint(
+                condition=models.Q(ust_betrag__isnull=True)
+                | models.Q(betrag_brutto=models.F('betrag_netto') + models.F('ust_betrag')),
+                name='ck_rg_brutto_gleich_netto_plus_ust',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    (models.Q(vorsteuer_kz__in=['', 'nicht']) & models.Q(vorsteuer_betrag=0))
+                    | (models.Q(vorsteuer_kz='voll') & models.Q(ust_betrag__isnull=False)
+                       & models.Q(vorsteuer_betrag=models.F('ust_betrag')))
+                ),
+                name='ck_rg_vorsteuer_betrag',
+            ),
+        ]
 
     @property
     def ist_geprueft(self):
@@ -520,14 +571,33 @@ class RechnungSplitPosition(models.Model):
         Konto, on_delete=models.PROTECT, related_name='+',
         help_text='Aufwandskonto dieser Split-Position',
     )
-    betrag         = models.DecimalField(max_digits=12, decimal_places=2)
+    betrag         = models.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Bruttobetrag der Position (inkl. Umsatzsteuer); die Summe aller Positionen = betrag_brutto.',
+    )
     position       = models.PositiveIntegerField(default=0, help_text='Reihenfolge (0-basiert)')
+    # Vorsteuer ZH/SEV (Stufe 5b-1a): nur bei Rechnungen mit vorsteuer_kz='voll' Pflicht.
+    ust_satz       = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        help_text='Umsatzsteuersatz der Position in Prozent.',
+    )
+    ust_betrag     = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text='In der Position (betrag, brutto) enthaltene Umsatzsteuer; 0 <= ust_betrag <= betrag.',
+    )
 
     class Meta:
         app_label = 'rechnungen'
         ordering  = ['position', 'id']
         verbose_name        = 'Rechnung-Split-Position'
         verbose_name_plural = 'Rechnung-Split-Positionen'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(ust_betrag__isnull=True)
+                | (models.Q(ust_betrag__gte=0) & models.Q(ust_betrag__lte=models.F('betrag'))),
+                name='ck_rgsplit_ust_bereich',
+            ),
+        ]
 
     def __str__(self):
         return f"Split {self.position}: {self.aufwandskonto} | {self.betrag} €"

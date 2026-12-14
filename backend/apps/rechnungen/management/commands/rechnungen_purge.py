@@ -76,6 +76,11 @@ class Command(BaseCommand):
                 rechnungen.exclude(**{feld: None}).values_list(feld, flat=True)
             )
 
+        # Buchungen mit Verweis auf die Rechnung (Vorsteuer-Beine, Stufe 5b; PROTECT -> Rechnung)
+        buchung_ids.update(
+            Buchung.objects.filter(eingangsrechnung_id__in=rechnung_ids).values_list('pk', flat=True)
+        )
+
         kreditor_ops = KreditorOP.objects.filter(rechnung_id__in=rechnung_ids)
         for feld in ('buchung_id', 'zahlung_buchung_id'):
             buchung_ids.update(
@@ -128,6 +133,12 @@ class Command(BaseCommand):
         with transaction.atomic():
             self.stdout.write('  Lösche KreditorOPs...')
             n_kop, _ = kreditor_ops.delete()
+
+            # Buchung.eingangsrechnung (PROTECT -> Rechnung): Vorsteuer-Beine (steuer_kz 'vorsteuer', Verweis per
+            # CheckConstraint Pflicht) loeschen, bei den uebrigen Beinen den Verweis loesen (sie werden unten geloescht)
+            vs_beine = Buchung.objects.filter(eingangsrechnung_id__in=rechnung_ids)
+            vs_beine.filter(steuer_kz='vorsteuer').delete()
+            vs_beine.update(eingangsrechnung=None)
 
             self.stdout.write('  Lösche Rechnungen (inkl. Splits/Freigaben/Dubletten)...')
             n_r, _ = Rechnung.objects.filter(pk__in=rechnung_ids).delete()
