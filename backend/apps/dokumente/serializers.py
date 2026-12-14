@@ -63,6 +63,8 @@ class DokumentSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'id', 'hochgeladen_am',
             'revisionssicher', 'revisionssicher_seit', 'sha256', 'beleg_nummer', 'abgelegt_am',
+            # Wer das Register gesetzt hat, bestimmt das System (siehe validate).
+            'register_quelle',
         ]
 
     def _rechnung(self, obj):
@@ -158,4 +160,9 @@ class DokumentSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         {feld: f"Das Feld '{feld}' kann bei einem bestehenden Dokument nicht geändert werden."}
                     )
+        # Ein ueber die Maske gewaehltes Register ist Handarbeit. Kein Register
+        # gewaehlt heisst NICHT "bewusst unsortiert" — dann darf eine
+        # Ablageregel noch greifen.
+        if attrs.get('register') is not None:
+            attrs['register_quelle'] = 'hand'
         return attrs

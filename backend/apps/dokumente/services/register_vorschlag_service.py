@@ -86,6 +86,17 @@ def _ueber_kreditor(dokument):
     return getattr(rechnung.kreditor, 'standard_register', None)
 
 
+def _ueber_ablageregel(dokument, register: list):
+    """Stufe 1a: gepflegte Ablageregel (``ablage_service``). Nur ein Treffer,
+    dessen Register in dieser Akte auch gilt, zaehlt."""
+    from apps.dokumente.services import ablage_service
+    regel = ablage_service.regel_fuer(dokument)
+    if regel is None:
+        return None
+    ids = {r.id for r in register}
+    return regel if regel.register_id in ids else None
+
+
 def _ueber_dokumenttyp(dokument, register_nach_code: dict):
     """Stufe 1: feste Zuordnung über den Dokumenttyp."""
     code = TYP_ZU_REGISTER.get(dokument.dokument_typ)
@@ -122,6 +133,13 @@ def schlage_register_vor(dokument, register: list, zusatztext: str = '') -> dict
         return {**ergebnis, 'register': treffer, 'quelle': 'kreditor',
                 'konfidenz': 1.0,
                 'begruendung': 'Standardregister des Kreditors.'}
+
+    regel = _ueber_ablageregel(dokument, register)
+    if regel is not None:
+        return {**ergebnis, 'register': regel.register, 'quelle': 'ablageregel',
+                'konfidenz': 1.0,
+                'begruendung': f'Ablageregel: {regel.get_merkmal_display()} '
+                               f'"{regel.wert}".'}
 
     treffer = _ueber_dokumenttyp(dokument, nach_code)
     if treffer is not None:

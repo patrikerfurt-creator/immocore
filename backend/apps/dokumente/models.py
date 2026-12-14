@@ -126,10 +126,16 @@ class Aktenregister(models.Model):
     AKTENART_WOHNUNG = 'wohnung'
     AKTENART_EIGENTUEMER = 'eigentuemer'
     AKTENART_ALLE = 'alle'
+    # Fuer Unterlagen, die an der Einheit haengen, aber genauso den
+    # Eigentuemer betreffen — Einzelwirtschaftsplan und Einzelabrechnung.
+    # Das Dokument liegt einmal an der Einheit; die Eigentuemerakte sammelt es
+    # ueber die Besitzzeit ein und zeigt es unter DEMSELBEN Register.
+    AKTENART_WOHNUNG_EIGENTUEMER = 'wohnung_eigentuemer'
     AKTENART_CHOICES = [
         (AKTENART_HAUS,        'Hausakte'),
         (AKTENART_WOHNUNG,     'Wohnungsakte'),
         (AKTENART_EIGENTUEMER, 'Eigentuemerakte'),
+        (AKTENART_WOHNUNG_EIGENTUEMER, 'Wohnungs- und Eigentuemerakte'),
         (AKTENART_ALLE,        'In allen Akten'),
     ]
 
@@ -153,7 +159,7 @@ class Aktenregister(models.Model):
     )
     bezeichnung = models.CharField(max_length=120)
     aktenart = models.CharField(
-        max_length=12, choices=AKTENART_CHOICES, default=AKTENART_HAUS)
+        max_length=20, choices=AKTENART_CHOICES, default=AKTENART_HAUS)
     eltern = models.ForeignKey(
         'self', on_delete=models.PROTECT, null=True, blank=True,
         related_name='unterregister',
@@ -210,6 +216,18 @@ class Aktenregister(models.Model):
             raise ValidationError(
                 'Das uebergeordnete Register gehoert zu einem anderen Objekt.')
 
+    @classmethod
+    def aktenarten_sichtbar_in(cls, aktenart: str) -> list[str]:
+        """Welche ``aktenart``-Werte eines Registers in der Akte ``aktenart``
+        erscheinen — die eine Stelle, an der das entschieden wird."""
+        werte = [aktenart, cls.AKTENART_ALLE]
+        if aktenart in (cls.AKTENART_WOHNUNG, cls.AKTENART_EIGENTUEMER):
+            werte.append(cls.AKTENART_WOHNUNG_EIGENTUEMER)
+        return werte
+
+    def gilt_in(self, aktenart: str) -> bool:
+        return self.aktenart in self.aktenarten_sichtbar_in(aktenart)
+
     @property
     def voller_pfad(self) -> str:
         """"01 Stammdaten / 01.2 Teilungserklaerung" — fuer Listen und Export."""
@@ -265,6 +283,21 @@ class Dokument(models.Model):
         help_text='Einordnung in die Aktengliederung. Leer = noch nicht '
                   'einsortiert; solche Dokumente sammelt die Aktenansicht '
                   'unter "Ohne Register", damit nichts unsichtbar wird.',
+    )
+    REGISTER_QUELLE_CHOICES = [
+        ('',       'Unbekannt (vor Einfuehrung erfasst)'),
+        ('hand',   'Von Hand'),
+        ('regel',  'Ablageregel'),
+        ('ki',     'KI-Lauf'),
+        ('system', 'Vom erzeugenden Modul'),
+    ]
+    register_quelle = models.CharField(
+        max_length=10, choices=REGISTER_QUELLE_CHOICES, blank=True, default='',
+        help_text='Wer das Register gesetzt hat. Macht Massenlaeufe messbar '
+                  'und ruecknehmbar, ohne Handarbeit anzufassen: '
+                  '"hand" ueberschreibt kein Lauf, und ein von Hand auf '
+                  '"ohne Register" gesetztes Dokument sortiert auch keine '
+                  'Regel wieder ein.',
     )
     dokument_datum = models.DateField(
         null=True, blank=True,
@@ -363,6 +396,17 @@ class Dokument(models.Model):
                 )
 
     def save(self, *args, **kwargs):
+        # Ablageregeln: ein noch nicht einsortiertes Dokument bekommt sein
+        # Register, sobald es eindeutig bestimmbar ist — beim Anlegen oder
+        # wenn spaeter der Kontext (z.B. der Vorgang) nachgetragen wird.
+        # Nie, wenn jemand bewusst "ohne Register" gewaehlt hat.
+        if self.register_id is None and self.register_quelle != 'hand':
+            from apps.dokumente.services import ablage_service
+            if ablage_service.wende_regel_an(self):
+                update_fields = kwargs.get('update_fields')
+                if update_fields is not None:
+                    kwargs['update_fields'] = (
+                        set(update_fields) | {'register', 'register_quelle'})
         # GoBD: bei revisionssicherem Dokument darf die Datei nicht ausgetauscht werden
         if self.pk:
             alt = Dokument.objects.filter(pk=self.pk).values('revisionssicher', 'datei').first()
@@ -414,3 +458,73 @@ class Dokument(models.Model):
 
     def __str__(self):
         return f"{self.anzeigename} ({self.kategorie})"
+
+
+class Ablageregel(models.Model):
+    """Deterministische Zuordnung Merkmal -> Register.
+
+    Pflegbare Stammdaten wie die Register selbst. Greift nur, wo die Antwort
+    eindeutig ist (ein EV-Protokoll gehoert IMMER nach 14) — freie
+    Korrespondenz bleibt beim Vorschlag ueber Kreditor/KI.
+
+    Rangfolge beim Abgleich: Kategorie vor Vorgangstyp vor Dokumenttyp (vom
+    spezifischen zum allgemeinen), innerhalb davon eine Regel fuer genau die
+    Aktenart des Dokuments vor einer Regel ohne Aktenart.
+    """
+    MERKMAL_KATEGORIE = 'kategorie'
+    MERKMAL_VORGANGSTYP = 'vorgangstyp'
+    MERKMAL_DOKUMENT_TYP = 'dokument_typ'
+    MERKMAL_CHOICES = [
+        (MERKMAL_KATEGORIE,    'Kategorie des Dokuments'),
+        (MERKMAL_VORGANGSTYP,  'Typ des Vorgangs (Code)'),
+        (MERKMAL_DOKUMENT_TYP, 'Dokumenttyp'),
+    ]
+    RANGFOLGE = [MERKMAL_KATEGORIE, MERKMAL_VORGANGSTYP, MERKMAL_DOKUMENT_TYP]
+
+    AKTENART_CHOICES = [
+        ('',                             'Jede Akte'),
+        (Aktenregister.AKTENART_HAUS,        'Hausakte (Owner Objekt)'),
+        (Aktenregister.AKTENART_WOHNUNG,     'Wohnungsakte (Owner Einheit)'),
+        (Aktenregister.AKTENART_EIGENTUEMER, 'Eigentuemerakte (Owner Person)'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    merkmal = models.CharField(max_length=20, choices=MERKMAL_CHOICES)
+    wert = models.CharField(
+        max_length=100,
+        help_text='Exakter Wert, z.B. Kategorie "EV-Protokoll" oder '
+                  'Vorgangstyp-Code "versicherungsschaden".')
+    aktenart = models.CharField(
+        max_length=20, choices=AKTENART_CHOICES, blank=True, default='',
+        help_text='Nur fuer Dokumente dieser Akte (bestimmt ueber den Owner). '
+                  'Leer = gilt fuer jedes Dokument mit diesem Merkmal.')
+    register = models.ForeignKey(
+        Aktenregister, on_delete=models.PROTECT, related_name='ablageregeln')
+    aktiv = models.BooleanField(default=True)
+    hinweis = models.CharField(max_length=200, blank=True, default='')
+
+    class Meta:
+        verbose_name = 'Ablageregel'
+        verbose_name_plural = 'Ablageregeln'
+        ordering = ['merkmal', 'wert', 'aktenart']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['merkmal', 'wert', 'aktenart'],
+                name='uniq_ablageregel_merkmal_wert_aktenart'),
+        ]
+
+    def __str__(self):
+        akte = f' [{self.get_aktenart_display()}]' if self.aktenart else ''
+        return f'{self.get_merkmal_display()} = {self.wert}{akte} -> {self.register}'
+
+    def clean(self):
+        super().clean()
+        # Eine Regel fuer die Wohnungsakte, die in ein Hausakten-Register
+        # zeigt, wuerde das Dokument in seiner eigenen Akte unter "In anderer
+        # Akte einsortiert" verstecken.
+        if self.aktenart and self.register_id and not self.register.gilt_in(self.aktenart):
+            raise ValidationError(
+                'Das Register erscheint nicht in der Akte, fuer die die Regel gilt.')
+        if self.register_id and self.register.objekt_id:
+            raise ValidationError(
+                'Ablageregeln zeigen nur auf Register der gemeinsamen Gliederung.')

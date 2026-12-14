@@ -16,7 +16,7 @@ from datetime import date
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from apps.dokumente.models import Aktenregister, Dokument
+from apps.dokumente.models import Ablageregel, Aktenregister, Dokument
 from apps.dokumente.services import akten_service
 from apps.objekte.models import Einheit, Objekt
 from apps.personen.models import EigentumsVerhaeltnis, Person
@@ -295,6 +295,7 @@ class NachRegisternTest(AktenBasis):
 
     def setUp(self):
         super().setUp()
+        Ablageregel.objects.all().delete()
         Aktenregister.objects.all().delete()
         self.r_stamm = Aktenregister.objects.create(
             code='01', bezeichnung='Stammdaten', sortierung=10,
@@ -343,7 +344,7 @@ class NachRegisternTest(AktenBasis):
         self.assertEqual(letzte['bezeichnung'], akten_service.OHNE_REGISTER)
         self.assertEqual(letzte['dokumente'], [ohne])
 
-    def test_register_einer_anderen_aktenart_landet_unter_ohne_register(self):
+    def test_register_einer_anderen_aktenart_landet_unter_andere_akte(self):
         nur_wohnung = Aktenregister.objects.create(
             code='W1', bezeichnung='Mietvertrag', sortierung=5,
             aktenart=Aktenregister.AKTENART_WOHNUNG)
@@ -355,4 +356,8 @@ class NachRegisternTest(AktenBasis):
             objekt=self.objekt_a)
 
         self.assertNotIn('W1', [g['code'] for g in gruppen])
+        # Einsortiert ist es — nur eben in einer anderen Akte. Es steht also
+        # nicht in der Arbeitsliste "Ohne Register", geht aber nicht verloren.
+        self.assertEqual(gruppen[-1]['art'], 'andere_akte')
         self.assertIn(fremd, gruppen[-1]['dokumente'])
+        self.assertNotIn(akten_service.OHNE_REGISTER, [g['bezeichnung'] for g in gruppen])

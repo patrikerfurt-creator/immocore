@@ -47,6 +47,13 @@ OHNE_REGISTER = 'Ohne Register'
 # traegt. Sollte selten sein, darf aber nicht unsichtbar werden.
 OHNE_OBJEKT = 'Ohne Objekt'
 
+# Dokumente, die ueber den Beziehungsgraphen in dieser Akte stehen, aber in
+# einem Register einer ANDEREN Akte einsortiert sind — z.B. die
+# Einzelabrechnungen (Register WE01) in der Hausakte. Sie sind abgelegt und
+# gehoeren deshalb nicht in die Arbeitsliste "Ohne Register"; verschwinden
+# duerfen sie trotzdem nicht.
+ANDERE_AKTE = 'In anderer Akte einsortiert'
+
 # Register der Hausakte, unter dem jede Eigentuemerversammlung eine eigene
 # Untergliederung bekommt ("16/A", "16/B" …). Siehe Seed-Migration
 # dokumente 0013; das Elternregister ist global (objekt=None).
@@ -173,7 +180,7 @@ def register_einer_akte(aktenart: str, objekt=None):
     """
     register = (Aktenregister.objects
                 .filter(aktiv=True)
-                .filter(Q(aktenart=aktenart) | Q(aktenart=Aktenregister.AKTENART_ALLE)))
+                .filter(aktenart__in=Aktenregister.aktenarten_sichtbar_in(aktenart)))
     if objekt is not None:
         register = register.filter(Q(objekt__isnull=True) | Q(objekt=objekt))
     else:
@@ -228,15 +235,22 @@ def nach_registern(dokumente, aktenart: str, objekt=None) -> list[dict]:
 
     Dokumente ohne Register kommen am Ende unter ``OHNE_REGISTER``.
     """
-    dokumente = list(dokumente.select_related('register', 'rechnung'))
+    # einheit/vorgang/person: die Aktenzeile zeigt die Herkunft — ohne
+    # select_related waere das bei grossen Akten eine Abfrage je Zeile.
+    dokumente = list(dokumente.select_related(
+        'register', 'rechnung', 'einheit', 'vorgang', 'person'))
 
     register = _baumreihenfolge(list(register_einer_akte(aktenart, objekt)))
 
     nach_id: dict = {r.id: [] for r in register}
     ohne: list = []
+    anderswo: list = []
     for dokument in dokumente:
         if dokument.register_id in nach_id:
             nach_id[dokument.register_id].append(dokument)
+        elif (dokument.register_id and dokument.register.objekt_id is None
+              and not dokument.register.gilt_in(aktenart)):
+            anderswo.append(dokument)
         elif _ist_rechnungsbeleg(dokument):
             # Rechnungsbelege OHNE Register nicht unter "Ohne Register" zeigen:
             # ihr Platz ist die Kreditorenakte, und in der Arbeitsliste wuerden
@@ -245,8 +259,9 @@ def nach_registern(dokumente, aktenart: str, objekt=None) -> list[dict]:
             # gelegt hat, bleibt sichtbar — der erste Zweig oben faengt ihn.
             continue
         else:
-            # Auch Dokumente in einem Register EINER ANDEREN Aktenart landen
-            # hier — sie gehen sonst in dieser Sicht verloren.
+            # Inaktive Register oder die objektspezifische Untergliederung
+            # eines anderen Objekts: hier sichtbar halten, sonst gingen sie
+            # in dieser Sicht verloren.
             ohne.append(dokument)
 
     def ebene(r) -> int:
@@ -258,6 +273,7 @@ def nach_registern(dokumente, aktenart: str, objekt=None) -> list[dict]:
 
     gruppen = [{
         'register': r,
+        'art': 'register',
         'code': r.code,
         'bezeichnung': r.bezeichnung,
         'pfad': r.voller_pfad,
@@ -274,6 +290,7 @@ def nach_registern(dokumente, aktenart: str, objekt=None) -> list[dict]:
     if ohne:
         gruppen.append({
             'register': None,
+            'art': 'ohne_register',
             'code': '',
             'bezeichnung': OHNE_REGISTER,
             'pfad': OHNE_REGISTER,
@@ -282,6 +299,19 @@ def nach_registern(dokumente, aktenart: str, objekt=None) -> list[dict]:
             'objektspezifisch': False,
             'dokumente': ohne,
             'anzahl': len(ohne),
+        })
+    if anderswo:
+        gruppen.append({
+            'register': None,
+            'art': 'andere_akte',
+            'code': '',
+            'bezeichnung': ANDERE_AKTE,
+            'pfad': ANDERE_AKTE,
+            'eltern_id': None,
+            'ebene': 0,
+            'objektspezifisch': False,
+            'dokumente': anderswo,
+            'anzahl': len(anderswo),
         })
     return gruppen
 

@@ -1,7 +1,7 @@
 import logging
 import mimetypes
 
-from django.db.models import ProtectedError
+from django.db.models import Q, ProtectedError
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -19,7 +19,7 @@ class DokumentViewSet(viewsets.ModelViewSet):
     serializer_class = DokumentSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['dateiname', 'beschreibung', 'kategorie']
+    search_fields = ['titel', 'dateiname', 'beschreibung', 'kategorie']
     ordering_fields = [
         'hochgeladen_am', 'dateiname', 'kategorie',
         'rechnung__rechnungsdatum', 'rechnung__betrag_brutto',
@@ -43,6 +43,24 @@ class DokumentViewSet(viewsets.ModelViewSet):
             qs = qs.fuer_einheit(einheit_id)
         if kategorie:
             qs = qs.filter(kategorie=kategorie)
+        p = self.request.query_params
+        if p.get('register'):
+            if p['register'] == 'ohne':
+                qs = qs.filter(register__isnull=True)
+            else:
+                # Mit Unterregistern: "16" findet auch "16/A".
+                qs = qs.filter(Q(register=p['register'])
+                               | Q(register__eltern=p['register']))
+        if p.get('dokument_typ'):
+            qs = qs.filter(dokument_typ=p['dokument_typ'])
+        if p.get('jahr', '').isdigit():
+            jahr = int(p['jahr'])
+            qs = qs.filter(Q(dokument_datum__year=jahr)
+                           | Q(dokument_datum__isnull=True, hochgeladen_am__year=jahr))
+        if p.get('person'):
+            qs = qs.fuer_person(p['person'])
+        if p.get('vorgang'):
+            qs = qs.filter(vorgang=p['vorgang'])
         return qs
 
     def create(self, request, *args, **kwargs):

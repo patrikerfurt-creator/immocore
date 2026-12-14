@@ -23,6 +23,10 @@ class AktenDokumentSerializer(serializers.ModelSerializer):
     # Der Name, der in der Liste steht: Titel, sonst aus der Rechnung
     # abgeleitet, sonst der Dateiname (siehe Dokument.anzeigename).
     anzeigename = serializers.CharField(read_only=True)
+    # Jahr fuer die Gliederung innerhalb eines Registers: fachliches Datum,
+    # ersatzweise Ablagedatum — dieselbe Regel wie in der Eigentuemerakte.
+    jahr = serializers.SerializerMethodField()
+    register_bezeichnung = serializers.SerializerMethodField()
 
     class Meta:
         model = Dokument
@@ -30,9 +34,18 @@ class AktenDokumentSerializer(serializers.ModelSerializer):
             'id', 'dateiname', 'titel', 'anzeigename',
             'dokument_typ', 'kategorie', 'beschreibung',
             'dokument_datum', 'hochgeladen_am', 'version',
-            'ist_mail', 'herkunft',
+            'ist_mail', 'herkunft', 'jahr',
+            'register_quelle', 'register_bezeichnung',
         ]
         read_only_fields = fields
+
+    def get_jahr(self, obj) -> int | None:
+        if obj.dokument_datum:
+            return obj.dokument_datum.year
+        return obj.hochgeladen_am.year if obj.hochgeladen_am else None
+
+    def get_register_bezeichnung(self, obj) -> str:
+        return str(obj.register) if obj.register_id else ''
 
     def get_ist_mail(self, obj) -> bool:
         return (obj.dateiname or '').lower().endswith(('.eml', '.msg'))
@@ -65,6 +78,9 @@ class RegisterGruppeSerializer(serializers.Serializer):
     "Versicherungen" sähe aus wie eine Akte ohne Versicherungsbedarf.
     """
     register_id = serializers.SerializerMethodField()
+    # 'register' | 'ohne_register' | 'andere_akte' — die beiden Sammelgruppen
+    # haben beide keine register_id und muessen unterscheidbar sein.
+    art = serializers.CharField()
     code = serializers.CharField()
     bezeichnung = serializers.CharField()
     pfad = serializers.CharField()
