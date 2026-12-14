@@ -1,0 +1,89 @@
+"""
+Sperren rund um die verbuchte USt-Voranmeldung (Stufe 5a-2, Entscheidung E5: HARTE Sperre).
+
+Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Service bei jeder Neuanlage):
+
+* ``pruefe_ust_zeitraum_offen``           Neuanlage einer steuerrelevanten Buchung in einen per Voranmeldung
+                                          abgeschlossenen Zeitraum desselben Objekts -> ``UStZeitraumGesperrt``.
+* ``pruefe_buchung_nicht_ust_voranmeldung``  Verrechnungsbuchungen einer Voranmeldung sind gegen generischen Storno,
+                                          neu_buchen, PUT/PATCH/DELETE geschuetzt (nur ueber die Voranmeldung stornieren).
+
+Steuerrelevant ist eine Buchung, wenn ihr ``steuer_kz`` ``ust_pflichtig`` oder ``ust_frei_4_12`` ist ODER eines ihrer
+Sachkonto-Beine das Konto 1776 (Umsatzsteuer) bzw. 1576 (Vorsteuer) ist. ``nicht_steuerbar`` (Nebenforderungen ohne
+1776-Bein) und Buchungen ohne Steuerbezug sind NICHT Teil der Sperre. Ausgenommen sind die Verrechnungsbuchungen der
+Voranmeldung selbst (``ust_voranmeldung`` gesetzt). WEG-Objekte haben nie eine Voranmeldung und werden daher nie
+gesperrt (Spec F8).
+
+Die Sperre ist ein expliziter Aufruf aus ``Buchung.save`` (kein Django-Signal) und aus ``BuchungQuerySet.bulk_create``.
+"""
+from __future__ import annotations
+
+from django.core.exceptions import ValidationError
+
+KONTO_UST = '1776'
+KONTO_VORSTEUER = '1576'
+SPERR_KONTEN = (KONTO_UST, KONTO_VORSTEUER)
+SPERR_STEUER_KZ = ('ust_pflichtig', 'ust_frei_4_12')
+
+MSG_BUCHUNG_UST_VORANMELDUNG = (
+    'Verrechnungsbuchung einer Umsatzsteuer-Voranmeldung; nur über die Voranmeldung stornieren.'
+)
+
+
+class UStZeitraumGesperrt(ValidationError):
+    """Der Zeitraum ist per Umsatzsteuer-Voranmeldung abgeschlossen; die REST-Schicht meldet sie als 400."""
+
+
+def meldung_zeitraum_gesperrt(va) -> str:
+    return (
+        f'Der Zeitraum {va.zeitraum_von:%d.%m.%Y}–{va.zeitraum_bis:%d.%m.%Y} ist per Umsatzsteuer-Voranmeldung '
+        'abgeschlossen: Es darf nichts Steuerrelevantes (Steuerschlüssel „umsatzsteuerpflichtig“/„steuerfrei § 4 Nr. 12“ '
+        f'oder Konto {KONTO_UST}/{KONTO_VORSTEUER}) in diesen Zeitraum gebucht werden. '
+        'Zuerst die Voranmeldung stornieren, dann buchen, dann berichtigt neu verbuchen.'
+    )
+
+
+def aktive_voranmeldung(objekt_id, datum):
+    """Die verbuchte (nicht stornierte) Voranmeldung des Objekts, deren Zeitraum ``datum`` enthaelt, sonst None."""
+    from apps.buchhaltung.models import UStVoranmeldung
+
+    return (
+        UStVoranmeldung.objects
+        .filter(objekt_id=objekt_id, status='verbucht', zeitraum_von__lte=datum, zeitraum_bis__gte=datum)
+        .first()
+    )
+
+
+def ist_steuerrelevant(buchung) -> bool:
+    """Steuerschluessel ust_pflichtig/ust_frei_4_12 oder ein Sachkonto-Bein 1776/1576."""
+    if (buchung.steuer_kz or '') in SPERR_STEUER_KZ:
+        return True
+    konto_ids = [k for k in (buchung.soll_konto_id, buchung.haben_konto_id) if k is not None]
+    if not konto_ids:
+        return False
+    from apps.konten.models import Konto
+
+    return Konto.objects.filter(pk__in=konto_ids, kontonummer__in=SPERR_KONTEN).exists()
+
+
+def pruefe_ust_zeitraum_offen(buchung) -> None:
+    """Wirft ``UStZeitraumGesperrt``, wenn ``buchung`` (neu) in einen abgeschlossenen Voranmeldungszeitraum fiele.
+
+    Eine Abfrage je Aufruf (Voranmeldung zum Objekt/Datum); nur wenn es eine gibt, wird die Buchung inhaltlich
+    geprueft. Verrechnungsbuchungen der Voranmeldung (``ust_voranmeldung`` gesetzt) sind ausgenommen.
+    """
+    if buchung.ust_voranmeldung_id is not None:
+        return
+    if buchung.objekt_id is None or buchung.buchungsdatum is None:
+        return
+    va = aktive_voranmeldung(buchung.objekt_id, buchung.buchungsdatum)
+    if va is None:
+        return
+    if ist_steuerrelevant(buchung):
+        raise UStZeitraumGesperrt(meldung_zeitraum_gesperrt(va))
+
+
+def pruefe_buchung_nicht_ust_voranmeldung(buchung) -> None:
+    """Lehnt Verrechnungsbuchungen einer Voranmeldung ab (generischer Storno, neu_buchen, PUT/PATCH/DELETE)."""
+    if getattr(buchung, 'ust_voranmeldung_id', None):
+        raise ValidationError(MSG_BUCHUNG_UST_VORANMELDUNG)

@@ -125,6 +125,8 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    # USt-Zeitraumsperre (Stufe 5a-2): Buchung.save wirft UStZeitraumGesperrt -> 400 statt 500.
+    'EXCEPTION_HANDLER': 'config.exception_handler.api_exception_handler',
     # Bewusst KEIN 'DEFAULT_THROTTLE_CLASSES' — sonst würde jeder bestehende
     # Endpunkt gethrottelt. Nur der neue öffentliche Auftragsbestätigungs-
     # Endpunkt (Phase C) nutzt ScopedRateThrottle mit throttle_scope

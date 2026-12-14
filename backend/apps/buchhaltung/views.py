@@ -48,6 +48,7 @@ from .serializers import (
     MietLastschriftLaufSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
+    UStVoranmeldungSerializer,
 )
 from .services.camt053 import parse_camt053
 from .services.buchungserkennung import erkenne_buchung, lerne_aus_buchung
@@ -120,8 +121,11 @@ class BuchungViewSet(viewsets.ModelViewSet):
         """PUT/PATCH: Buchungen einer Miet-Sollstellung/Mietzahlung sind gesperrt, alle anderen unveraendert."""
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
         try:
-            pruefe_buchung_manuell_aenderbar(self.get_object())
+            buchung = self.get_object()
+            pruefe_buchung_manuell_aenderbar(buchung)
+            pruefe_buchung_nicht_ust_voranmeldung(buchung)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         return super().update(request, *args, **kwargs)
@@ -129,8 +133,11 @@ class BuchungViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
         try:
-            pruefe_buchung_manuell_aenderbar(self.get_object())
+            buchung = self.get_object()
+            pruefe_buchung_manuell_aenderbar(buchung)
+            pruefe_buchung_nicht_ust_voranmeldung(buchung)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
@@ -193,8 +200,10 @@ class BuchungViewSet(viewsets.ModelViewSet):
             )
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_nicht_miet_zahlung
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
         try:
             pruefe_buchung_nicht_miet_zahlung(original)
+            pruefe_buchung_nicht_ust_voranmeldung(original)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         ba_sto = Buchungsart.objects.filter(kuerzel='STO').first()
@@ -229,8 +238,10 @@ class BuchungViewSet(viewsets.ModelViewSet):
         original = self.get_object()
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
         try:
             pruefe_buchung_manuell_aenderbar(original)
+            pruefe_buchung_nicht_ust_voranmeldung(original)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         if original.status != 'storniert':
@@ -3372,13 +3383,122 @@ class MietRuecklastschriftHinweisViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class UStVoranmeldungViewSet(viewsets.ViewSet):
-    """Umsatzsteuer-Voranmeldung ZH/SEV (Stufe 5a-1): reine Auswertung, nur lesend (kein Schreiben, kein ELSTER).
+    """Umsatzsteuer-Voranmeldung ZH/SEV: Auswertung (5a-1, lesend) und Verbuchen/Storno/Berichtigung (5a-2a).
 
     GET auswertung/?objekt=<id>[&objekt=<id>…]&von=YYYY-MM-DD&bis=YYYY-MM-DD  (JSON)
     GET auswertung-export/  (gleiche Query; CSV, UTF-8 mit BOM)
     Mehrere Objekte werden nur summiert. WEG-Objekte, falsche Zeiträume o. Ä.: 400 mit {'error': Meldung}.
+
+    GET  /                  Liste der Voranmeldungen (Query: objekt, status)
+    GET  <id>/              eine Voranmeldung
+    GET  vorschau/?objekt=&von=&bis=   Auswertung + Verrechnungsbeträge + vorschau_hash + Hindernisse (schreibt nichts)
+    POST /                  verbuchen: {objekt, von, bis, vorschau_hash[, berichtigung]} -> 201
+    POST <id>/stornieren/   {grund} (Pflicht)
+    POST <id>/berichtigen/  {grund, vorschau_hash}: Storno + Neuverbuchung atomar -> 201 (die neue Voranmeldung)
+    Fehler: 400 {'error': Meldung} (Voraussetzung/Validierung), 409 (bereits verbucht/überschneidend, veralteter Hash,
+    schon storniert). Schreibende Aktionen sind wie die Miet-Sollstellung-Aktionen nur für angemeldete Nutzer
+    (IsAuthenticated) freigegeben; es gibt keine feinere Rollenprüfung im Projekt.
     """
     permission_classes = [IsAuthenticated]
+
+    @staticmethod
+    def _queryset():
+        from .models import UStVoranmeldung
+        return UStVoranmeldung.objects.select_related('objekt', 'erstellt_von', 'storniert_von')
+
+    def list(self, request):
+        qs = self._queryset()
+        if v := request.query_params.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := request.query_params.get('status'):
+            qs = qs.filter(status=v)
+        return Response(_dezimal_als_text(UStVoranmeldungSerializer(qs.order_by('-zeitraum_von', '-erstellt_am'), many=True).data))
+
+    def retrieve(self, request, pk=None):
+        va = self._queryset().filter(pk=_miet_uuid(pk, 'id')).first()
+        if va is None:
+            return Response({'error': 'Voranmeldung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(UStVoranmeldungSerializer(va).data)
+
+    @staticmethod
+    def _fehlerantwort(exc):
+        """409 bei Zustandskonflikt, sonst 400; Meldung als {'error': ...}."""
+        from .services.ust_voranmeldung_verbuchen_service import UStVoranmeldungKonflikt
+        code = status.HTTP_409_CONFLICT if isinstance(exc, UStVoranmeldungKonflikt) else status.HTTP_400_BAD_REQUEST
+        return Response({'error': _miet_fehlertext(exc)}, status=code)
+
+    @action(detail=False, methods=['get'], url_path='vorschau')
+    def vorschau(self, request):
+        """Vorschau der Verbuchung für genau ein Objekt (schreibt nichts)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.ust_voranmeldung_verbuchen_service import vorschau
+        objekte = self._objekte(request)
+        if len(objekte) != 1:
+            raise DRFValidationError({'error': 'Die Vorschau gilt für genau ein Objekt.'})
+        von = _miet_datum(request.query_params.get('von'), 'von')
+        bis = _miet_datum(request.query_params.get('bis'), 'bis')
+        try:
+            ergebnis = vorschau(objekte[0], von, bis)
+        except DjVE as e:
+            return self._fehlerantwort(e)
+        return Response(_dezimal_als_text(ergebnis.als_dict()))
+
+    def create(self, request):
+        """Verbuchen (201). Body: {objekt, von, bis, vorschau_hash, berichtigung?}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.ust_voranmeldung_verbuchen_service import verbuche_voranmeldung
+        objekt = _miet_objekt(request.data)
+        von = _miet_datum(request.data.get('von'), 'von')
+        bis = _miet_datum(request.data.get('bis'), 'bis')
+        vorschau_hash = request.data.get('vorschau_hash')
+        if not isinstance(vorschau_hash, str) or not vorschau_hash.strip():
+            raise DRFValidationError({'error': 'vorschau_hash erforderlich (zuerst die Vorschau abrufen).'})
+        berichtigung = request.data.get('berichtigung', False)
+        if not isinstance(berichtigung, bool):
+            raise DRFValidationError({'error': 'berichtigung muss true oder false sein.'})
+        try:
+            va = verbuche_voranmeldung(
+                objekt, von, bis, vorschau_hash.strip(), request.user, berichtigung=berichtigung,
+            )
+        except DjVE as e:
+            return self._fehlerantwort(e)
+        return Response(UStVoranmeldungSerializer(self._queryset().get(pk=va.pk)).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Voranmeldung stornieren. Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.ust_voranmeldung_verbuchen_service import storniere_voranmeldung
+        va = self._queryset().filter(pk=_miet_uuid(pk, 'id')).first()
+        if va is None:
+            return Response({'error': 'Voranmeldung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        grund = _miet_grund(request.data)
+        try:
+            storniere_voranmeldung(va, request.user, grund)
+        except DjVE as e:
+            return self._fehlerantwort(e)
+        return Response(UStVoranmeldungSerializer(self._queryset().get(pk=va.pk)).data)
+
+    @action(detail=True, methods=['post'], url_path='berichtigen')
+    def berichtigen(self, request, pk=None):
+        """Berichtigung = Storno + Neuverbuchung atomar. Body: {grund, vorschau_hash}."""
+        from django.core.exceptions import ValidationError as DjVE
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.ust_voranmeldung_verbuchen_service import berichtige_voranmeldung
+        va = self._queryset().filter(pk=_miet_uuid(pk, 'id')).first()
+        if va is None:
+            return Response({'error': 'Voranmeldung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        grund = _miet_grund(request.data, 'die Berichtigung')
+        vorschau_hash = request.data.get('vorschau_hash')
+        if not isinstance(vorschau_hash, str) or not vorschau_hash.strip():
+            raise DRFValidationError({'error': 'vorschau_hash erforderlich (zuerst die Vorschau abrufen).'})
+        try:
+            neu = berichtige_voranmeldung(va, request.user, grund, vorschau_hash.strip())
+        except DjVE as e:
+            return self._fehlerantwort(e)
+        return Response(UStVoranmeldungSerializer(self._queryset().get(pk=neu.pk)).data, status=status.HTTP_201_CREATED)
 
     @staticmethod
     def _objekte(request) -> list:

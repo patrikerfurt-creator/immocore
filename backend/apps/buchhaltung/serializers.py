@@ -17,6 +17,7 @@ from .models import (
     MietZahlung, MietZahlungZuordnung, MietRuecklastschriftHinweis,
     AutoLaufProtokoll,
     SepaZahlungslauf,
+    UStVoranmeldung,
 )
 
 
@@ -71,8 +72,9 @@ class BuchungSerializer(serializers.ModelSerializer):
     class Meta:
         model = Buchung
         fields = '__all__'
-        # miet_sollstellung / miet_zahlung werden nur von den Miet-Services gesetzt.
-        read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung']
+        # miet_sollstellung / miet_zahlung werden nur von den Miet-Services gesetzt, ust_voranmeldung nur vom
+        # Voranmeldungs-Service (sonst liesse sich die USt-Zeitraumsperre per FK umgehen).
+        read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung', 'ust_voranmeldung']
 
     def validate(self, attrs):
         """
@@ -1030,3 +1032,37 @@ class MietRuecklastschriftHinweisSerializer(serializers.ModelSerializer):
         if s is None:
             return None
         return {'id': str(s.pk), 'opos_nr': s.opos_nr, 'betrag': str(s.summe_brutto)}
+
+
+# ---------------------------------------------------------------------------
+# USt-Voranmeldung ZH/SEV (Stufe 5a-2) — verbuchte Voranmeldungen, read-only
+# ---------------------------------------------------------------------------
+
+class UStVoranmeldungSerializer(serializers.ModelSerializer):
+    objekt_id = serializers.UUIDField(read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    ersetzt_id = serializers.UUIDField(read_only=True)
+    erstellt_von_name = serializers.SerializerMethodField()
+    storniert_von_name = serializers.SerializerMethodField()
+    offener_betrag = serializers.SerializerMethodField()
+
+    class Meta:
+        model = UStVoranmeldung
+        fields = [
+            'id', 'objekt_id', 'objekt_bezeichnung', 'zeitraum_von', 'zeitraum_bis', 'zeitraum_art', 'versteuerung',
+            'status', 'berichtigung', 'ersetzt_id', 'kennzahlen', 'ust_betrag', 'vorsteuer_betrag', 'zahllast',
+            'offener_betrag', 'vorschau_hash', 'erstellt_von_name', 'erstellt_am',
+            'storniert_von_name', 'storniert_am', 'storno_grund',
+        ]
+        read_only_fields = fields
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)
+
+    def get_offener_betrag(self, obj):
+        from .services.ust_voranmeldung_verbuchen_service import offener_betrag
+        return str(offener_betrag(obj))
+

@@ -1,7 +1,8 @@
 """
 Umsatzsteuer-Voranmeldung ZH/SEV (Stufe 5a-1) — AUSWERTUNG, rein lesend.
 
-Dieses Modul schreibt nichts: keine Buchung, kein Modell, keine Migration. Es wertet das Hauptbuch
+Dieses Modul schreibt nichts: keine Buchung, kein Modell, keine Migration (das Verbuchen liegt in
+``ust_voranmeldung_verbuchen_service``). Es wertet das Hauptbuch
 (``Buchung``) eines oder mehrerer Mietobjekte fuer einen Voranmeldungszeitraum aus und liefert die
 Zahlen der Umsatzsteuer-Voranmeldung als BEITRAG der Objekte (kein ELSTER, keine Gesamt-UStVA des
 Unternehmers: es gibt kein Modell "Steuerpflichtiger"; mehrere Objekte werden nur summiert).
@@ -13,7 +14,9 @@ Aufbau (eine Funktion = eine Aufgabe):
 
 Datenquelle und Klassifikation (Design 5a, Abschnitt 1)
 -------------------------------------------------------
-Alle ``Buchung`` der Objekte mit Buchungsdatum im Zeitraum und ``status != 'entwurf'``. NICHT
+Alle ``Buchung`` der Objekte mit Buchungsdatum im Zeitraum und ``status != 'entwurf'``, OHNE die Verrechnungsbuchungen
+einer verbuchten Voranmeldung (``ust_voranmeldung`` gesetzt; sonst waere die Auswertung nach dem Verbuchen
+gegenlaeufig). NICHT
 ``exclude(status='storniert')``: Miet-Stornos setzen das Original nicht auf 'storniert', und der generische
 Storno (BuchungViewSet.stornieren) setzt es zwar, kopiert aber den Steuerschluessel nicht. Jeder Storno
 saldiert sich ueber seine Gegenbuchung (Beine vertauscht, Datum des Stornos). Eine Gegenbuchung ohne eigenen
@@ -139,7 +142,7 @@ class UStZeile:
 
 @dataclass(frozen=True)
 class UStAbstimmung:
-    """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, erst Stufe 5a-2); ``status``: ok|warnung|fehler."""
+    """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, nur bei verbuchter Voranmeldung); ``status``: ok|warnung|fehler."""
     nummer: int
     kennung: str
     titel: str
@@ -174,6 +177,22 @@ class UStJ2Block:
 
 
 @dataclass(frozen=True)
+class UStNachmeldung:
+    """Eintrag der Nachmeldungs-Abstimmung (6): Abweichung zu einer bereits verbuchten Voranmeldung (nur Warnung).
+
+    ``art``: 'buchung' (steuerrelevante Buchung im Zeitraum, erst NACH der Verbuchung entstanden — nur ueber Altwege
+    moeglich, die harte Sperre verhindert sie) | 'abweichung' (Neuberechnung weicht vom Snapshot der Voranmeldung ab).
+    """
+    va_id: object
+    zeitraum_von: date
+    zeitraum_bis: date
+    art: str
+    text: str
+    betrag: Optional[Decimal] = None
+    buchung_id: object = None
+
+
+@dataclass(frozen=True)
 class UStAuswertung:
     """Ergebnis von ``werte_aus`` (unveraenderlich)."""
     objekte: tuple
@@ -182,7 +201,7 @@ class UStAuswertung:
     zeitraum_art: str                       # 'monat' | 'quartal'
     zeilen: tuple
     abstimmungen: tuple
-    nachmeldungen: tuple                    # Platzhalter (Abstimmung 6, kommt mit Stufe 5a-2): hier immer leer
+    nachmeldungen: tuple                    # Abstimmung 6: UStNachmeldung je Abweichung zu verbuchten Voranmeldungen
     j2: UStJ2Block
     hinweise: tuple
     warnungen: tuple
@@ -815,13 +834,100 @@ def _objekt_infos(objekte) -> tuple:
 # Einstieg
 # ---------------------------------------------------------------------------
 
-def werte_aus(objekte, von: date, bis: date) -> UStAuswertung:
-    """Wertet die Umsatzsteuer-Voranmeldung fuer ``objekte`` im Zeitraum ``von``..``bis`` aus (nur lesend).
+def _nachmeldung_buchungen(va) -> list:
+    """Steuerrelevante Buchungen im Zeitraum der Voranmeldung, die erst nach deren Verbuchung entstanden sind."""
+    from django.db.models import Q
+    from apps.buchhaltung.models import Buchung
+    from apps.buchhaltung.services.ust_voranmeldung_sperre_service import SPERR_KONTEN, SPERR_STEUER_KZ
 
-    ``objekte``: ZH/SEV-Objekte (WEG -> ``ValidationError``); mehrere Objekte werden nur SUMMIERT (Warnung bei
-    unterschiedlicher ``versteuerung``). ``von``: Monatserster, ``bis``: Monatsletzter, genau ein Kalendermonat
-    oder ein Kalenderquartal. Jede Verletzung ist ein ``ValidationError``; es wird nie geschrieben.
+    buchungen = (
+        Buchung.objects.filter(
+            objekt=va.objekt, buchungsdatum__gte=va.zeitraum_von, buchungsdatum__lte=va.zeitraum_bis,
+            ust_voranmeldung__isnull=True, erstellt_am__gt=va.erstellt_am,
+        ).filter(
+            Q(steuer_kz__in=SPERR_STEUER_KZ) | Q(soll_konto__kontonummer__in=SPERR_KONTEN)
+            | Q(haben_konto__kontonummer__in=SPERR_KONTEN),
+        ).order_by('erstellt_am', 'id').distinct()
+    )
+    return [
+        UStNachmeldung(
+            va_id=va.id, zeitraum_von=va.zeitraum_von, zeitraum_bis=va.zeitraum_bis, art='buchung',
+            text=(f'Buchung vom {b.buchungsdatum:%d.%m.%Y} ({b.betrag} €, {b.buchungstext or b.belegnr or b.id}) wurde '
+                  f'erst nach der Verbuchung der Voranmeldung angelegt und ist darin nicht enthalten.'),
+            betrag=b.betrag, buchung_id=b.id,
+        )
+        for b in buchungen
+    ]
+
+
+def _snapshot_kennzahlen(zeilen) -> dict:
+    """{(kz, art, satz): (Bemessungsgrundlage exakt, Steuer)} aus Zeilen-Dicts (Snapshot) oder -Objekten."""
+    ergebnis = {}
+    for z in zeilen:
+        d = z if isinstance(z, dict) else asdict(z)
+        if d['art'] not in ('kennzahl', 'beitrag'):
+            continue
+
+        def zahl(wert):
+            return None if wert is None else D(str(wert))
+        satz = zahl(d.get('ust_satz'))
+        ergebnis[(d['kz'], d['art'], satz)] = (zahl(d.get('bemessungsgrundlage_exakt')), zahl(d.get('steuer')))
+    return ergebnis
+
+
+def _nachmeldung_abweichung(va, objekt) -> list:
+    """Neuberechnung des Zeitraums gegen den Snapshot der Voranmeldung (USt-Betrag und Kennzahlen)."""
+    frisch, summen = _berechne([objekt], va.zeitraum_von, va.zeitraum_bis, mit_nachmeldungen=False)
+    unterschiede = []
+    if summen.ust_gesamt != va.ust_betrag:
+        unterschiede.append(f'USt {va.ust_betrag} (verbucht) gegen {summen.ust_gesamt} (Neuberechnung)')
+    alt, neu = _snapshot_kennzahlen((va.kennzahlen or {}).get('zeilen', [])), _snapshot_kennzahlen(frisch.zeilen)
+    for schluessel in sorted(set(alt) | set(neu), key=lambda k: (k[0], k[1], k[2] or D('0'))):
+        if alt.get(schluessel) != neu.get(schluessel):
+            kz, _art, satz = schluessel
+            unterschiede.append(f'Kz {kz}{"" if satz is None else f" ({_satz_text(satz)})"}: {alt.get(schluessel)} gegen {neu.get(schluessel)}')
+    if not unterschiede:
+        return []
+    return [UStNachmeldung(
+        va_id=va.id, zeitraum_von=va.zeitraum_von, zeitraum_bis=va.zeitraum_bis, art='abweichung',
+        text='Neuberechnung weicht von der verbuchten Voranmeldung ab: ' + '; '.join(unterschiede) + '.',
+        betrag=summen.ust_gesamt - va.ust_betrag,
+    )]
+
+
+def _nachmeldungen(objekte, von: date, bis: date) -> tuple:
+    """Abstimmung 6: ``(nachmeldungen, abstimmungen)`` zu den verbuchten Voranmeldungen, die den Zeitraum beruehren.
+
+    Ohne verbuchte Voranmeldung im Zeitraum: ``((), [])``. Abweichungen sind WARNUNGEN (kein Fehler, sperren nichts).
     """
+    from apps.buchhaltung.models import UStVoranmeldung
+
+    vas = list(
+        UStVoranmeldung.objects.filter(
+            objekt__in=objekte, status='verbucht', zeitraum_von__lte=bis, zeitraum_bis__gte=von,
+        ).select_related('objekt').order_by('zeitraum_von', 'erstellt_am')
+    )
+    if not vas:
+        return (), []
+    eintraege = []
+    for va in vas:
+        eintraege += _nachmeldung_buchungen(va) + _nachmeldung_abweichung(va, va.objekt)
+    titel = 'Nachmeldungen zu verbuchten Voranmeldungen'
+    if eintraege:
+        text = (f'{len(eintraege)} Abweichung(en) zu {len(vas)} verbuchten Voranmeldung(en): '
+                + ' | '.join(e.text for e in eintraege))
+        abstimmung = UStAbstimmung(6, '6', titel, STATUS_WARNUNG, text, D(len(eintraege)))
+    else:
+        abstimmung = UStAbstimmung(
+            6, '6', titel, STATUS_OK,
+            f'{len(vas)} verbuchte Voranmeldung(en) im Zeitraum; Neuberechnung stimmt mit dem Snapshot überein, '
+            'keine späteren steuerrelevanten Buchungen.',
+        )
+    return tuple(eintraege), [abstimmung]
+
+
+def _berechne(objekte, von: date, bis: date, mit_nachmeldungen: bool = True) -> tuple:
+    """Kern von ``werte_aus``: liefert ``(UStAuswertung, _Summen)``; schreibt nichts."""
     from apps.buchhaltung.models import Buchung
 
     objekte = _pruefe_objekte(objekte)
@@ -829,7 +935,10 @@ def werte_aus(objekte, von: date, bis: date) -> UStAuswertung:
     ust_konten = _ust_kontonummern(objekte)
 
     buchungen = (
-        Buchung.objects.filter(objekt__in=objekte, buchungsdatum__gte=von, buchungsdatum__lte=bis)
+        Buchung.objects.filter(
+            objekt__in=objekte, buchungsdatum__gte=von, buchungsdatum__lte=bis,
+            ust_voranmeldung__isnull=True,      # Verrechnungsbuchungen einer verbuchten Voranmeldung zaehlen nicht mit
+        )
         .exclude(status='entwurf')     # NICHT exclude(status='storniert'): Storno saldiert sich ueber die Gegenbuchung
         .select_related('soll_konto', 'haben_konto', 'storno_von')
         .order_by('buchungsdatum', 'erstellt_am', 'id')
@@ -841,16 +950,37 @@ def werte_aus(objekte, von: date, bis: date) -> UStAuswertung:
         _abstimmung_saetze(summen) + [_abstimmung_schluessel(summen)] + _abstimmung_herkunft(summen)
         + _abstimmung_nebenbuch(objekte, von, bis, summen) + [_abstimmung_entwuerfe(objekte, von, bis, ust_konten)]
     )
+    nachmeldungen = ()
+    if mit_nachmeldungen:
+        nachmeldungen, abst6 = _nachmeldungen(objekte, von, bis)
+        abstimmungen += abst6
     frist, frist_dauer = _frist(bis, 0), _frist(bis, 1)
-    return UStAuswertung(
+    auswertung = UStAuswertung(
         objekte=_objekt_infos(objekte), von=von, bis=bis, zeitraum_art=art,
-        zeilen=tuple(zeilen), abstimmungen=tuple(abstimmungen), nachmeldungen=(),
+        zeilen=tuple(zeilen), abstimmungen=tuple(abstimmungen), nachmeldungen=nachmeldungen,
         j2=_j2_block(objekte, bis),
         hinweise=tuple(_hinweise(objekte, frist, frist_dauer)),
         warnungen=tuple(_warnungen(objekte, summen, bis)),
         offene_fragen=OFFENE_FRAGEN_STEUERBERATER,
         frist=frist, frist_dauerfristverlaengerung=frist_dauer,
     )
+    return auswertung, summen
+
+
+def werte_aus_mit_summen(objekte, von: date, bis: date) -> tuple:
+    """Wie ``werte_aus``, liefert zusaetzlich den internen Sammelstand (fuer ``ust_voranmeldung_verbuchen_service``)."""
+    return _berechne(objekte, von, bis)
+
+
+def werte_aus(objekte, von: date, bis: date) -> UStAuswertung:
+    """Wertet die Umsatzsteuer-Voranmeldung fuer ``objekte`` im Zeitraum ``von``..``bis`` aus (nur lesend).
+
+    ``objekte``: ZH/SEV-Objekte (WEG -> ``ValidationError``); mehrere Objekte werden nur SUMMIERT (Warnung bei
+    unterschiedlicher ``versteuerung``). ``von``: Monatserster, ``bis``: Monatsletzter, genau ein Kalendermonat
+    oder ein Kalenderquartal. Jede Verletzung ist ein ``ValidationError``; es wird nie geschrieben.
+    Beruehrt der Zeitraum eine verbuchte Voranmeldung, kommt die Nachmeldungs-Abstimmung (6) hinzu.
+    """
+    return _berechne(objekte, von, bis)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -872,8 +1002,8 @@ def _text(wert: str) -> str:
 def ust_voranmeldung_csv(a: UStAuswertung) -> str:
     """CSV-Text (Semikolon, Betraege mit Komma, ohne BOM) einer ``UStAuswertung``.
 
-    Spalten: Kz;Bezeichnung;Bemessungsgrundlage;Steuer;Quelle — danach Warnungs-, Hinweis-, Abstimmungs- und
-    J2-Zeilen (Kz-Spalte nennt die Art der Zeile).
+    Spalten: Kz;Bezeichnung;Bemessungsgrundlage;Steuer;Quelle — danach Warnungs-, Hinweis-, Abstimmungs-,
+    Nachmeldungs- und J2-Zeilen (Kz-Spalte nennt die Art der Zeile).
     """
     ausgabe = io.StringIO()
     w = csv.writer(ausgabe, delimiter=';')
@@ -890,6 +1020,8 @@ def ust_voranmeldung_csv(a: UStAuswertung) -> str:
         w.writerow(['Hinweis', _text(text), '', '', ''])
     for ab in a.abstimmungen:
         w.writerow([f'Abstimmung {ab.kennung}', _text(f'{ab.titel}: {ab.text}'), _komma(ab.betrag), '', ab.status])
+    for n in a.nachmeldungen:
+        w.writerow([f'Nachmeldung ({n.art})', _text(n.text), '', _komma(n.betrag), f'{n.zeitraum_von:%d.%m.%Y}–{n.zeitraum_bis:%d.%m.%Y}'])
     for text in a.offene_fragen:
         w.writerow(['Frage Steuerberater', _text(text), '', '', ''])
     j2 = a.j2

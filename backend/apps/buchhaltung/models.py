@@ -96,6 +96,20 @@ class Buchungsart(models.Model):
 # Buchung — doppelte Buchführung, erweitert um BA-Steuerung
 # ---------------------------------------------------------------------------
 
+class BuchungQuerySet(models.QuerySet):
+    """``bulk_create`` umgeht ``Buchung.save`` — die USt-Zeitraumsperre (Stufe 5a-2) gilt hier ebenfalls.
+
+    (Im Code wird Buchung nirgends per bulk_create angelegt; die Pruefung haelt den Pfad trotzdem dicht.)
+    """
+
+    def bulk_create(self, objs, *args, **kwargs):
+        from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_ust_zeitraum_offen
+        objs = list(objs)
+        for buchung in objs:
+            pruefe_ust_zeitraum_offen(buchung)
+        return super().bulk_create(objs, *args, **kwargs)
+
+
 class Buchung(models.Model):
     STATUS_CHOICES = [
         ('entwurf', 'Entwurf'),
@@ -191,11 +205,21 @@ class Buchung(models.Model):
                   "'nicht_steuerbar' (Nebenforderungen Mieter: Mahngebühr, Verzugszinsen, Rücklastschriftgebühr; "
                   "ust_satz leer).",
     )
+    # USt-Voranmeldung (Stufe 5a-2): gesetzt nur bei den Verrechnungsbuchungen (und deren Storno-Gegenbuchungen)
+    # einer verbuchten Voranmeldung. Solche Buchungen zaehlen nicht in die Auswertung des Zeitraums und sind
+    # von der Zeitraumsperre ausgenommen; manuell aendern/stornieren kann man sie nicht.
+    ust_voranmeldung = models.ForeignKey(
+        'UStVoranmeldung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='verrechnungsbuchungen',
+        help_text='Gesetzt bei den Verrechnungsbuchungen einer USt-Voranmeldung (inkl. Storno-Gegenbuchung).',
+    )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='buchungen'
     )
     erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    objects = BuchungQuerySet.as_manager()
 
     class Meta:
         verbose_name = 'Buchung'
@@ -208,6 +232,11 @@ class Buchung(models.Model):
         if update_fields is not None:
             felder = tuple(f for f in felder if f in update_fields)
         self._konten_ins_buchungsjahr(felder)
+        # GoBD-/Steuer-Sperre (Stufe 5a-2, E5): expliziter Service-Aufruf (kein Signal) an der einzigen Stelle,
+        # die jeder Erzeugungspfad (create/save) durchlaeuft; die Logik liegt im Service.
+        if self._state.adding or self.status == 'entwurf':
+            from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_ust_zeitraum_offen
+            pruefe_ust_zeitraum_offen(self)
         super().save(*args, **kwargs)
 
     def _konten_ins_buchungsjahr(self, felder=('soll_konto', 'haben_konto')):
@@ -2763,3 +2792,148 @@ class MietRuecklastschriftHinweis(models.Model):
 
     def __str__(self):
         return f"Rücklastschrift-Hinweis {self.buchungsdatum} | {self.betrag_original} € [{self.ergebnis}/{self.status}]"
+
+
+# ---------------------------------------------------------------------------
+# USt-Voranmeldung ZH/SEV (Stufe 5a-2): Verbuchung der Umsatzsteuer-Verrechnung je Objekt und Zeitraum
+# ---------------------------------------------------------------------------
+
+class UStVoranmeldung(models.Model):
+    """Verbuchte Umsatzsteuer-Voranmeldung eines ZH/SEV-Objekts fuer einen Monat oder ein Quartal.
+
+    Eine Voranmeldung ist ein BEITRAG des Objekts (kein ELSTER, kein Steuerpflichtigen-Modell). Beim Verbuchen
+    wird die Umsatzsteuer (1776) gegen das Finanzamt-Verrechnungskonto (1780) verrechnet; ``kennzahlen`` ist der
+    unveraenderliche Snapshot der Auswertung. Storno: Gegenbuchungen zum Originaldatum, ``status='storniert'``,
+    der Zeitraum ist wieder offen. Die Logik liegt in ``ust_voranmeldung_verbuchen_service``.
+    """
+    ZEITRAUM_ART_CHOICES = [
+        ('monat',   'Monat'),
+        ('quartal', 'Quartal'),
+    ]
+    STATUS_CHOICES = [
+        ('verbucht',  'Verbucht'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='ust_voranmeldungen')
+    zeitraum_von = models.DateField()
+    zeitraum_bis = models.DateField()
+    zeitraum_art = models.CharField(max_length=10, choices=ZEITRAUM_ART_CHOICES)
+    versteuerung = models.CharField(max_length=10, blank=True, help_text='Snapshot Objekt.versteuerung (soll|ist).')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='verbucht')
+    berichtigung = models.BooleanField(default=False, help_text='Berichtigte Anmeldung (Kz 10).')
+    ersetzt = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='berichtigt_durch',
+        help_text='Bei Berichtigung: die stornierte Voranmeldung, die diese ersetzt.',
+    )
+    kennzahlen = models.JSONField(
+        default=dict, blank=True,
+        help_text='Snapshot der Auswertung (UStAuswertung.als_dict()) inkl. Abstimmungen zum Zeitpunkt der Verbuchung.',
+    )
+    ust_betrag = models.DecimalField(max_digits=12, decimal_places=2, help_text='Verrechnete Umsatzsteuer (1776).')
+    vorsteuer_betrag = models.DecimalField(max_digits=12, decimal_places=2, default=0, help_text='Verrechnete Vorsteuer (1576).')
+    zahllast = models.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text='Umsatzsteuer minus Vorsteuer, mit Vorzeichen: positiv = Zahllast, negativ = Erstattung.',
+    )
+    vorschau_hash = models.CharField(max_length=64, help_text='Hash der Vorschau, auf deren Grundlage verbucht wurde.')
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+    storniert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    storno_grund = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name        = 'USt-Voranmeldung'
+        verbose_name_plural = 'USt-Voranmeldungen'
+        ordering            = ['-zeitraum_von', '-erstellt_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['objekt', 'zeitraum_von'], condition=Q(status='verbucht'),
+                name='uniq_ust_va_objekt_von_verbucht',
+            ),
+            models.UniqueConstraint(
+                fields=['ersetzt'], condition=Q(ersetzt__isnull=False),
+                name='uniq_ust_va_ersetzt',
+            ),
+            # Monat: bis liegt nach von (von = Monatserster, bis = Monatsletzter); Quartal erst recht.
+            models.CheckConstraint(
+                condition=Q(zeitraum_bis__gt=models.F('zeitraum_von')),
+                name='ck_ust_va_zeitraum',
+            ),
+            models.CheckConstraint(
+                condition=Q(zahllast=models.F('ust_betrag') - models.F('vorsteuer_betrag')),
+                name='ck_ust_va_zahllast',
+            ),
+            models.CheckConstraint(
+                condition=Q(status='verbucht') | (Q(storniert_am__isnull=False) & ~Q(storno_grund='')),
+                name='ck_ust_va_storno_grund',
+            ),
+            models.CheckConstraint(
+                condition=Q(berichtigung=False) | Q(ersetzt__isnull=False),
+                name='ck_ust_va_berichtigung_ersetzt',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'status', 'zeitraum_von'], name='idx_ust_va_obj_status_von'),
+        ]
+
+    def __str__(self):
+        return f"USt-VA {self.zeitraum_von:%m/%Y}–{self.zeitraum_bis:%m/%Y} | {self.zahllast} € [{self.status}]"
+
+
+class UStFinanzamtZahlung(models.Model):
+    """Zahlung ans bzw. Erstattung vom Finanzamt zu einem Voranmeldungszeitraum (Stufe 5a-2b).
+
+    NUR SCHEMA in 5a-2a: Anlage, Storno und Buchungslogik folgen mit 5a-2b (E-Banking-Zweig). Der offene Posten
+    haengt am ZEITRAUM (nicht an der Voranmeldung): eine Berichtigung muss nichts umhaengen.
+    Vorzeichen von ``betrag``: positiv = Zahlung an das Finanzamt (Bankausgang), negativ = Erstattung (Bankeingang);
+    ``offener Betrag = zahllast - Summe(betrag)`` der aktiven Zahlungen.
+    """
+    STATUS_CHOICES = [
+        ('aktiv',     'Aktiv'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='ust_finanzamt_zahlungen')
+    zeitraum_von = models.DateField()
+    zeitraum_bis = models.DateField()
+    kontoumsatz = models.ForeignKey(
+        Kontoumsatz, on_delete=models.PROTECT, related_name='ust_finanzamt_zahlungen',
+        help_text='Bankbewegung; je Kontoumsatz hoechstens eine aktive Zahlung (nach einem Storno ist er wieder buchbar).',
+    )
+    buchung = models.OneToOneField(Buchung, on_delete=models.PROTECT, related_name='ust_finanzamt_zahlung')
+    betrag = models.DecimalField(max_digits=12, decimal_places=2, help_text='Mit Vorzeichen: positiv = Zahlung, negativ = Erstattung.')
+    datum = models.DateField()
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='aktiv')
+    storno_buchung = models.ForeignKey(Buchung, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    storniert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    storno_grund = models.TextField(blank=True)
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'USt-Finanzamt-Zahlung'
+        verbose_name_plural = 'USt-Finanzamt-Zahlungen'
+        ordering            = ['-datum', '-erstellt_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['kontoumsatz'], condition=Q(status='aktiv'),
+                name='uniq_ust_fa_zahlung_ku_aktiv',
+            ),
+            models.CheckConstraint(condition=~Q(betrag=0), name='ck_ust_fa_zahlung_betrag_nicht_null'),
+            models.CheckConstraint(condition=Q(zeitraum_bis__gt=models.F('zeitraum_von')), name='ck_ust_fa_zahlung_zeitraum'),
+            models.CheckConstraint(
+                condition=Q(status='aktiv') | (Q(storniert_am__isnull=False) & ~Q(storno_grund='')),
+                name='ck_ust_fa_zahlung_storno_grund',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'zeitraum_von', 'status'], name='idx_ust_fa_obj_von_status'),
+        ]
+
+    def __str__(self):
+        return f"USt-Finanzamt-Zahlung {self.datum} | {self.betrag} € [{self.status}]"
