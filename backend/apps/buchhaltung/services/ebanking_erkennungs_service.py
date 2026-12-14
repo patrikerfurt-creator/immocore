@@ -423,12 +423,18 @@ def regel_anlegen_oder_aktualisieren(ku, gegenkonto, erstellt_aus: str, user):
     Bei abweichendem Gegenkonto: alte Regel → 'veraltet', neue anlegen.
 
     Eingänge auf Mieterlös-/USt-Konten (41500/41600/1776 u. ä.) werden nie gelernt
-    (Riegel, siehe ebanking_buchungs_service); Rückgabe dann None.
+    (Riegel, siehe ebanking_buchungs_service); ebenso nie 1776/1576/1780 in ZH/SEV (beide Richtungen,
+    Stufe 5a-2b); Rückgabe dann None.
     """
     from apps.buchhaltung.models import BankMatchRegel
-    from apps.buchhaltung.services.ebanking_buchungs_service import ist_miet_erloes_konto
+    from apps.buchhaltung.services.ebanking_buchungs_service import (
+        ist_miet_erloes_konto, ist_ust_verrechnungskonto_gesperrt,
+    )
 
     if ku.betrag > 0 and ist_miet_erloes_konto(gegenkonto, ku.objekt_id):
+        return None
+    # Stufe 5a-2b (E7): 1776/1576/1780 in ZH/SEV (beide Richtungen) nie lernen.
+    if ist_ust_verrechnungskonto_gesperrt(gegenkonto, ku.objekt_id):
         return None
 
     iban_key = (ku.auftraggeber_iban or '').strip().replace(' ', '') or 'NO_IBAN'
@@ -712,6 +718,20 @@ def fuehre_erkennung_aus(ku):
             status='aktiv',
         ).first()
 
+        # Stufe 5a-2b (E7): eine bestehende Regel auf 1776/1576/1780 in ZH/SEV loest nie Vorschlag oder Auto-Buchung aus
+        # (beide Richtungen); sie wird uebersprungen, der Umsatz bleibt offen (Finanzamt-Zahlung nur manuell).
+        if regel:
+            from apps.buchhaltung.services.ebanking_buchungs_service import ist_ust_verrechnungskonto_gesperrt
+            from apps.konten.services import konto_im_jahr as _konto_im_jahr_ust
+            if ist_ust_verrechnungskonto_gesperrt(
+                _konto_im_jahr_ust(regel.gegenkonto, ku.buchungsdatum.year), ku.objekt_id,
+            ):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s auf USt-Verrechnungskonto (1776/1576/1780) ignoriert (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
         # Mieter-Erloeskonten: Eingaenge duerfen nie ueber eine gelernte Regel dorthin laufen
         # (Riegel in verbuche()). Regel dann ueberspringen statt je Lauf einen Fehler zu loggen;
         # der Umsatz bleibt offen (spaetere Stufen / manuelle Zuordnung am Mieterkonto).
@@ -905,6 +925,13 @@ def fuehre_erkennung_aus(ku):
                 ki_begruendung = (
                     (ki_begruendung + ' — ') if ki_begruendung else ''
                 ) + 'Regel: Eingang direkt aufs Personenkonto buchen (Debitor); 13650 nur bei Lastschrift.'
+            # Stufe 5a-2b (E7): kein KI-Vorschlag auf 1776/1576/1780 in ZH/SEV (Voranmeldung/Finanzamt-Zahlung).
+            from apps.buchhaltung.services.ebanking_buchungs_service import ist_ust_verrechnungskonto_gesperrt
+            if ist_ust_verrechnungskonto_gesperrt(ki_gegenkonto, ku.objekt_id):
+                ki_gegenkonto = None
+                ki_begruendung = (
+                    (ki_begruendung + ' — ') if ki_begruendung else ''
+                ) + 'Regel: USt-Konten (1776/1576/1780) werden nicht über Bankumsätze gebucht.'
             ku.status                 = 'vorschlag'
             ku.erkannt_gegenkonto     = ki_gegenkonto
             ku.erkennungs_quelle      = 'ki'

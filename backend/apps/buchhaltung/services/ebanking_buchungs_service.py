@@ -22,6 +22,21 @@ logger = logging.getLogger(__name__)
 # MietSollstellungPosition als erloeskonto/ust_konto vorkommen.
 MIET_ERLOES_KONTONUMMERN = ('41500', '41600', '1776')
 MSG_EINGANG_NUR_UEBER_MIETERKONTO = 'Mietzahlungen nur über das Mieterkonto buchen.'
+
+# USt-Verrechnungskonten (Stufe 5a-2b, E7): in ZH/SEV-Objekten weder Eingang noch Ausgang ueber den generischen
+# Sachkonto-Weg. 1776/1576 werden nur ueber die USt-Voranmeldung bebucht (Verrechnung), 1780 beidseitig nur ueber die
+# Finanzamt-Zahlung — unabhaengig von ``direktes_buchen``. In WEG-Objekten sind es normale Sachkonten (F8).
+KONTO_FINANZAMT_NR = '1780'
+UST_STEUERKONTEN_NUMMERN = ('1776', '1576')
+UST_VERRECHNUNGS_KONTONUMMERN = UST_STEUERKONTEN_NUMMERN + (KONTO_FINANZAMT_NR,)
+MSG_UST_KONTO_NUR_UEBER_VORANMELDUNG = (
+    'Die Konten Umsatzsteuer (1776) und Vorsteuer (1576) werden nicht über Bankumsätze gebucht — '
+    'die Verrechnung erfolgt über die Umsatzsteuer-Voranmeldung.'
+)
+MSG_FINANZAMT_NUR_UEBER_FINANZAMT_ZAHLUNG = (
+    'Das Verrechnungskonto Finanzamt (1780) wird nur über die Zahlung bzw. Erstattung zur '
+    'Umsatzsteuer-Voranmeldung gebucht (Buchungstyp „USt-Zahlung ans Finanzamt“), nicht über das Sachkonto.'
+)
 MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO = 'Mietzahlungen werden am Mieterkonto storniert.'
 MSG_RUECKLASTSCHRIFT_NICHT_STORNIERBAR = (
     'Rücklastschrift – nicht stornierbar. Die Rückbuchung einer Mieter-Lastschrift kann nicht storniert werden.'
@@ -65,6 +80,28 @@ def ist_miet_erloes_konto(konto, objekt_id=None) -> bool:
     ).filter(
         Q(erloeskonto__kontonummer=konto.kontonummer) | Q(ust_konto__kontonummer=konto.kontonummer)
     ).exists()
+
+
+def ist_ust_verrechnungskonto_gesperrt(konto, objekt_id=None) -> bool:
+    """True, wenn ``konto`` (1776/1576/1780) in einem Mietobjekt (ZH/SEV) fuer den Sachkonto-Weg gesperrt ist (E7).
+
+    Wie bei ``ist_miet_erloes_konto``: gilt nur in ZH/SEV; ist der Objekttyp nicht ermittelbar, gilt die Sperre
+    vorsichtshalber. WEG-Objekte bleiben unberuehrt (F8).
+    """
+    if konto is None or konto.kontonummer not in UST_VERRECHNUNGS_KONTONUMMERN:
+        return False
+    from apps.buchhaltung.services.miet_sollstellung_service import MIETOBJEKT_TYPEN
+    objekt_typ = _objekt_typ_des_kontos(konto, objekt_id)
+    return objekt_typ is None or objekt_typ in MIETOBJEKT_TYPEN
+
+
+def pruefe_nicht_auf_ust_verrechnungskonto(gegenkonto, objekt_id=None) -> None:
+    """Riegel fuer Bankbuchungen in BEIDE Richtungen: kein 1776/1576/1780 als Gegenkonto in ZH/SEV (E7)."""
+    if ist_ust_verrechnungskonto_gesperrt(gegenkonto, objekt_id):
+        raise ValidationError(
+            MSG_FINANZAMT_NUR_UEBER_FINANZAMT_ZAHLUNG if gegenkonto.kontonummer == KONTO_FINANZAMT_NR
+            else MSG_UST_KONTO_NUR_UEBER_VORANMELDUNG
+        )
 
 
 def pruefe_eingang_nicht_auf_miet_erloes(gegenkonto, objekt_id=None) -> None:
@@ -191,9 +228,11 @@ def verbuche(ku, verbucht_von,
         )
     # Riegel (unabhängig von direktes_buchen, gilt für alle Aufrufer inkl. Auto-Booking):
     # Eingänge auf Mieterlös-/USt-Konten nur über die Mietzahlung am Mieterkonto.
-    # Ausgänge (Korrekturen) bleiben unberührt.
+    # Ausgänge (Korrekturen) auf Erlöskonten bleiben unberührt; 1776/1576/1780 sind unten in beide Richtungen gesperrt.
     if ku.betrag > 0:
         pruefe_eingang_nicht_auf_miet_erloes(gk, ku.objekt_id)
+    # Stufe 5a-2b (E7): 1776/1576/1780 in ZH/SEV in beide Richtungen nur ueber Voranmeldung bzw. Finanzamt-Zahlung.
+    pruefe_nicht_auf_ust_verrechnungskonto(gk, ku.objekt_id)
 
     # Kreditorkonten (70xxx) sind über den OP-Ausgleich buchbar (siehe unten,
     # _versuche_op_ausgleich) — auch wenn direktes_buchen=False. Daher zulassen.
@@ -396,6 +435,24 @@ def _storniere_miet_zahlung_hook(ku, begruendung: str, storniert_von):
     return zahlung.storno_buchung
 
 
+def _finanzamt_zahlung_zu_buchung(ku, original):
+    """Die aktive Finanzamt-Zahlung (Stufe 5a-2b), deren Buchung der verbuchte Kontoumsatz ist; sonst None."""
+    from apps.buchhaltung.models import UStFinanzamtZahlung
+
+    return UStFinanzamtZahlung.objects.filter(buchung_id=original.pk, status='aktiv').first()
+
+
+def _storniere_finanzamt_zahlung_hook(zahlung, begruendung: str, storniert_von):
+    """E-Banking-Storno einer Finanzamt-Zahlung: Umleitung auf ``storniere_finanzamt_zahlung`` (Stufe 5a-2b).
+
+    Der Kontoumsatz faellt danach auf offen/erkannt zurueck (nicht 'storniert'). Rueckgabe: die Gegenbuchung.
+    """
+    from apps.buchhaltung.services.ust_finanzamt_zahlung_service import storniere_finanzamt_zahlung
+
+    zahlung = storniere_finanzamt_zahlung(zahlung, storniert_von, (begruendung or '').strip() or 'E-Banking-Storno')
+    return zahlung.storno_buchung
+
+
 @transaction.atomic
 def storniere(ku, begruendung: str, storniert_von):
     """
@@ -414,6 +471,11 @@ def storniere(ku, begruendung: str, storniert_von):
     # Mietzahlungen: Umleitung auf den Mietzahlungs-Storno (der generische Storno bleibt gesperrt).
     if original.miet_zahlung_id or hasattr(ku, 'miet_zahlung'):
         return _storniere_miet_zahlung_hook(ku, begruendung, storniert_von)
+
+    # Finanzamt-Zahlungen (Stufe 5a-2b): eigener Storno (Gegenbuchung zum Originaldatum, Zahlung 'storniert').
+    finanzamt_zahlung = _finanzamt_zahlung_zu_buchung(ku, original)
+    if finanzamt_zahlung is not None:
+        return _storniere_finanzamt_zahlung_hook(finanzamt_zahlung, begruendung, storniert_von)
 
     storno_datum = timezone.now().date()
     storno_wj = _ermittle_wirtschaftsjahr_fuer_datum(ku.objekt, storno_datum)

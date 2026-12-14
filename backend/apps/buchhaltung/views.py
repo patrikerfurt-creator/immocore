@@ -48,7 +48,7 @@ from .serializers import (
     MietLastschriftLaufSerializer,
     AutoLaufProtokollSerializer,
     SepaZahlungslaufSerializer,
-    UStVoranmeldungSerializer,
+    UStVoranmeldungSerializer, UStFinanzamtZahlungSerializer,
 )
 from .services.camt053 import parse_camt053
 from .services.buchungserkennung import erkenne_buchung, lerne_aus_buchung
@@ -121,11 +121,11 @@ class BuchungViewSet(viewsets.ModelViewSet):
         """PUT/PATCH: Buchungen einer Miet-Sollstellung/Mietzahlung sind gesperrt, alle anderen unveraendert."""
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
-        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_verrechnung
         try:
             buchung = self.get_object()
             pruefe_buchung_manuell_aenderbar(buchung)
-            pruefe_buchung_nicht_ust_voranmeldung(buchung)
+            pruefe_buchung_nicht_ust_verrechnung(buchung)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         return super().update(request, *args, **kwargs)
@@ -133,11 +133,11 @@ class BuchungViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
-        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_verrechnung
         try:
             buchung = self.get_object()
             pruefe_buchung_manuell_aenderbar(buchung)
-            pruefe_buchung_nicht_ust_voranmeldung(buchung)
+            pruefe_buchung_nicht_ust_verrechnung(buchung)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
@@ -200,10 +200,10 @@ class BuchungViewSet(viewsets.ModelViewSet):
             )
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_nicht_miet_zahlung
-        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_verrechnung
         try:
             pruefe_buchung_nicht_miet_zahlung(original)
-            pruefe_buchung_nicht_ust_voranmeldung(original)
+            pruefe_buchung_nicht_ust_verrechnung(original)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         ba_sto = Buchungsart.objects.filter(kuerzel='STO').first()
@@ -238,10 +238,10 @@ class BuchungViewSet(viewsets.ModelViewSet):
         original = self.get_object()
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
-        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_voranmeldung
+        from .services.ust_voranmeldung_sperre_service import pruefe_buchung_nicht_ust_verrechnung
         try:
             pruefe_buchung_manuell_aenderbar(original)
-            pruefe_buchung_nicht_ust_voranmeldung(original)
+            pruefe_buchung_nicht_ust_verrechnung(original)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         if original.status != 'storniert':
@@ -2922,6 +2922,10 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             ku.refresh_from_db()
             return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
+        # ── Zahlung ans / Erstattung vom Finanzamt (Stufe 5a-2b) ─────────────
+        if buchungs_typ == 'ust_finanzamt':
+            return self._verbuche_ust_finanzamt(request, ku, notiz)
+
         # ── Sachkonto- / Kreditorische Buchung ───────────────────────────────
         gegenkonto_id  = request.data.get('gegenkonto_id')
         kreditor_id    = request.data.get('kreditor_id')
@@ -2964,6 +2968,35 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     _log.getLogger(__name__).warning("Regel-Lernen fehlgeschlagen: %s", exc)
 
         ku.refresh_from_db()
+        return Response(BankBuchungSerializer(ku, context={'request': request}).data)
+
+    def _verbuche_ust_finanzamt(self, request, ku, notiz):
+        """Kontoumsatz -> Zahlung ans/Erstattung vom Finanzamt zu einem Voranmeldungszeitraum (Stufe 5a-2b).
+
+        Body: ``zeitraum_von`` (Pflicht, Beginn des Voranmeldungszeitraums), ``objekt`` (optional; wenn angegeben,
+        muss es das Objekt des Kontoumsatzes sein). Sperre des Kontoumsatzes und alle Pruefungen liegen im Service.
+        Fachfehler 400, Zustandskonflikt (Kontoumsatz bereits verbucht) 409; es wird nichts gelernt.
+        """
+        from django.core.exceptions import ValidationError as DjValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services.ust_finanzamt_zahlung_service import verbuche_finanzamt_zahlung
+        from .services.ust_voranmeldung_verbuchen_service import UStVoranmeldungKonflikt
+
+        if ku.objekt is None:
+            return Response({'error': 'Der Kontoumsatz ist keinem Objekt zugeordnet.'}, status=status.HTTP_400_BAD_REQUEST)
+        angegeben = request.data.get('objekt') or request.data.get('objekt_id')
+        if angegeben and _miet_uuid(angegeben, 'objekt') != ku.objekt_id:
+            raise DRFValidationError({'error': 'Der Kontoumsatz gehört nicht zum angegebenen Objekt.'})
+        zeitraum_von = _miet_datum(request.data.get('zeitraum_von'), 'zeitraum_von')
+        try:
+            verbuche_finanzamt_zahlung(ku, ku.objekt, zeitraum_von, request.user)
+        except DjValidationError as exc:
+            code = status.HTTP_409_CONFLICT if isinstance(exc, UStVoranmeldungKonflikt) else status.HTTP_400_BAD_REQUEST
+            return Response({'error': _miet_fehlertext(exc)}, status=code)
+        ku.refresh_from_db()
+        if notiz:
+            ku.notiz = notiz
+            ku.save(update_fields=['notiz'])
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
     def _verbuche_mieterzahlung(self, request, ku, personenkonto, notiz):
@@ -3479,7 +3512,26 @@ class UStVoranmeldungViewSet(viewsets.ViewSet):
             storniere_voranmeldung(va, request.user, grund)
         except DjVE as e:
             return self._fehlerantwort(e)
-        return Response(UStVoranmeldungSerializer(self._queryset().get(pk=va.pk)).data)
+        daten = dict(UStVoranmeldungSerializer(self._queryset().get(pk=va.pk)).data)
+        hinweise = self._hinweise_nach_storno(va)
+        if hinweise:
+            daten['hinweise'] = hinweise
+        return Response(daten)
+
+    @staticmethod
+    def _hinweise_nach_storno(va) -> list:
+        """Warnung, wenn zum Zeitraum noch aktive Finanzamt-Zahlungen existieren (sie bleiben am Zeitraum bestehen)."""
+        from decimal import Decimal
+        from .services.ust_finanzamt_zahlung_service import aktive_zahlungen
+        zahlungen = aktive_zahlungen(va.objekt_id, va.zeitraum_von, va.zeitraum_bis)
+        if not zahlungen:
+            return []
+        summe = sum((z.betrag for z in zahlungen), Decimal('0.00'))
+        return [
+            f'Zu diesem Zeitraum bestehen {len(zahlungen)} aktive Zahlung(en) ans/vom Finanzamt (Summe {summe} €). '
+            'Sie bleiben am Zeitraum bestehen und werden nicht storniert; bei einer neuen Verbuchung gelten sie als '
+            'bereits gezahlt. Bitte prüfen und ggf. separat stornieren.'
+        ]
 
     @action(detail=True, methods=['post'], url_path='berichtigen')
     def berichtigen(self, request, pk=None):
@@ -3546,3 +3598,54 @@ class UStVoranmeldungViewSet(viewsets.ViewSet):
             f'attachment; filename="ust-voranmeldung-{ergebnis.von:%Y-%m-%d}-{ergebnis.bis:%Y-%m-%d}.csv"'
         )
         return response
+
+
+class UStFinanzamtZahlungViewSet(viewsets.ViewSet):
+    """Zahlungen ans / Erstattungen vom Finanzamt zu USt-Voranmeldungen (Stufe 5a-2b).
+
+    GET  /                  Liste (Query: objekt, zeitraum_von, status)
+    GET  <id>/              eine Zahlung
+    POST <id>/stornieren/   {grund} (Pflicht): Gegenbuchung zum Originaldatum, Kontoumsatz wieder buchbar
+
+    Angelegt wird eine Zahlung ausschliesslich über den E-Banking-Zweig (``buchungs_typ='ust_finanzamt'``).
+    Fehler: 400 {'error': Meldung}, 409 (bereits storniert), 404.
+    """
+    permission_classes = [IsAuthenticated]
+
+    @staticmethod
+    def _queryset():
+        from .models import UStFinanzamtZahlung
+        return UStFinanzamtZahlung.objects.select_related('objekt', 'erstellt_von', 'storniert_von')
+
+    def list(self, request):
+        qs = self._queryset()
+        if v := request.query_params.get('objekt'):
+            qs = qs.filter(objekt_id=_miet_uuid(v, 'objekt'))
+        if v := request.query_params.get('zeitraum_von'):
+            qs = qs.filter(zeitraum_von=_miet_datum(v, 'zeitraum_von'))
+        if v := request.query_params.get('status'):
+            qs = qs.filter(status=v)
+        return Response(UStFinanzamtZahlungSerializer(qs.order_by('-datum', '-erstellt_am'), many=True).data)
+
+    def retrieve(self, request, pk=None):
+        z = self._queryset().filter(pk=_miet_uuid(pk, 'id')).first()
+        if z is None:
+            return Response({'error': 'Zahlung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(UStFinanzamtZahlungSerializer(z).data)
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Finanzamt-Zahlung stornieren. Body: {grund} (Pflicht)."""
+        from django.core.exceptions import ValidationError as DjVE
+        from .services.ust_finanzamt_zahlung_service import storniere_finanzamt_zahlung
+        from .services.ust_voranmeldung_verbuchen_service import UStVoranmeldungKonflikt
+        z = self._queryset().filter(pk=_miet_uuid(pk, 'id')).first()
+        if z is None:
+            return Response({'error': 'Zahlung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        grund = _miet_grund(request.data)
+        try:
+            storniere_finanzamt_zahlung(z, request.user, grund)
+        except DjVE as e:
+            code = status.HTTP_409_CONFLICT if isinstance(e, UStVoranmeldungKonflikt) else status.HTTP_400_BAD_REQUEST
+            return Response({'error': _miet_fehlertext(e)}, status=code)
+        return Response(UStFinanzamtZahlungSerializer(self._queryset().get(pk=z.pk)).data)

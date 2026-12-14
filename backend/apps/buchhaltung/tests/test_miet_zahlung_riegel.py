@@ -2,7 +2,7 @@
 
 (a) generischer Buchungs-Storno / neu_buchen / PUT / PATCH / DELETE auf Zahlungsbuchungen,
 (b) E-Banking-Storno (seit 4a-3: Umleitung auf den Zahlungs-Storno), (c) verbuche()-Riegel fuer Eingaenge auf Mieterloes-/USt-Konten
-(inkl. Auto-Booking und BankMatchRegel-Lernen), (d) Sollstellungs-Storno dreht keine Zahlungsbuchungen.
+(inkl. Auto-Booking und BankMatchRegel-Lernen; ab 5a-2b auch Ausgaenge auf 1776/1576, siehe test_ust_verrechnungs_riegel), (d) Sollstellungs-Storno dreht keine Zahlungsbuchungen.
 """
 from datetime import date
 
@@ -14,7 +14,7 @@ from apps.buchhaltung.models import (
 )
 from apps.buchhaltung.services.ebanking_buchungs_service import (
     MSG_EINGANG_NUR_UEBER_MIETERKONTO, MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO,
-    ist_miet_erloes_konto, storniere, verbuche,
+    MSG_UST_KONTO_NUR_UEBER_VORANMELDUNG, ist_miet_erloes_konto, storniere, verbuche,
 )
 from apps.buchhaltung.services.ebanking_erkennungs_service import (
     fuehre_erkennung_aus, regel_anlegen_oder_aktualisieren, verwendungszweck_hash,
@@ -310,12 +310,22 @@ class VerbucheRiegelTest(ApiBasis):
         self.assertEqual(ku.status, 'verbucht')
         self.assertIsNone(b.miet_zahlung_id)
 
-    def test_ausgang_auf_erloes_und_ust_konten_nicht_gesperrt(self):
-        """Ausgaenge (Erloesminderung, USt-Zahlung ans Finanzamt) sind nicht Teil des Riegels."""
-        for nr in ('41500', '1776'):
-            ku = self.neuer_kontoumsatz('-40.00')
-            b = verbuche(ku, self.user, gegenkonto=self.konto(nr))
-            self.assertEqual((b.soll_konto.kontonummer, b.haben_konto.kontonummer), (nr, '18000'))
+    def test_ausgang_auf_erloeskonto_nicht_gesperrt_auf_1776_seit_5a2b_gesperrt(self):
+        """Ausgaenge (Erloesminderung) auf 41500 bleiben erlaubt. GEAENDERT in Stufe 5a-2b (E7, Nutzerentscheidung
+        2026-12-13): Ausgaenge auf 1776 sind in ZH/SEV nicht mehr ueber den Sachkonto-Weg buchbar (vorher erlaubt;
+        die USt-Zahlung ans Finanzamt laeuft ueber den Finanzamt-Pfad, siehe test_ust_verrechnungs_riegel)."""
+        ku = self.neuer_kontoumsatz('-40.00')
+        b = verbuche(ku, self.user, gegenkonto=self.konto('41500'))
+        self.assertEqual((b.soll_konto.kontonummer, b.haben_konto.kontonummer), ('41500', '18000'))
+
+        ku = self.neuer_kontoumsatz('-40.00')
+        vorher = Buchung.objects.count()
+        with self.assertRaises(ValidationError) as ctx:
+            verbuche(ku, self.user, gegenkonto=self.konto('1776'))
+        self.assertEqual(ctx.exception.messages, [MSG_UST_KONTO_NUR_UEBER_VORANMELDUNG])
+        ku.refresh_from_db()
+        self.assertNotEqual(ku.status, 'verbucht')
+        self.assertEqual(Buchung.objects.count(), vorher)
 
     def test_api_verbuchen_400_und_keine_regel_gelernt(self):
         ku = self.eingang()

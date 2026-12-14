@@ -517,8 +517,8 @@ def berichtige_voranmeldung(va, user, grund: str, vorschau_hash: str):
 def offener_betrag(va) -> Decimal:
     """Offener Betrag der Voranmeldung = Zahllast minus Summe der aktiven Finanzamt-Zahlungen zum selben Zeitraum.
 
-    Positiv: noch zu zahlen; negativ: Erstattung offen; storniert: 0,00. Die Zahlungslogik folgt mit Stufe 5a-2b
-    (bis dahin ist die Summe leer).
+    Positiv: noch zu zahlen; negativ: Erstattung offen; storniert: 0,00. Die Zahlungen buchen
+    ``ust_finanzamt_zahlung_service`` (Stufe 5a-2b).
     """
     from apps.buchhaltung.models import UStFinanzamtZahlung
 

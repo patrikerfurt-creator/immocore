@@ -7,6 +7,8 @@ Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Servic
                                           abgeschlossenen Zeitraum desselben Objekts -> ``UStZeitraumGesperrt``.
 * ``pruefe_buchung_nicht_ust_voranmeldung``  Verrechnungsbuchungen einer Voranmeldung sind gegen generischen Storno,
                                           neu_buchen, PUT/PATCH/DELETE geschuetzt (nur ueber die Voranmeldung stornieren).
+* ``pruefe_buchung_nicht_ust_finanzamt_zahlung``  dasselbe fuer Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b);
+                                          ``pruefe_buchung_nicht_ust_verrechnung`` ruft beide Guards.
 
 Steuerrelevant ist eine Buchung, wenn ihr ``steuer_kz`` ``ust_pflichtig`` oder ``ust_frei_4_12`` ist ODER eines ihrer
 Sachkonto-Beine das Konto 1776 (Umsatzsteuer) bzw. 1576 (Vorsteuer) ist. ``nicht_steuerbar`` (Nebenforderungen ohne
@@ -27,6 +29,10 @@ SPERR_STEUER_KZ = ('ust_pflichtig', 'ust_frei_4_12')
 
 MSG_BUCHUNG_UST_VORANMELDUNG = (
     'Verrechnungsbuchung einer Umsatzsteuer-Voranmeldung; nur über die Voranmeldung stornieren.'
+)
+MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG = (
+    'Buchung einer Zahlung/Erstattung zur Umsatzsteuer-Voranmeldung; nur über den Finanzamt-Zahlungsweg stornieren '
+    '(E-Banking-Storno bzw. Finanzamt-Zahlung stornieren).'
 )
 
 
@@ -87,3 +93,23 @@ def pruefe_buchung_nicht_ust_voranmeldung(buchung) -> None:
     """Lehnt Verrechnungsbuchungen einer Voranmeldung ab (generischer Storno, neu_buchen, PUT/PATCH/DELETE)."""
     if getattr(buchung, 'ust_voranmeldung_id', None):
         raise ValidationError(MSG_BUCHUNG_UST_VORANMELDUNG)
+
+
+def pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung) -> None:
+    """Lehnt Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b) und deren Storno-Gegenbuchungen ab.
+
+    Gilt fuer generischen Storno, neu_buchen, PUT/PATCH/DELETE; stornieren geht nur ueber den Finanzamt-Zahlungsweg.
+    """
+    from apps.buchhaltung.models import UStFinanzamtZahlung
+    from django.db.models import Q
+
+    if buchung.pk is None:
+        return
+    if UStFinanzamtZahlung.objects.filter(Q(buchung_id=buchung.pk) | Q(storno_buchung_id=buchung.pk)).exists():
+        raise ValidationError(MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG)
+
+
+def pruefe_buchung_nicht_ust_verrechnung(buchung) -> None:
+    """Beide Guards: Verrechnungsbuchung einer Voranmeldung und Buchung einer Finanzamt-Zahlung."""
+    pruefe_buchung_nicht_ust_voranmeldung(buchung)
+    pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung)

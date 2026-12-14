@@ -17,7 +17,7 @@ from .models import (
     MietZahlung, MietZahlungZuordnung, MietRuecklastschriftHinweis,
     AutoLaufProtokoll,
     SepaZahlungslauf,
-    UStVoranmeldung,
+    UStVoranmeldung, UStFinanzamtZahlung,
 )
 
 
@@ -1066,3 +1066,31 @@ class UStVoranmeldungSerializer(serializers.ModelSerializer):
         from .services.ust_voranmeldung_verbuchen_service import offener_betrag
         return str(offener_betrag(obj))
 
+
+class UStFinanzamtZahlungSerializer(serializers.ModelSerializer):
+    """Finanzamt-Zahlung (Stufe 5a-2b), nur lesend. ``betrag``: positiv = Zahlung, negativ = Erstattung."""
+    objekt_id = serializers.UUIDField(read_only=True)
+    kontoumsatz_id = serializers.UUIDField(read_only=True)
+    buchung_id = serializers.UUIDField(read_only=True)
+    storno_buchung_id = serializers.UUIDField(read_only=True)
+    art = serializers.SerializerMethodField()
+    erstellt_von_name = serializers.SerializerMethodField()
+    storniert_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = UStFinanzamtZahlung
+        fields = [
+            'id', 'objekt_id', 'zeitraum_von', 'zeitraum_bis', 'kontoumsatz_id', 'buchung_id', 'betrag', 'art',
+            'datum', 'status', 'storno_buchung_id', 'storniert_von_name', 'storniert_am', 'storno_grund',
+            'erstellt_von_name', 'erstellt_am',
+        ]
+        read_only_fields = fields
+
+    def get_art(self, obj):
+        return 'zahlung' if obj.betrag > 0 else 'erstattung'
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)

@@ -2886,7 +2886,7 @@ class UStVoranmeldung(models.Model):
 class UStFinanzamtZahlung(models.Model):
     """Zahlung ans bzw. Erstattung vom Finanzamt zu einem Voranmeldungszeitraum (Stufe 5a-2b).
 
-    NUR SCHEMA in 5a-2a: Anlage, Storno und Buchungslogik folgen mit 5a-2b (E-Banking-Zweig). Der offene Posten
+    Anlage und Storno: ``services/ust_finanzamt_zahlung_service`` (Stufe 5a-2b, E-Banking-Zweig ``ust_finanzamt``). Der offene Posten
     haengt am ZEITRAUM (nicht an der Voranmeldung): eine Berichtigung muss nichts umhaengen.
     Vorzeichen von ``betrag``: positiv = Zahlung an das Finanzamt (Bankausgang), negativ = Erstattung (Bankeingang);
     ``offener Betrag = zahllast - Summe(betrag)`` der aktiven Zahlungen.
