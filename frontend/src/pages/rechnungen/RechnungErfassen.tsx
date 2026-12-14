@@ -6,8 +6,11 @@ import { objekteApi } from '../../api/objekte'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { wkzApi } from '../../api/wkz'
 import { vorgaengeApi } from '../../api/vorgaenge'
-import type { AmpelErgebnis, Einheit, Kreditor, Konto, ObjektList, Rechnung, VorgangTyp } from '../../types'
+import type { AmpelErgebnis, Einheit, Kreditor, Konto, ObjektList, Rechnung, VorgangTyp, VorsteuerKz } from '../../types'
 import { Ampelpunkt } from './Ampel'
+import { KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio } from './VorsteuerBausteine'
+import { formatCent, istVorsteuerObjekt, normalisiereBetrag, ungueltigeVorsteuerEingabe, zuCent } from './vorsteuerHilfen'
+import { istZhSev } from '../buchhaltung/ustVoranmeldungHilfen'
 
 interface FormState {
   kreditor_id: string
@@ -28,6 +31,9 @@ interface FormState {
   skonto_faellig_bis: string
   kostenverursacher_id: string
   leistungsbeschreibung: string
+  // Vorsteuer ZH/SEV (Stufe 5b-3) — nur in Objekten mit Umsatzsteuer sichtbar/gesendet
+  ust_betrag: string
+  vorsteuer_kz: VorsteuerKz
 }
 
 const LEER: FormState = {
@@ -37,9 +43,12 @@ const LEER: FormState = {
   ist_gutschrift: false, sepa_lastschrift: false,
   skonto_prozent: '', skonto_betrag: '', skonto_faellig_bis: '',
   kostenverursacher_id: '', leistungsbeschreibung: '',
+  ust_betrag: '', vorsteuer_kz: '',
 }
 
-interface SplitRow { aufwandskonto: string; betrag: string }
+// Split-Position: betrag bleibt BRUTTO; ust_satz/ust_betrag nur bei Vorsteuer-Objekten
+interface SplitRow { aufwandskonto: string; betrag: string; ust_satz: string; ust_betrag: string }
+const LEERER_SPLIT: SplitRow = { aufwandskonto: '', betrag: '', ust_satz: '', ust_betrag: '' }
 
 // Formularfeld → Schlüssel im Ampel-Detail (erkennung_details)
 const FELD_AMPEL: Record<string, string> = {
@@ -76,9 +85,9 @@ export default function RechnungErfassen() {
   const pdfUrlRef = useRef<string | null>(null)
   const [aufteilen, setAufteilen] = useState(false)
   const [wkzAnzahl, setWkzAnzahl] = useState(0)
-  const [splits, setSplits] = useState<SplitRow[]>([
-    { aufwandskonto: '', betrag: '' }, { aufwandskonto: '', betrag: '' },
-  ])
+  const [splits, setSplits] = useState<SplitRow[]>([{ ...LEERER_SPLIT }, { ...LEERER_SPLIT }])
+  // Ist das gewählte Objekt ZH/SEV MIT Umsatzsteuer? (umsatzsteuer_pflichtig steht nur im Objekt-Detail, nicht in der Liste)
+  const [objektSteuer, setObjektSteuer] = useState<{ id: string; aktiv: boolean } | null>(null)
 
   // Ablehnen & Vorgang erstellen
   const [vorgangTypen, setVorgangTypen] = useState<VorgangTyp[]>([])
@@ -116,10 +125,13 @@ export default function RechnungErfassen() {
         sepa_lastschrift: r.sepa_lastschrift, skonto_prozent: r.skonto_prozent ?? '',
         skonto_betrag: r.skonto_betrag ?? '', skonto_faellig_bis: r.skonto_faellig_bis ?? '',
         kostenverursacher_id: r.kostenverursacher ?? '', leistungsbeschreibung: r.leistungsbeschreibung ?? '',
+        ust_betrag: r.ust_betrag ?? '', vorsteuer_kz: r.vorsteuer_kz ?? '',
       })
       if (r.splits && r.splits.length >= 2) {
         setAufteilen(true)
-        setSplits(r.splits.map(s => ({ aufwandskonto: s.aufwandskonto, betrag: s.betrag })))
+        setSplits(r.splits.map(s => ({
+          aufwandskonto: s.aufwandskonto, betrag: s.betrag, ust_satz: s.ust_satz ?? '', ust_betrag: s.ust_betrag ?? '',
+        })))
       }
       if (r.erkennung_ampel) {
         setAmpel({
@@ -152,6 +164,23 @@ export default function RechnungErfassen() {
     if (!id) { setWkzAnzahl(0); return }
     wkzApi.vorlagenJeRechnung(id).then(vs => setWkzAnzahl(vs.length)).catch(() => {})
   }, [id])
+
+  // Vorsteuer-Felder nur bei ZH/SEV mit Umsatzsteuer: Typ aus der Objektliste, Steuerpflicht aus dem Objekt-Detail.
+  useEffect(() => {
+    const oid = form.objekt_id
+    if (!oid) { setObjektSteuer(null); return }
+    const typ = objekte.find(o => o.id === oid)?.objekt_typ
+    if (!typ) { setObjektSteuer(null); return }
+    if (!istZhSev(typ)) { setObjektSteuer({ id: oid, aktiv: false }); return }
+    let abgebrochen = false
+    objekteApi.get(oid)
+      .then(o => { if (!abgebrochen) setObjektSteuer({ id: oid, aktiv: istVorsteuerObjekt(o.objekt_typ, o.umsatzsteuer_pflichtig) }) })
+      .catch(() => { if (!abgebrochen) setObjektSteuer(null) })
+    return () => { abgebrochen = true }
+  }, [form.objekt_id, objekte])
+  const vorsteuerAktiv = objektSteuer?.id === form.objekt_id && objektSteuer.aktiv
+  // Nach der Freigabe mit Vorsteuerabzug sind Kennzeichen, USt und Splits fest (Snapshot im Backend).
+  const vorsteuerFest = !!rechnung?.op_buchung && rechnung.vorsteuer_kz === 'voll'
 
   // Objektabhängige Listen (Einheiten für Kostenverursacher, Aufwandskonten)
   useEffect(() => {
@@ -237,11 +266,24 @@ export default function RechnungErfassen() {
 
   const payloadBauen = (modus: 'entwurf' | 'zur_freigabe') => {
     const payload: Record<string, unknown> = { ...form, modus }
+    // Vorsteuer-Felder nur bei ZH/SEV mit Umsatzsteuer senden; sonst bleibt das Verhalten (und der gespeicherte USt-Betrag) unverändert.
+    if (vorsteuerAktiv) {
+      payload.ust_betrag = normalisiereBetrag(form.ust_betrag) ?? form.ust_betrag
+    } else {
+      delete payload.ust_betrag
+      delete payload.vorsteuer_kz
+    }
     if (id) payload.id = id
     if (aufteilen) {
       payload.splits = splits
         .filter(s => s.aufwandskonto && s.betrag)
-        .map(s => ({ aufwandskonto: s.aufwandskonto, betrag: s.betrag.replace(',', '.') }))
+        .map(s => ({
+          aufwandskonto: s.aufwandskonto, betrag: s.betrag.replace(',', '.'),
+          ...(vorsteuerAktiv ? {
+            ust_satz: normalisiereBetrag(s.ust_satz) ?? s.ust_satz,
+            ust_betrag: normalisiereBetrag(s.ust_betrag) ?? s.ust_betrag,
+          } : {}),
+        }))
     } else {
       payload.splits = []   // ohne Aufteilung: evtl. vorhandene Splits entfernen
     }
@@ -255,6 +297,8 @@ export default function RechnungErfassen() {
    *  läuft unverändert ihren normalen Weg. */
   const wkzAnlegen = async () => {
     if (!id) return
+    const eingabeFehler = vorsteuerEingabeFehler()
+    if (eingabeFehler) { setFehler(eingabeFehler); return }
     setBusy(true); setFehler(null)
     try {
       await rechnungenApi.erfassen(payloadBauen('entwurf'))
@@ -328,7 +372,14 @@ export default function RechnungErfassen() {
     } finally { setVorgangBusy(false) }
   }
 
+  // Unlesbare USt-/Satz-Eingaben würden vom Backend stillschweigend geleert — vorher abfangen.
+  const vorsteuerEingabeFehler = () => vorsteuerAktiv
+    ? ungueltigeVorsteuerEingabe(form.ust_betrag, aufteilen ? splits : null)
+    : null
+
   const speichern = async (modus: 'entwurf' | 'zur_freigabe') => {
+    const eingabeFehler = vorsteuerEingabeFehler()
+    if (eingabeFehler) { setFehler(eingabeFehler); return }
     setBusy(true); setFehler(null)
     try {
       const r = await rechnungenApi.erfassen(payloadBauen(modus))
@@ -350,6 +401,9 @@ export default function RechnungErfassen() {
   const splitSumme = splits.reduce((a, r) => a + (parseFloat(r.betrag.replace(',', '.')) || 0), 0)
   const brutto = parseFloat((form.betrag_brutto || '').replace(',', '.')) || 0
   const splitPasst = Math.abs(splitSumme - brutto) < 0.005
+  // Summe der Split-USt (nur Anzeige, ganzzahlig in Cent) gegen den USt-Betrag der Rechnung
+  const splitUstCent = splits.reduce((a, r) => a + (zuCent(r.ust_betrag) ?? 0), 0)
+  const rechnungUstCent = zuCent(form.ust_betrag)
   const freigebenGesperrt = kritischRot || (hatGelb && !gelbGeprueft) || (aufteilen && !splitPasst)
 
   const feldWrap = (feld: keyof FormState, label: string, node: ReactNode) => {
@@ -373,7 +427,7 @@ export default function RechnungErfassen() {
   // Split-Helfer
   const setSplitRow = (i: number, feld: keyof SplitRow, v: string) =>
     setSplits(prev => prev.map((r, idx) => idx === i ? { ...r, [feld]: v } : r))
-  const addSplit = () => setSplits(prev => [...prev, { aufwandskonto: '', betrag: '' }])
+  const addSplit = () => setSplits(prev => [...prev, { ...LEERER_SPLIT }])
   const removeSplit = (i: number) => setSplits(prev => prev.length <= 2 ? prev : prev.filter((_, idx) => idx !== i))
 
   return (
@@ -479,6 +533,42 @@ export default function RechnungErfassen() {
         ))}
       </div>
 
+      {/* Vorsteuer ZH/SEV (nur Objekte mit Umsatzsteuer) */}
+      {vorsteuerAktiv && (
+        <div className="mt-4 p-3 border rounded space-y-3" data-testid="vorsteuer-block">
+          <div className="text-sm font-medium text-gray-700">Umsatzsteuer / Vorsteuer</div>
+          <div className="grid grid-cols-2 gap-4 items-end">
+            <label className="block">
+              <span className="text-xs text-gray-500 mb-1 block">USt-Betrag (laut Rechnung)</span>
+              <input
+                className={inp} inputMode="decimal" value={form.ust_betrag} disabled={vorsteuerFest}
+                onChange={e => set('ust_betrag', e.target.value)}
+              />
+              {aufteilen && <span className="block text-xs text-gray-500 mt-0.5">Bei Aufteilung: Summe der Split-USt.</span>}
+            </label>
+            {!aufteilen && !vorsteuerFest && (
+              <KleinbetragVorschlag
+                brutto={form.betrag_brutto} satz={form.mwst_satz} nettoLeer={zuCent(form.betrag_netto) == null}
+                onUebernehmen={(u, n) => { set('ust_betrag', u); if (n != null) set('betrag_netto', n) }}
+              />
+            )}
+          </div>
+          <NettoUstBruttoAnzeige netto={form.betrag_netto} ust={form.ust_betrag} brutto={form.betrag_brutto} />
+          <VorsteuerRadio
+            name="vorsteuer_kz" wert={form.vorsteuer_kz} disabled={vorsteuerFest}
+            onChange={kz => set('vorsteuer_kz', kz)}
+          />
+          <p className="text-xs text-gray-400">
+            Die Entscheidung kann auch erst in der Rechnungsfreigabe (Stufe 2) getroffen werden; dort ist sie Pflicht.
+          </p>
+          {vorsteuerFest && (
+            <p className="text-xs text-amber-800">
+              Mit Vorsteuerabzug freigegeben — Kennzeichen, Beträge und Splits sind festgeschrieben.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Kostenverursacher-Dropdown mit Suche */}
       <div className="mt-4">
         <span className="text-xs text-gray-500 mb-1 block">Kostenverursacher (optional) — Einheit der Liegenschaft</span>
@@ -538,7 +628,7 @@ export default function RechnungErfassen() {
         {aufteilen && (
           <div className="mt-3 space-y-2">
             {splits.map((row, i) => (
-              <div key={i} className="grid grid-cols-[1fr_130px_28px] gap-2 items-center">
+              <div key={i} className={`grid ${vorsteuerAktiv ? 'grid-cols-[1fr_120px_80px_110px_28px]' : 'grid-cols-[1fr_130px_28px]'} gap-2 items-center`}>
                 <select className="border rounded px-2 py-1.5 text-sm" value={row.aufwandskonto}
                         onChange={e => setSplitRow(i, 'aufwandskonto', e.target.value)}>
                   <option value="">— Konto —</option>
@@ -546,10 +636,31 @@ export default function RechnungErfassen() {
                 </select>
                 <input className="border rounded px-2 py-1.5 text-sm text-right" inputMode="decimal"
                        placeholder="0.00" value={row.betrag} onChange={e => setSplitRow(i, 'betrag', e.target.value)} />
+                {vorsteuerAktiv && (
+                  <>
+                    <input className="border rounded px-2 py-1.5 text-sm text-right" inputMode="decimal"
+                           placeholder="Satz %" aria-label={`Steuersatz Position ${i + 1}`} disabled={vorsteuerFest}
+                           value={row.ust_satz} onChange={e => setSplitRow(i, 'ust_satz', e.target.value)} />
+                    <input className="border rounded px-2 py-1.5 text-sm text-right" inputMode="decimal"
+                           placeholder="USt" aria-label={`USt Position ${i + 1}`} disabled={vorsteuerFest}
+                           value={row.ust_betrag} onChange={e => setSplitRow(i, 'ust_betrag', e.target.value)} />
+                  </>
+                )}
                 <button type="button" onClick={() => removeSplit(i)} disabled={splits.length <= 2}
                         className="text-gray-300 hover:text-red-400 disabled:opacity-30 text-lg">×</button>
               </div>
             ))}
+            {vorsteuerAktiv && (
+              <div className="text-xs text-gray-600" data-testid="vorsteuer-split-ust-summe">
+                Summe Split-USt {formatCent(splitUstCent)}
+                {rechnungUstCent != null && (
+                  splitUstCent === rechnungUstCent
+                    ? <span className="text-green-700"> = USt-Betrag der Rechnung ✓</span>
+                    : <span className="text-orange-600"> ≠ USt-Betrag der Rechnung ({formatCent(rechnungUstCent)})</span>
+                )}
+                <span className="block text-gray-400">Position: Betrag = Brutto; Steuersatz und USt je Position sind für den Vorsteuerabzug Pflicht.</span>
+              </div>
+            )}
             <div className="flex items-center justify-between text-xs pt-1">
               <button type="button" onClick={addSplit} className="text-blue-600 hover:underline">+ Zeile</button>
               <span className={splitPasst ? 'text-green-700' : 'text-orange-600'}>

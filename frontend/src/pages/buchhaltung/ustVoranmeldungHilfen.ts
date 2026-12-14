@@ -20,6 +20,8 @@ export const BERICHTIGEN_ALTERNATIVE =
   'Alternativweg: Voranmeldung stornieren, fehlende Buchungen nachbuchen und die Voranmeldung danach neu verbuchen. Die Berichtigung erledigt Storno und Neuverbuchung in einem Schritt (Kennzeichen „Berichtigte Anmeldung“, Kz 10).'
 export const VORSCHAU_VERALTET_TEXT =
   'Die Vorschau war veraltet (die Buchungslage hat sich geändert). Sie wurde neu geladen – bitte die neuen Beträge prüfen und erneut bestätigen. Es wurde nichts verbucht.'
+export const ZAHLLAST_FORMEL =
+  'Zahllast = Umsatzsteuer (1776) − Vorsteuer (1576); ein negatives Ergebnis ist eine Erstattung.'
 export const J2_BLOCK_TITEL = 'Hinweis J2 – nicht in den Kennzahlen enthalten'
 export const NICHT_WEG_TEXT =
   'Die USt-Voranmeldung gibt es nur für Zinshaus- (ZH) und SEV-Objekte. Für WEG-Objekte ist sie nicht verfügbar.'
@@ -133,7 +135,20 @@ export function formatEuro(betrag: string | null | undefined): string {
   return `${negativ && !nurNull ? '-' : ''}${gruppiert},${cent}\u00a0€`
 }
 
-/** „Zahllast“ / „Erstattung“ / „ausgeglichen“ nach Vorzeichen der Zahllast. */
+/**
+ * Zusatz zum Buchungssatz beim Verbuchen: Verrechnung der Vorsteuer (nur wenn `vorsteuer_betrag` ≠ 0, sonst null).
+ * Positiv: Soll 1780 / Haben 1576; negativ (Gutschriften/Stornos überwiegen): Beine getauscht.
+ */
+export function vorsteuerBuchungssatz(vorsteuerBetrag: string | null | undefined): string | null {
+  const v = vorzeichen(vorsteuerBetrag)
+  if (v === 0) return null
+  const betrag = formatEuro(ohneVorzeichen(vorsteuerBetrag as string))
+  return v > 0
+    ? `Zusätzlich: Soll 1780 (Verrechnungskonto Finanzamt) / Haben 1576 (Vorsteuer) = Vorsteuer ${betrag}.`
+    : `Zusätzlich: Soll 1576 (Vorsteuer) / Haben 1780 (Verrechnungskonto Finanzamt) = Vorsteuer ${betrag} (Gutschriften/Stornos überwiegen, Beine getauscht).`
+}
+
+/** „Zahllast“ / „Erstattung" / „ausgeglichen“ nach Vorzeichen der Zahllast. */
 export function zahllastArt(zahllast: string): 'Zahllast' | 'Erstattung' | 'ausgeglichen' {
   const v = vorzeichen(zahllast)
   return v > 0 ? 'Zahllast' : v < 0 ? 'Erstattung' : 'ausgeglichen'
@@ -157,8 +172,25 @@ export const ABSTIMMUNG_STATUS_LABEL: Record<UStAbstimmungStatus, string> = {
   fehler: 'Fehler',
 }
 
-/** Tailwind-Klassen je Status (grün / gelb / rot). */
-export function abstimmungKlassen(status: UStAbstimmungStatus | string): string {
+/**
+ * Reiner Hinweis statt „In Ordnung“: Abstimmung 7d hat Status 'ok', ihr Text beginnt aber mit „Hinweis:“
+ * (Vorsteuer evtl. nicht erfasst). Erkennung am Text-Präfix; andere Abstimmungen bleiben unberührt.
+ */
+export function istHinweisAbstimmung(ab: { status: string; text: string }): boolean {
+  return ab.status === 'ok' && ab.text.trimStart().startsWith('Hinweis:')
+}
+
+/** Beschriftung des Status einer Abstimmung („Hinweis“ für reine Hinweise, sonst nach Status). */
+export function abstimmungStatusLabel(ab: { status: string; text: string }): string {
+  if (istHinweisAbstimmung(ab)) return 'Hinweis'
+  return ABSTIMMUNG_STATUS_LABEL[ab.status as UStAbstimmungStatus] ?? ab.status
+}
+
+/** Tailwind-Klassen je Status (grün / gelb / rot); mit `text` wird ein reiner Hinweis (7d) neutral-gelb gestrichelt dargestellt. */
+export function abstimmungKlassen(status: UStAbstimmungStatus | string, text?: string): string {
+  if (text !== undefined && istHinweisAbstimmung({ status, text })) {
+    return 'border-dashed border-yellow-400 bg-yellow-50 text-yellow-900'
+  }
   if (status === 'ok') return 'border-green-300 bg-green-50 text-green-900'
   if (status === 'warnung') return 'border-amber-300 bg-amber-50 text-amber-900'
   return 'border-red-300 bg-red-50 text-red-800'

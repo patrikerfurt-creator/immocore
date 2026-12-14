@@ -9,6 +9,23 @@ import { Button } from '../../components/ui/Button'
 import client from '../../api/client'
 import type { RechnungList, RechnungStatus, Konto, Bankkonto, Kreditor, RechnungSplitPosition } from '../../types'
 import { SplitEditor } from '../../components/rechnungen/SplitEditor'
+import { FreigabeStornoDialog } from './FreigabeStornoDialog'
+import { kannFreigabeStornieren, vorsteuerBadgeText } from './vorsteuerHilfen'
+
+/** Badge „Vorsteuer: voll (190,00 €)“ / „Vorsteuer: nicht abziehbar“ (nichts ohne Entscheidung). */
+function VorsteuerBadge({ rechnung }: { rechnung: RechnungList }) {
+  const text = vorsteuerBadgeText(rechnung)
+  if (!text) return null
+  return (
+    <span
+      data-testid="vorsteuer-badge"
+      className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+        rechnung.vorsteuer_kz === 'voll' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}
+    >
+      {text}
+    </span>
+  )
+}
 
 const EUR = (v: string | number | null) =>
   v == null ? '—' : Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
@@ -310,6 +327,7 @@ function GutschriftToggle({ rechnung }: { rechnung: RechnungList }) {
 
 function DetailModal({ rechnung, onClose }: { rechnung: RechnungList; onClose: () => void }) {
   const qc = useQueryClient()
+  const [stornoOffen, setStornoOffen] = useState(false)
   const navigate = useNavigate()
   const [begruendung, setBegruendung] = useState('')
 
@@ -421,6 +439,7 @@ function DetailModal({ rechnung, onClose }: { rechnung: RechnungList; onClose: (
                   Gutschrift
                 </span>
               )}
+              <VorsteuerBadge rechnung={rechnung} />
             </div>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
@@ -618,6 +637,16 @@ function DetailModal({ rechnung, onClose }: { rechnung: RechnungList; onClose: (
             </div>
           )}
 
+          {kannFreigabeStornieren(rechnung) && (
+            <div className="border rounded-lg px-4 py-3 bg-gray-50 space-y-2" data-testid="freigabe-storno-box">
+              <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Vorsteuer / Freigabe</div>
+              <p className="text-xs text-gray-600">
+                Solange die Rechnung unbezahlt ist, kann die Freigabe (inkl. Vorsteuerbuchung) storniert werden.
+              </p>
+              <Button variant="danger" size="sm" onClick={() => setStornoOffen(true)}>Freigabe stornieren</Button>
+            </div>
+          )}
+
           {(detail?.freigaben ?? []).length > 0 && (
             <div>
               <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
@@ -642,6 +671,13 @@ function DetailModal({ rechnung, onClose }: { rechnung: RechnungList; onClose: (
           )}
         </div>
       </div>
+      {stornoOffen && (
+        <FreigabeStornoDialog
+          rechnung={rechnung}
+          onClose={() => setStornoOffen(false)}
+          onStorniert={() => { qc.invalidateQueries({ queryKey: ['rechnungen'] }); setStornoOffen(false); onClose() }}
+        />
+      )}
     </div>
   )
 }
@@ -834,6 +870,7 @@ export function RechnungenListe() {
                           Gutschrift
                         </span>
                       )}
+                      <VorsteuerBadge rechnung={r} />
                     </div>
                     {r.op_nummer && (
                       <div className="text-xs text-gray-500 font-mono mt-0.5">OP-{r.op_nummer}</div>

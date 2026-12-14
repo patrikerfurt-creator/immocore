@@ -925,6 +925,9 @@ export type RechnungStatus =
 
 export type Ampel = 'gruen' | 'gelb' | 'rot'
 
+/** Vorsteuer-Kennzeichen einer Eingangsrechnung: '' (nicht entschieden/Altbestand), 'voll' oder 'nicht'. */
+export type VorsteuerKz = '' | 'voll' | 'nicht'
+
 export interface AmpelFeld {
   wert: unknown
   llm_konfidenz: number
@@ -986,6 +989,12 @@ export interface RechnungList {
   erfasst_von_name: string | null
   // Bei gesplitteten Rechnungen steht die Kontierung hier statt in aufwandskonto_id
   splits: RechnungSplitPosition[]
+  // Vorsteuer ZH/SEV (Stufe 5b): Decimal-Texte bzw. Kennzeichen; '' = keine Vorsteuer-Entscheidung (WEG/Altbestand)
+  /** Ausgewiesene Umsatzsteuer laut Rechnung (Dezimal-Text, z. B. aus Factur-X). */
+  ust_betrag: string | null
+  vorsteuer_kz: VorsteuerKz
+  /** Abziehbarer Betrag (read-only Snapshot der Freigabe; 0 bei 'nicht'/''). */
+  vorsteuer_betrag: string | null
 }
 
 export interface Freigabe {
@@ -1039,8 +1048,12 @@ export interface RechnungSplitPosition {
   id: string
   aufwandskonto: string        // UUID
   aufwandskonto_label: string
-  betrag: string               // Decimal als String
+  betrag: string               // Decimal als String (BRUTTO der Position)
   position: number
+  /** Steuersatz der Position in % (Dezimal-Text) – bei Vorsteuer Pflicht. */
+  ust_satz: string | null
+  /** Umsatzsteuer der Position (Dezimal-Text) – bei Vorsteuer Pflicht. */
+  ust_betrag: string | null
 }
 
 export interface RechnungsMatchRegel {

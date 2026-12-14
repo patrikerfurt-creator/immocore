@@ -14,9 +14,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { rechnungenApi } from '../../api/rechnungen'
 import { buchhaltungApi } from '../../api/buchhaltung'
+import { objekteApi } from '../../api/objekte'
 import { wkzApi, type WKZVorlageFreigabe } from '../../api/wkz'
 import type { Konto, RechnungList } from '../../types'
 import { Ampelpunkt } from './Ampel'
+import { VorsteuerFreigabeDialog } from './VorsteuerFreigabeDialog'
+import { istVorsteuerObjekt, vorsteuerBadgeText } from './vorsteuerHilfen'
+import { istZhSev } from '../buchhaltung/ustVoranmeldungHilfen'
 
 const RHYTHMUS_LABEL: Record<string, string> = {
   monatlich: 'monatlich',
@@ -53,6 +57,28 @@ export default function RechnungsFreigabe() {
   const [kontenFehler, setKontenFehler] = useState<string | null>(null)
   const [wkzRows, setWkzRows] = useState<WKZVorlageFreigabe[]>([])
   const [wkzFehler, setWkzFehler] = useState<string | null>(null)
+  // Vorsteuer (Stufe 5b-3): Objekte ZH/SEV mit Umsatzsteuer -> Freigabe läuft über den Vorsteuer-Dialog.
+  const [vorsteuerObjekte, setVorsteuerObjekte] = useState<Record<string, boolean>>({})
+  const [vorsteuerDialog, setVorsteuerDialog] = useState<
+    { rechnung: RechnungList; basis: { aufwandskonto_id?: string; lernen?: boolean } } | null
+  >(null)
+
+  // Welche der Objekte sind ZH/SEV MIT Umsatzsteuer? Objekt-Liste liefert den Typ, nur dort wird das Detail
+  // (umsatzsteuer_pflichtig) geladen. Schlägt das fehl, bleibt der bisherige Freigabeweg (das Backend meldet dann
+  // die fehlende Vorsteuer-Entscheidung als Fehlertext).
+  const ladeVorsteuerObjekte = useCallback((rechnungen: RechnungList[]) => {
+    const ids = Array.from(new Set(rechnungen.map(r => r.objekt_id).filter((x): x is string => !!x)))
+    if (ids.length === 0) return
+    objekteApi.list()
+      .then(liste => {
+        ids.filter(id => istZhSev(liste.find(o => o.id === id)?.objekt_typ)).forEach(id => {
+          objekteApi.get(id)
+            .then(o => setVorsteuerObjekte(prev => ({ ...prev, [id]: istVorsteuerObjekt(o.objekt_typ, o.umsatzsteuer_pflichtig) })))
+            .catch(() => {})
+        })
+      })
+      .catch(() => {})
+  }, [])
 
   const laden = useCallback(() => {
     setLoading(true)
@@ -60,6 +86,7 @@ export default function RechnungsFreigabe() {
     rechnungenApi.freigabeListe()
       .then(data => {
         setRows(data)
+        ladeVorsteuerObjekte(data)
         setAuswahl(Object.fromEntries(data.map(r => [r.id, r.aufwandskonto_id ?? ''])))
         // Aufwandskonten je Objekt UND Rechnungsjahr laden.
         // Konten sind jahresgebunden: ohne Jahr liefert die API die Konten des
@@ -83,7 +110,7 @@ export default function RechnungsFreigabe() {
       })
       .catch(() => setFehler('Freigabe-Liste konnte nicht geladen werden.'))
       .finally(() => setLoading(false))
-  }, [])
+  }, [ladeVorsteuerObjekte])
 
   const wkzLaden = useCallback(() => {
     wkzApi.freigabeListe()
@@ -136,11 +163,16 @@ export default function RechnungsFreigabe() {
         + 'Kreditors aktualisieren?\n\nOK = Ja, Regel aktualisieren · Abbrechen = Nein, nur diese Rechnung',
       )
     }
+    const basis = geaendert ? { aufwandskonto_id: kontoId, lernen } : {}
+    if (r.objekt_id && vorsteuerObjekte[r.objekt_id]) {
+      // ZH/SEV mit Umsatzsteuer: Vorsteuer-Entscheidung im Dialog, dort wird auch freigegeben.
+      setFehler(null)
+      setVorsteuerDialog({ rechnung: r, basis })
+      return
+    }
     setBusyId(r.id); setFehler(null)
     try {
-      await rechnungenApi.freigeben(r.id, {
-        ...(geaendert ? { aufwandskonto_id: kontoId, lernen } : {}),
-      })
+      await rechnungenApi.freigeben(r.id, { ...basis })
       laden()
     } catch (e) {
       const msg = (e as { response?: { data?: { error?: string } } }).response?.data?.error
@@ -200,6 +232,11 @@ export default function RechnungsFreigabe() {
                     <td className="px-3 py-2 text-gray-600">{r.objekt_bezeichnung ?? '—'}</td>
                     <td className="px-3 py-2 text-right font-mono">
                       {r.betrag_brutto ? `${Number(r.betrag_brutto).toLocaleString('de-DE', { minimumFractionDigits: 2 })} €` : '—'}
+                      {r.objekt_id && vorsteuerObjekte[r.objekt_id] && (
+                        <span className="block text-xs font-sans text-gray-500" data-testid="freigabe-ust-objekt">
+                          {vorsteuerBadgeText(r) ?? 'USt-Objekt: Vorsteuer wählen'}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       {istSplit ? (
@@ -251,6 +288,15 @@ export default function RechnungsFreigabe() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {vorsteuerDialog && (
+        <VorsteuerFreigabeDialog
+          rechnung={vorsteuerDialog.rechnung}
+          basis={vorsteuerDialog.basis}
+          onClose={() => setVorsteuerDialog(null)}
+          onFreigegeben={() => { setVorsteuerDialog(null); laden() }}
+        />
       )}
 
       {/* ------------------------------------------------------------------ */}

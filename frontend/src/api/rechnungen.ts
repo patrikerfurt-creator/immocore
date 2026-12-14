@@ -1,5 +1,33 @@
 import client from './client'
-import type { Kreditor, DublettKandidat, Rechnung, RechnungList, RechnungsMatchRegel, RechnungSplitPosition, AmpelErgebnis } from '../types'
+import type {
+  Kreditor, DublettKandidat, Rechnung, RechnungList, RechnungsMatchRegel, RechnungSplitPosition, AmpelErgebnis, VorsteuerKz,
+} from '../types'
+
+/** Eingabe der Freigabe. Vorsteuer (ZH/SEV mit USt): `vorsteuer_kz` ausdrücklich 'voll' | 'nicht', bei 'voll' `ust_betrag` (Dezimal-Text, Punkt). */
+export interface FreigabeEingabe {
+  begruendung?: string
+  aufwandskonto_id?: string
+  buchungsdatum?: string
+  lernen?: boolean
+  vorsteuer_kz?: VorsteuerKz
+  ust_betrag?: string
+}
+
+/** Antwort der Freigabe: die Rechnung, ggf. mit Hinweisen (z. B. USt weicht von Netto × Satz ab). */
+export type FreigabeAntwort = Rechnung & { warnungen?: string[] }
+
+/** Gegenbuchung des Freigabe-Stornos. */
+export interface StornoBuchung {
+  id: string
+  betrag: string
+  buchungsdatum: string
+  soll_konto: string
+  haben_konto: string
+  steuer_kz: string
+}
+
+/** Antwort des Freigabe-Stornos: die Rechnung (Status 'storniert') und die Gegenbuchungen. */
+export type StornoAntwort = Rechnung & { storno_buchungen: StornoBuchung[] }
 
 export const rechnungenApi = {
   // Kreditoren
@@ -27,8 +55,15 @@ export const rechnungenApi = {
     client.post<Rechnung>('/rechnungen/', data).then(r => r.data),
   update: (id: string, data: Partial<Rechnung>) =>
     client.patch<Rechnung>(`/rechnungen/${id}/`, data).then(r => r.data),
-  freigeben: (id: string, data?: { begruendung?: string; aufwandskonto_id?: string; buchungsdatum?: string; lernen?: boolean }) =>
-    client.post(`/rechnungen/${id}/freigeben/`, data ?? {}).then(r => r.data),
+  freigeben: (id: string, data?: FreigabeEingabe) =>
+    client.post<FreigabeAntwort>(`/rechnungen/${id}/freigeben/`, data ?? {}).then(r => r.data),
+  /**
+   * Storno der Freigabe (Stufe 5b-1b): nur unbezahlte Rechnungen mit Vorsteuerabzug ('voll'). Grund ist Pflicht.
+   * Fehler: 400 (Grund fehlt, bezahlt, Zeitraum per USt-Voranmeldung verbucht, Wirtschaftsjahr geschlossen),
+   * 403 (keine Freigabeberechtigung), 409 (bereits storniert) mit {error}.
+   */
+  stornierenFreigabe: (id: string, grund: string) =>
+    client.post<StornoAntwort>(`/rechnungen/${id}/stornieren-freigabe/`, { grund }).then(r => r.data),
   ablehnen: (id: string, begruendung: string) =>
     client.post(`/rechnungen/${id}/ablehnen/`, { begruendung }).then(r => r.data),
   ablehnenUndVorgang: (id: string, data: {

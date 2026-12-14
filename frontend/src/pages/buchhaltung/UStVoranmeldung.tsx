@@ -11,11 +11,12 @@ import { Button } from '../../components/ui/Button'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { useObjektStore } from '../../stores/objekt'
 import {
-  ABSTIMMUNG_STATUS_LABEL, BERICHTIGEN_ALTERNATIVE, J2_BLOCK_TITEL, MONATSNAMEN, NICHT_WEG_TEXT, SPERR_HINWEIS,
-  VA_STATUS_LABEL, VERBUCHEN_BUCHUNGSSATZ, VERBUCHEN_SPERR_TEXT, VORSCHAU_VERALTET_TEXT, ZAHLUNG_ART_LABEL,
-  ZAHLUNG_STATUS_LABEL, abstimmungKlassen, berechneZeitraum, datumDe, ersetzbareVoranmeldung, formatEuro,
-  istMietobjektOderUnbekannt, offenerBetragText, ohneVorzeichen, vorigerMonat, zahllastArt, zahlungenZumZeitraum,
-  zeitraumLabel,
+  BERICHTIGEN_ALTERNATIVE, J2_BLOCK_TITEL, MONATSNAMEN, NICHT_WEG_TEXT, SPERR_HINWEIS,
+  VA_STATUS_LABEL, VERBUCHEN_BUCHUNGSSATZ, VERBUCHEN_SPERR_TEXT,
+  VORSCHAU_VERALTET_TEXT, ZAHLLAST_FORMEL, ZAHLUNG_ART_LABEL,
+  ZAHLUNG_STATUS_LABEL, abstimmungKlassen, abstimmungStatusLabel, berechneZeitraum, datumDe, ersetzbareVoranmeldung, formatEuro,
+  istHinweisAbstimmung, istMietobjektOderUnbekannt, offenerBetragText, ohneVorzeichen, vorigerMonat, zahllastArt, zahlungenZumZeitraum,
+  vorsteuerBuchungssatz, zeitraumLabel,
 } from './ustVoranmeldungHilfen'
 
 /** Präfix aller Abfragen der Seite (Invalidierung nach Verbuchen/Storno/Berichtigung). */
@@ -50,6 +51,7 @@ function ZeileTr({ z }: { z: UStZeile }) {
     <tr
       className={`border-t align-top ${beitrag ? 'font-semibold bg-gray-50' : ''} ${info ? 'text-gray-500 italic' : ''}`}
       data-testid={`ust-zeile-${z.art}`}
+      data-kz={z.kz || undefined}
     >
       <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">{davon ? '' : z.kz || '—'}</td>
       <td className={`px-3 py-2 ${davon ? 'pl-8 text-gray-600' : ''}`}>{z.bezeichnung}</td>
@@ -147,13 +149,15 @@ export function AuswertungAnzeige({ a }: { a: UStAuswertung }) {
         {a.abstimmungen.map(ab => (
           <div
             key={`${ab.nummer}-${ab.kennung}`}
-            className={`border rounded px-3 py-2 text-sm ${abstimmungKlassen(ab.status)}`}
+            className={`border rounded px-3 py-2 text-sm ${abstimmungKlassen(ab.status, ab.text)}`}
             data-testid={`ust-abstimmung-${ab.nummer}`}
+            data-kennung={ab.kennung}
             data-status={ab.status}
+            data-hinweis={istHinweisAbstimmung(ab) ? 'ja' : undefined}
           >
             <div className="flex items-baseline gap-2">
               <span className="font-semibold">{ab.kennung} {ab.titel}</span>
-              <span className="text-xs uppercase tracking-wide">{ABSTIMMUNG_STATUS_LABEL[ab.status] ?? ab.status}</span>
+              <span className="text-xs uppercase tracking-wide">{abstimmungStatusLabel(ab)}</span>
               {ab.betrag != null && <span className="ml-auto tabular-nums text-xs">{formatEuro(ab.betrag)}</span>}
             </div>
             <p className="text-xs mt-0.5">{ab.text}</p>
@@ -234,6 +238,7 @@ export function VorschauAnzeige({ v, hindernisTitel = 'Verbuchen nicht möglich'
           </tr>
         </tbody>
       </table>
+      <p className="text-xs text-gray-500" data-testid="ust-vorschau-formel">{ZAHLLAST_FORMEL}</p>
       {v.hindernisse.length > 0 && (
         <div className="bg-red-50 border border-red-200 rounded px-3 py-2 text-sm text-red-800" data-testid="ust-hindernisse">
           <p className="font-semibold">{hindernisTitel}</p>
@@ -303,6 +308,7 @@ export function VerbuchenDialog({
   })
 
   const v = q.data
+  const vsSatz = v ? vorsteuerBuchungssatz(v.vorsteuer_betrag) : null
   const kannSenden = !!v && v.verbuchbar && geprueft && !q.isFetching && !mut.isPending
 
   return (
@@ -324,6 +330,7 @@ export function VerbuchenDialog({
       </p>
       <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 space-y-1" data-testid="ust-verbuchen-hinweis">
         <p className="font-medium">{VERBUCHEN_BUCHUNGSSATZ}</p>
+        {vsSatz && <p className="font-medium" data-testid="ust-verbuchen-vorsteuer-buchungssatz">{vsSatz}</p>}
         <p>{VERBUCHEN_SPERR_TEXT}</p>
       </div>
 
@@ -447,6 +454,7 @@ export function BerichtigenDialog({ va, onClose }: { va: UStVoranmeldung; onClos
   // Die Vorschau eines Zeitraums mit verbuchter Voranmeldung meldet immer „bereits verbucht“ als Hindernis;
   // dieses entfällt durch die Berichtigung (Storno + Neuverbuchung). Das Backend prüft verbindlich und rollt alles zurück.
   const kannSenden = !!v && geprueft && grund.trim().length > 0 && !q.isFetching && !mut.isPending
+  const vsSatz = v ? vorsteuerBuchungssatz(v.vorsteuer_betrag) : null
 
   return (
     <DialogRahmen
@@ -467,8 +475,9 @@ export function BerichtigenDialog({ va, onClose }: { va: UStVoranmeldung; onClos
         {formatEuro(ohneVorzeichen(va.zahllast))}
       </p>
       <p className="text-xs text-gray-600" data-testid="ust-berichtigen-alternative">{BERICHTIGEN_ALTERNATIVE}</p>
-      <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-        {VERBUCHEN_BUCHUNGSSATZ}
+      <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 space-y-1">
+        <p>{VERBUCHEN_BUCHUNGSSATZ}</p>
+        {vsSatz && <p data-testid="ust-berichtigen-vorsteuer-buchungssatz">{vsSatz}</p>}
       </div>
 
       {q.isLoading && <p className="text-sm text-gray-500">Lade aktuelle Vorschau…</p>}
