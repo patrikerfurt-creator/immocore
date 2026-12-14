@@ -100,3 +100,24 @@ describe('Sidebar — Mahnwesen Mieter', () => {
     expect(screen.getByRole('link', { name: /Basiszinssätze/ })).toHaveAttribute('href', '/buchhaltung/basiszinssaetze')
   })
 })
+
+describe('Sidebar — USt-Voranmeldung', () => {
+  it('ist unter Buchhaltung registriert (objektbezogen), direkt nach den (globalen) Basiszinssätzen', () => {
+    const idx = buchhaltungItems.findIndex(i => i.to === '/buchhaltung/basiszinssaetze')
+    expect(buchhaltungItems[idx + 1]).toMatchObject({
+      to: '/buchhaltung/ust-voranmeldung', label: 'USt-Voranmeldung', objektAware: true,
+    })
+  })
+
+  it('zeigt den Menüpunkt mit Link auf der Seite selbst', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/buchhaltung/ust-voranmeldung']}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /USt-Voranmeldung/ })
+    expect(link).toHaveAttribute('href', '/buchhaltung/ust-voranmeldung')
+  })
+})

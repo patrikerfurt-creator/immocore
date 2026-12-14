@@ -16,6 +16,8 @@ import { invalidiereMietZahlung } from './MietZahlungDialoge'
 import { MieterVorschlagBox } from './MieterVorschlagBox'
 import { MietRuecklastschriftHinweise } from './MietRuecklastschriftHinweise'
 import { hatMieterVorschlag, vorgewaehltesMieterkonto } from './mieterVorschlag'
+import { UStFinanzamtAuswahl, UST_VERRECHNUNGSKONTEN } from './UStFinanzamtAuswahl'
+import { istZhSev } from './ustVoranmeldungHilfen'
 
 const EUR   = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 const DATUM = (s: string) => new Date(s).toLocaleDateString('de-DE')
@@ -54,12 +56,14 @@ const QUELLE_LABELS: Record<string, string> = {
   zahllauf_clearing:  'Zahllauf-Clearing',
 }
 
-type BuchungsTyp = 'sachkonto' | 'debitor' | 'kreditor'
+type BuchungsTyp = 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt'
 
 const BUCHUNGSTYP_LABELS: Record<BuchungsTyp, string> = {
   sachkonto: 'Sachkontobuchung',
   debitor:   'Debitorisch',
   kreditor:  'Kreditorisch',
+  // nur ZH/SEV (Stufe 5a-4)
+  ust_finanzamt: 'USt-Zahlung/Erstattung Finanzamt',
 }
 
 // ---------------------------------------------------------------------------
@@ -69,14 +73,20 @@ const BUCHUNGSTYP_LABELS: Record<BuchungsTyp, string> = {
 export function DetailSlideOver({
   buchung,
   objektId,
+  objektTyp: objektTypProp,
   onClose,
   onSaved,
 }: {
   buchung: BankBuchung
   objektId: string
+  /** Typ des Objekts (ZH/SEV/WEG); ohne Angabe der Typ des in der Seitenleiste gewählten Objekts. */
+  objektTyp?: string | null
   onClose: () => void
   onSaved: (updated: BankBuchung) => void
 }) {
+  const objektTypStore = useObjektStore(s => s.selectedTyp)
+  // USt-Zahlung/Erstattung Finanzamt gibt es nur für ZH/SEV; bei unbekanntem Typ wird sie nicht angeboten.
+  const istMietobjekt = istZhSev(objektTypProp ?? objektTypStore)
   const istZugang      = Number(buchung.betrag) > 0
   const kannBearbeiten = !['verbucht', 'storniert'].includes(buchung.status)
   const kannStornieren = buchung.status === 'verbucht'
@@ -93,6 +103,7 @@ export function DetailSlideOver({
   )
   const [gegenkontoId,  setGegenkontoId]  = useState(buchung.erkannt_gegenkonto ?? '')
   const [selectedPKId,  setSelectedPKId]  = useState('')
+  const [finanzamtZeitraum, setFinanzamtZeitraum] = useState('')
   const [kreditorOPId,  setKreditorOPId]  = useState('')
   const [notiz,         setNotiz]         = useState(buchung.notiz ?? '')
   const [optOutLernen,  setOptOutLernen]  = useState(false)
@@ -142,8 +153,13 @@ export function DetailSlideOver({
   // Buchbar ist alles ausser Summierungskonten (50299 etc.) — deckt sich mit der
   // Backend-Regel in ebanking_buchungs_service.verbuche(). ARGE-Unterkonten wie
   // 50320 Gas/Oel/Waerme gehoeren dazu.
-  const buchbareKonten = (konten ?? []).filter((k: Konto) => k.kontoart !== 'summierung' && k.aktiv)
-  const alleKonten     = (konten ?? []).filter((k: Konto) => k.aktiv)
+  // In ZH/SEV sind 1776/1576/1780 gesperrt (nur Voranmeldung bzw. Finanzamt-Zahlung): nicht anbieten.
+  const nichtGesperrt = (k: Konto) => !(istMietobjekt && UST_VERRECHNUNGSKONTEN.includes(k.kontonummer))
+  const buchbareKonten = (konten ?? []).filter((k: Konto) => k.kontoart !== 'summierung' && k.aktiv && nichtGesperrt(k))
+  const alleKonten     = (konten ?? []).filter((k: Konto) => k.aktiv && nichtGesperrt(k))
+  // Ein erkanntes (vorbelegtes) Gegenkonto, das gesperrt ist, gilt als nicht gewählt.
+  const gegenkontoGesperrt = (konten ?? []).some((k: Konto) => k.id === gegenkontoId && !nichtGesperrt(k))
+  const gegenkontoWahl = gegenkontoGesperrt ? '' : gegenkontoId
 
   function invalidate() {
     qc.invalidateQueries({ queryKey: ['e-banking-buchungen'] })
@@ -153,6 +169,14 @@ export function DetailSlideOver({
 
   const verbuchenMut = useMutation({
     mutationFn: () => {
+      if (buchungsTyp === 'ust_finanzamt') {
+        return buchhaltungApi.eBankingVerbuchen(buchung.id, {
+          buchungs_typ: 'ust_finanzamt',
+          zeitraum_von: finanzamtZeitraum,
+          objekt: objektId,
+          notiz: notiz || undefined,
+        })
+      }
       if (buchungsTyp === 'debitor') {
         return buchhaltungApi.eBankingVerbuchen(buchung.id, {
           buchungs_typ: 'debitor',
@@ -163,7 +187,7 @@ export function DetailSlideOver({
       if (buchungsTyp === 'kreditor') {
         return buchhaltungApi.eBankingVerbuchen(buchung.id, {
           buchungs_typ: 'kreditor',
-          gegenkonto_id:  gegenkontoId || undefined,
+          gegenkonto_id:  gegenkontoWahl || undefined,
           kreditor_op_id: kreditorOPId || undefined,
           notiz:          notiz || undefined,
           opt_out_lernen: optOutLernen,
@@ -171,7 +195,7 @@ export function DetailSlideOver({
       }
       return buchhaltungApi.eBankingVerbuchen(buchung.id, {
         buchungs_typ:   'sachkonto',
-        gegenkonto_id:  gegenkontoId || undefined,
+        gegenkonto_id:  gegenkontoWahl || undefined,
         notiz:          notiz || undefined,
         opt_out_lernen: optOutLernen,
       })
@@ -182,7 +206,7 @@ export function DetailSlideOver({
   const speichernMut = useMutation({
     mutationFn: () =>
       buchhaltungApi.eBankingSpeichern(buchung.id, {
-        gegenkonto_id: gegenkontoId || null,
+        gegenkonto_id: gegenkontoWahl || null,
         notiz,
       }),
     onSuccess: (updated) => { invalidate(); onSaved(updated) },
@@ -199,7 +223,9 @@ export function DetailSlideOver({
   })
 
   const kannVerbuchen =
-    buchungsTyp === 'debitor' ? !!selectedPKId : !!gegenkontoId
+    buchungsTyp === 'debitor' ? !!selectedPKId
+    : buchungsTyp === 'ust_finanzamt' ? !!finanzamtZeitraum
+    : !!gegenkontoWahl
 
   const isPending = verbuchenMut.isPending || speichernMut.isPending || stornoMut.isPending || erkennungNeuMut.isPending
 
@@ -307,7 +333,9 @@ export function DetailSlideOver({
 
               {/* Buchungstyp-Selektor */}
               <div className="flex gap-1 p-1 bg-gray-100 rounded-lg mb-4">
-                {(Object.keys(BUCHUNGSTYP_LABELS) as BuchungsTyp[]).map(typ => (
+                {(Object.keys(BUCHUNGSTYP_LABELS) as BuchungsTyp[])
+                  .filter(typ => typ !== 'ust_finanzamt' || istMietobjekt)
+                  .map(typ => (
                   <button
                     key={typ}
                     onClick={() => setBuchungsTyp(typ)}
@@ -329,7 +357,7 @@ export function DetailSlideOver({
                     Gegenkonto <span className="text-red-500">*</span>
                   </label>
                   <select
-                    value={gegenkontoId}
+                    value={gegenkontoWahl}
                     onChange={e => setGegenkontoId(e.target.value)}
                     className="border rounded px-3 py-2 text-sm w-full"
                   >
@@ -341,6 +369,16 @@ export function DetailSlideOver({
                     ))}
                   </select>
                 </div>
+              )}
+
+              {/* USt-Zahlung/Erstattung Finanzamt (nur ZH/SEV): Voranmeldungszeitraum wählen */}
+              {buchungsTyp === 'ust_finanzamt' && istMietobjekt && (
+                <UStFinanzamtAuswahl
+                  objektId={objektId}
+                  umsatzBetrag={buchung.betrag}
+                  zeitraumVon={finanzamtZeitraum}
+                  onWaehle={setFinanzamtZeitraum}
+                />
               )}
 
               {/* Debitor: Hausgeld-Sollstellungen auswählen */}
@@ -455,7 +493,7 @@ export function DetailSlideOver({
                       Gegenkonto <span className="text-red-500">*</span>
                     </label>
                     <select
-                      value={gegenkontoId}
+                      value={gegenkontoWahl}
                       onChange={e => setGegenkontoId(e.target.value)}
                       className="border rounded px-3 py-2 text-sm w-full"
                     >
@@ -525,7 +563,7 @@ export function DetailSlideOver({
                 />
               </div>
 
-              {buchungsTyp !== 'debitor' && (
+              {buchungsTyp !== 'debitor' && buchungsTyp !== 'ust_finanzamt' && (
                 <label className="flex items-center gap-2 text-sm cursor-pointer">
                   <input
                     type="checkbox"

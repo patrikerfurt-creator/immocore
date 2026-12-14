@@ -306,7 +306,10 @@ export const buchhaltungApi = {
   eBankingBuchung: (id: string) =>
     client.get<BankBuchung>(`/e-banking/bank-buchungen/${id}/`).then(r => r.data),
   eBankingVerbuchen: (id: string, data: {
-    buchungs_typ?: 'sachkonto' | 'debitor' | 'kreditor'
+    buchungs_typ?: 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt'
+    /** Nur 'ust_finanzamt' (ZH/SEV): Beginn des Voranmeldungszeitraums (Pflicht) und Objekt (optional). */
+    zeitraum_von?: string
+    objekt?: string
     gegenkonto_id?: string
     personenkonto_id?: string
     kreditor_op_id?: string

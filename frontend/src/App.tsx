@@ -18,6 +18,7 @@ import { Sollstellungen } from './pages/buchhaltung/Sollstellungen'
 import { Mietlauf } from './pages/buchhaltung/Mietlauf'
 import { MieterOffenePosten } from './pages/buchhaltung/MieterOffenePosten'
 import { MietMahnwesen } from './pages/buchhaltung/MietMahnwesen'
+import { UStVoranmeldung } from './pages/buchhaltung/UStVoranmeldung'
 import { Basiszinssaetze } from './pages/buchhaltung/Basiszinssaetze'
 import { AutoPipeline } from './pages/buchhaltung/AutoPipeline'
 import { AutoPipelineProtokollDetail } from './pages/buchhaltung/AutoPipelineProtokollDetail'
@@ -147,6 +148,7 @@ export default function App() {
             <Route path="buchhaltung/mietlauf" element={<Mietlauf />} />
             <Route path="buchhaltung/mieter-offene-posten" element={<MieterOffenePosten />} />
             <Route path="buchhaltung/mahnwesen-mieter" element={<MietMahnwesen />} />
+            <Route path="buchhaltung/ust-voranmeldung" element={<UStVoranmeldung />} />
             <Route path="buchhaltung/basiszinssaetze" element={<Basiszinssaetze />} />
             <Route path="buchhaltung/auto-pipeline" element={<AutoPipeline />} />
             <Route path="buchhaltung/auto-pipeline/protokoll/:id" element={<AutoPipelineProtokollDetail />} />
