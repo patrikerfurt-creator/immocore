@@ -16,7 +16,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
 
-from apps.dokumente.models import Aktenregister, Dokument
+from apps.dokumente.models import Ablageregel, Aktenregister, Dokument
 from apps.dokumente.services import akten_service, register_vorschlag_service
 from apps.objekte.models import Objekt
 from apps.rechnungen.models import Kreditor, Rechnung
@@ -51,6 +51,9 @@ def ki_antwort(code=None, konfidenz=0.95, begruendung='Test'):
 class RegisterVorschlagTest(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='reg-tester', password='x')
+        # Ohne Ablageregeln: geprueft wird die Vorschlags-Stufe selbst. Mit
+        # Regeln saesse das Register schon beim Anlegen (test_ablageregeln.py).
+        Ablageregel.objects.all().delete()
         self.objekt = Objekt.objects.create(
             bezeichnung='WEG Vorschlag', objektnummer='RV001', objekt_typ='weg',
             ort='Teststadt', verwaltung_seit=date(2015, 1, 1))
@@ -242,6 +245,9 @@ class RegisterZuordnenKommandoTest(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='reg-cmd', password='x')
+        # Ohne Ablageregeln: geprueft wird die Vorschlags-Stufe selbst. Mit
+        # Regeln saesse das Register schon beim Anlegen (test_ablageregeln.py).
+        Ablageregel.objects.all().delete()
         self.objekt = Objekt.objects.create(
             bezeichnung='WEG Kommando', objektnummer='RV002', objekt_typ='weg',
             ort='Teststadt', verwaltung_seit=date(2015, 1, 1))
