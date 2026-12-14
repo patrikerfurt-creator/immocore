@@ -459,3 +459,43 @@ class EinzelwirtschaftsplanAblageTest(AblageBasis):
         self.wp.status = 'entwurf'
         self.wp.save(update_fields=['status'])
         self.assertEqual(self._archiviere(), 0)
+
+
+@override_settings(MEDIA_ROOT=_MEDIA_TMP, ANTHROPIC_API_KEY='')
+class DmsTestimportTest(AblageBasis):
+    def setUp(self):
+        super().setUp()
+        self.ordner = tempfile.mkdtemp(prefix='dms_testimport_', dir=_MEDIA_TMP)
+        import pathlib
+        p = pathlib.Path(self.ordner)
+        # Objektnummer als eigenes Token im Dateinamen -> Owner deterministisch
+        for i in range(3):
+            (p / f'AB001_Protokoll_{i}.txt').write_text('Protokoll', encoding='utf-8')
+        (p / 'unbekannt.txt').write_text('ohne Bezug', encoding='utf-8')
+        (p / 'bild.exe').write_bytes(b'x')   # falsche Endung: ignoriert
+
+    def _lauf(self, *args):
+        out = io.StringIO()
+        call_command('dms_testimport', *args, stdout=out)
+        return out.getvalue()
+
+    def test_trockenlauf_legt_nichts_an_und_schreibt_csv(self):
+        csv_pfad = f'{self.ordner}/ergebnis.csv'
+        ausgabe = self._lauf('--ordner', self.ordner, '--ohne-ki', '--csv', csv_pfad)
+        self.assertIn('4 Datei(en)', ausgabe)
+        self.assertFalse(Dokument.objects.filter(kategorie='DMS-Testimport').exists())
+        with open(csv_pfad, encoding='utf-8') as f:
+            zeilen = f.read().splitlines()
+        self.assertEqual(len(zeilen), 5)
+        self.assertEqual(sum(';objekt;' in z for z in zeilen), 3)
+
+    def test_anlegen_und_entfernen(self):
+        User.objects.create_superuser('admin-ti', 'a@example.org', 'x')
+        ausgabe = self._lauf('--ordner', self.ordner, '--ohne-ki', '--ja')
+        self.assertIn('Angelegt: 3, ohne Owner nicht ablegbar: 1', ausgabe)
+        angelegt = Dokument.objects.filter(kategorie='DMS-Testimport')
+        self.assertEqual(angelegt.count(), 3)
+        self.assertTrue(all(d.objekt_id == self.objekt.id for d in angelegt))
+
+        self._lauf('--entfernen', '--ja')
+        self.assertFalse(Dokument.objects.filter(kategorie='DMS-Testimport').exists())
