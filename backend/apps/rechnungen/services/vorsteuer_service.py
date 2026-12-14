@@ -16,6 +16,8 @@ auf Modulebene).
 * ``verteile_skonto``                 Skonto auf Positionen verteilen und in Netto-/USt-Anteil trennen (F5).
 * ``finde_konto_vorsteuer``           Konto 1576 strikt im Wirtschaftsjahr des Buchungsdatums, sonst harter Fehler.
 * ``pruefe_vorsteuer_nach_freigabe_unveraendert``  Snapshot-Schutz nach der Freigabe.
+* ``ist_vorsteuer_freigegeben`` / ``pruefe_splits_aenderbar``  Snapshot-Schutz der Split-Positionen ('voll' + freigegeben).
+* ``normalisiere_split_ust`` / ``pruefe_split_ust_summe``  Split-USt-Eingabe (Satz/Betrag je Position, Summe) vor dem Speichern.
 
 Kennzeichen ``Rechnung.vorsteuer_kz``: ''/'nicht' = Buchung BYTE-GLEICH wie bisher (Regel F8), 'voll' = Vorsteuer wird bei
 der Freigabe gebucht. Fehlermeldungen sind immer einfache Strings (``ValidationError(str)``), damit die Views sie als
@@ -52,6 +54,13 @@ MSG_GEMISCHT = (
     'zulässig, wenn der Kostenverursacher eine Einheit mit aktivem umsatzsteuerpflichtigem Mietvertrag ist. '
     'Eine Aufteilung der Vorsteuer folgt erst mit Stufe 5c — bitte „Kein Vorsteuerabzug“ wählen.'
 )
+
+MSG_SPLITS_FEST = (
+    'Die Rechnung ist mit Vorsteuerabzug freigegeben — Split-Positionen können nicht mehr geändert werden.'
+)
+MSG_SPLIT_UST_BEREICH = 'Der USt-Betrag einer Split-Position muss zwischen 0 und dem Positionsbetrag liegen.'
+# Status, ab denen eine Rechnung freigegeben ist (zusaetzlich zu gesetzter ``op_buchung``).
+STATUS_FREIGEGEBEN = ('freigegeben', 'teilbezahlt', 'bezahlt', 'storniert')
 
 
 def _runde(wert: Decimal) -> Decimal:
@@ -388,3 +397,66 @@ def pruefe_vorsteuer_nach_freigabe_unveraendert(rechnung, neue_werte: dict) -> N
                 'Die Rechnung ist mit Vorsteuerabzug freigegeben — Vorsteuerkennzeichen, Beträge und Steuersatz '
                 'können nicht mehr geändert werden.'
             )
+
+
+def ist_vorsteuer_freigegeben(rechnung) -> bool:
+    """True, wenn die Rechnung 'voll' (Vorsteuerabzug) ist UND bereits freigegeben (OP-Buchung oder Freigabe-Status)."""
+    return rechnung.vorsteuer_kz == KZ_VOLL and bool(
+        rechnung.op_buchung_id or rechnung.status in STATUS_FREIGEGEBEN
+    )
+
+
+def pruefe_splits_aenderbar(rechnung) -> None:
+    """Snapshot-Schutz der Split-Positionen: bei freigegebener 'voll'-Rechnung duerfen sie nicht mehr geaendert/geloescht werden.
+
+    Die Aufwandsbuchung bei der Zahlung rechnet mit ``split.betrag - split.ust_betrag``; geaenderte Splits wuerden sie
+    gegenueber der gebuchten Freigabe verfaelschen. Alle anderen Rechnungen (''/'nicht', WEG, Altbestand): keine Sperre.
+    """
+    if ist_vorsteuer_freigegeben(rechnung):
+        raise ValidationError(MSG_SPLITS_FEST)
+
+
+def pruefe_split_ust_bereich(betrag, ust_betrag, position=None) -> None:
+    """0 <= USt-Betrag <= Positionsbetrag (``position`` = 1-basierte Nummer fuer die Meldung, sonst ohne Praefix)."""
+    if ust_betrag is None or Decimal('0') <= ust_betrag <= betrag:
+        return
+    raise ValidationError(MSG_SPLIT_UST_BEREICH if position is None else f'Split-Position {position}: {MSG_SPLIT_UST_BEREICH}')
+
+
+def _optionale_dezimalzahl(wert, bezeichnung: str, position: int) -> Optional[Decimal]:
+    """None/'' -> None; sonst auf Cent gerundete endliche Zahl, sonst ValidationError."""
+    if wert in (None, ''):
+        return None
+    try:
+        zahl = Decimal(str(wert))
+    except ArithmeticError:        # InvalidOperation
+        zahl = None
+    if zahl is None or not zahl.is_finite():
+        raise ValidationError(f'Split-Position {position}: Ungültiger Wert für {bezeichnung}.')
+    return _runde(zahl)
+
+
+def normalisiere_split_ust(position: int, betrag: Decimal, satz_roh, ust_roh):
+    """Prueft/normalisiert Steuersatz und USt-Betrag einer Split-Position -> ``(satz, ust_betrag)``.
+
+    Beide optional (leer -> None, dann keine Pruefung = Verhalten wie ohne USt-Angaben). Satz 0..100, USt-Betrag
+    0..Positionsbetrag. ``position`` ist 1-basiert (nur fuer Meldungen).
+    """
+    satz = _optionale_dezimalzahl(satz_roh, 'den Steuersatz', position)
+    ust = _optionale_dezimalzahl(ust_roh, 'den USt-Betrag', position)
+    if satz is not None and not (Decimal('0') <= satz <= Decimal('100')):
+        raise ValidationError(f'Split-Position {position}: Der Steuersatz muss zwischen 0 und 100 % liegen.')
+    pruefe_split_ust_bereich(betrag, ust, position)
+    return satz, ust
+
+
+def pruefe_split_ust_summe(rechnung, ust_betraege) -> None:
+    """Bei 'voll' mit gesetztem Rechnungs-USt-Betrag und mindestens einer Split-USt muss die Summe passen (wie bei der Freigabe)."""
+    if rechnung.vorsteuer_kz != KZ_VOLL or rechnung.ust_betrag is None:
+        return
+    if all(u is None for u in ust_betraege):
+        return
+    if sum((u or _NULL for u in ust_betraege), _NULL) != rechnung.ust_betrag:
+        raise ValidationError(
+            'Die Summe der Umsatzsteuer der Split-Positionen entspricht nicht dem USt-Betrag der Rechnung.'
+        )

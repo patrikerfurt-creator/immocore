@@ -483,16 +483,12 @@ class RechnungViewSet(viewsets.ModelViewSet):
                 return Response({'error': 'Mindestens 2 Split-Positionen erforderlich.'},
                                 status=status.HTTP_400_BAD_REQUEST)
             if rechnung.op_buchung_id and rechnung.vorsteuer_kz == 'voll':
-                return Response(
-                    {'error': 'Die Rechnung ist mit Vorsteuerabzug freigegeben — Split-Positionen können nicht mehr '
-                              'geändert werden.'},
-                    status=status.HTTP_400_BAD_REQUEST)
+                return Response({'error': vorsteuer_service.MSG_SPLITS_FEST}, status=status.HTTP_400_BAD_REQUEST)
             for s in gueltig:
-                s_ust = _dec(s.get('ust_betrag'))
-                if s_ust is not None and not (Decimal('0') <= s_ust <= _dec(s['betrag'])):
-                    return Response(
-                        {'error': 'Der USt-Betrag einer Split-Position muss zwischen 0 und dem Positionsbetrag liegen.'},
-                        status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    vorsteuer_service.pruefe_split_ust_bereich(_dec(s['betrag']), _dec(s.get('ust_betrag')))
+                except DjangoValidationError as exc:
+                    return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
             if gueltig:
                 summe = sum((_dec(s['betrag']) for s in gueltig), Decimal('0'))
                 if rechnung.betrag_brutto and abs(summe - rechnung.betrag_brutto) > Decimal('0.005'):
@@ -984,16 +980,24 @@ class RechnungViewSet(viewsets.ModelViewSet):
     def splits_speichern(self, request, pk=None):
         """
         Speichert Split-Positionen für eine Rechnung (ersetzt alle vorhandenen).
-        Body: { "positionen": [{"aufwandskonto": "<uuid>", "betrag": "150.00"}, ...] }
-        Mindestens 2 Positionen, Summe muss = betrag_brutto.
+        Body: { "positionen": [{"aufwandskonto": "<uuid>", "betrag": "150.00",
+                                "ust_satz": "19.00", "ust_betrag": "23.95"}, ...] }
+        Mindestens 2 Positionen, Summe muss = betrag_brutto. ``ust_satz``/``ust_betrag`` sind optional (Vorsteuer
+        ZH/SEV); ohne sie bleiben sie leer. Bei einer freigegebenen Rechnung mit Vorsteuerabzug ('voll') sind die
+        Splits festgeschrieben (400).
         """
         from decimal import Decimal, InvalidOperation
+        from django.core.exceptions import ValidationError as DjangoValidationError
         from django.db import transaction
         from apps.konten.models import Konto
         from .models import RechnungSplitPosition
         from .serializers import RechnungSplitPositionSerializer
 
         rechnung = self.get_object()
+        try:
+            vorsteuer_service.pruefe_splits_aenderbar(rechnung)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
         positionen = request.data.get('positionen', [])
 
         if len(positionen) < 2:
@@ -1016,6 +1020,16 @@ class RechnungViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+        # Vorsteuer ZH/SEV: optionaler Steuersatz/USt-Betrag je Position (ohne die Felder: None wie bisher).
+        ust_werte = []
+        try:
+            for i, pos in enumerate(positionen):
+                ust_werte.append(vorsteuer_service.normalisiere_split_ust(
+                    i + 1, Decimal(str(pos['betrag'])), pos.get('ust_satz'), pos.get('ust_betrag')))
+            vorsteuer_service.pruefe_split_ust_summe(rechnung, [u for _satz, u in ust_werte])
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
         with transaction.atomic():
             rechnung.splits.all().delete()
             for i, pos in enumerate(positionen):
@@ -1028,6 +1042,8 @@ class RechnungViewSet(viewsets.ModelViewSet):
                     aufwandskonto=konto,
                     betrag=Decimal(str(pos['betrag'])),
                     position=i,
+                    ust_satz=ust_werte[i][0],
+                    ust_betrag=ust_werte[i][1],
                 )
 
         serializer = RechnungSplitPositionSerializer(rechnung.splits.all(), many=True)
@@ -1035,8 +1051,14 @@ class RechnungViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['delete'], url_path='splits/loeschen')
     def splits_loeschen(self, request, pk=None):
-        """Löscht alle Split-Positionen einer Rechnung."""
+        """Löscht alle Split-Positionen einer Rechnung (nicht bei freigegebener Rechnung mit Vorsteuerabzug)."""
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
         rechnung = self.get_object()
+        try:
+            vorsteuer_service.pruefe_splits_aenderbar(rechnung)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
         count, _ = rechnung.splits.all().delete()
         return Response({'geloescht': count})
 
