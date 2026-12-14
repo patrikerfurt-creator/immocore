@@ -27,6 +27,11 @@ Vorzeichen: es gibt keine negativen Betraege. Am Sachkonto-Bein (das andere Bein
 Sollstellungspositionen) liefert die Umsatzsteuer, jedes andere Sachkonto die Bemessungsgrundlage;
 gruppiert wird nach (steuer_kz, ust_satz).
 
+Vorsteuer (Stufe 5b-2): Kz 66 = Soll minus Haben der 1576-Beine mit Steuerschluessel ``vorsteuer`` (Eingangsrechnungen mit
+Vorsteuerabzug: Freigabe, Skonto-Korrektur, Gutschrift, Storno; Gegenbuchungen erben den Schluessel und saldieren sich).
+Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7d (nur 7a sperrt
+das Verbuchen) siehe ``_abstimmungen_vorsteuer``.
+
 Zeitliche Zuordnung (kein eigener Periodenschluessel): maßgeblich ist das Buchungsdatum — bei der
 Soll-Methode ``leistung_von`` der Sollstellung, bei der Ist-Methode Zahlungs- bzw. Verrechnungsdatum
 (Lastschrift: Faelligkeit), bei Stornos/Ruecklastschriften das Datum der Gegenbuchung.
@@ -55,7 +60,11 @@ KONTO_VORSTEUER = '1576'
 STEUER_KZ_PFLICHTIG = 'ust_pflichtig'
 STEUER_KZ_FREI = 'ust_frei_4_12'
 STEUER_KZ_NICHT_STEUERBAR = ss_service.STEUER_KZ_NICHT_STEUERBAR
-_BEKANNTE_SCHLUESSEL = ('', STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI, STEUER_KZ_NICHT_STEUERBAR)
+STEUER_KZ_VORSTEUER = 'vorsteuer'
+_BEKANNTE_SCHLUESSEL = ('', STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI, STEUER_KZ_NICHT_STEUERBAR, STEUER_KZ_VORSTEUER)
+
+# Aufwandskonten der Mietobjekte (gleiche Konvention wie im Rechnungs-Modul/E-Banking): 50000-55999.
+_AUFWANDSKONTO_REGEX = r'^5[0-5][0-9]{3}$'
 
 STATUS_OK, STATUS_WARNUNG, STATUS_FEHLER = 'ok', 'warnung', 'fehler'
 
@@ -84,7 +93,15 @@ HINWEIS_KZ_FORMULAR = (
     'Die Kennzahlen-Zuordnung (Kz 81, 86, 35/36, 48, 66, 83) ist in der Konstanten-Tabelle des Service hinterlegt '
     'und vor Nutzung gegen das UStVA-Formular des Anmeldejahres zu prüfen.'
 )
-HINWEIS_KZ66 = 'Vorsteuer (Kz 66): bis Stufe 5b nicht erfasst — der Wert 0,00 bedeutet „nicht ermittelt“, nicht „keine Vorsteuer“.'
+HINWEIS_KZ66 = (
+    'Vorsteuer (Kz 66) enthält nur die Vorsteuer aus Eingangsrechnungen mit Vorsteuerabzug (Freigabe, Skonto-Korrektur, '
+    'Gutschrift, Storno). NICHT enthalten: Direktaufwand ohne Rechnung (E-Banking/Journal), Wohnungskostenzuschüsse (WKZ), '
+    'Vorsteuer nach § 13b UStG, Einfuhrumsatzsteuer und die Aufteilung der Vorsteuer in gemischt genutzten Objekten (Stufe 5c).'
+)
+HINWEIS_VORSTEUER_EINFUEHRUNG = (
+    'Vorsteuer wird ab Einführung der Stufe 5b aus Eingangsrechnungen mit Vorsteuerabzug erfasst; '
+    'für Zeiträume davor ist Kz 66 unvollständig.'
+)
 HINWEIS_KZ83 = (
     'Kz 83 ist nur der Beitrag dieses Objekts (Umsatzsteuer abzüglich erfasster Vorsteuer). Die Gesamt-Voranmeldung '
     'des Unternehmers (weitere Umsätze, Vorsteuer aus anderen Quellen, Sondervorauszahlung) ist hier nicht abgebildet.'
@@ -142,7 +159,8 @@ class UStZeile:
 
 @dataclass(frozen=True)
 class UStAbstimmung:
-    """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, nur bei verbuchter Voranmeldung); ``status``: ok|warnung|fehler."""
+    """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, nur bei verbuchter Voranmeldung; 7 = Vorsteuer,
+    Kennungen 7a-7d); ``status``: ok|warnung|fehler (7d ist ein reiner Hinweis und bleibt ``ok``)."""
     nummer: int
     kennung: str
     titel: str
@@ -324,7 +342,12 @@ class _Summen:
     ust_gesamt: Decimal = _NULL                         # gesamte Bewegung auf USt-Konten
     ust_ohne_schluessel: Decimal = _NULL
     ust_ohne_schluessel_n: int = 0
-    vorsteuer_1576: Decimal = _NULL
+    vorsteuer_1576: Decimal = _NULL                     # GESAMTE Bewegung auf 1576 (Haben +), mit und ohne Schluessel
+    vorsteuer_mit_schluessel: Decimal = _NULL           # davon Beine von Buchungen mit Schluessel 'vorsteuer' (Haben +)
+    vorsteuer_ohne_schluessel_n: int = 0                # Buchungen mit 1576-Bein ohne Schluessel 'vorsteuer'
+    vorsteuer_ohne_rechnung_n: int = 0                  # Schluessel 'vorsteuer' ohne eingangsrechnung (Abstimmung 7b)
+    vorsteuer_ohne_rechnung_betrag: Decimal = _NULL
+    vorsteuer_je_rechnung: dict = field(default_factory=dict)   # rechnung_id -> Kz-66-Beitrag (Soll - Haben der 1576-Beine)
     erloes_ohne_schluessel: Decimal = _NULL
     erloes_ohne_schluessel_n: int = 0
     unbekannter_schluessel_n: int = 0
@@ -353,6 +376,13 @@ def _schluessel(b) -> tuple:
     return kz, satz
 
 
+def _eingangsrechnung_id(b):
+    """``eingangsrechnung`` der Buchung; eine Gegenbuchung ohne eigene erbt sie vom Original (``storno_von``)."""
+    if b.eingangsrechnung_id is not None:
+        return b.eingangsrechnung_id
+    return b.storno_von.eingangsrechnung_id if b.storno_von_id is not None else None
+
+
 def _hat_nebenbuch_bezug(b) -> bool:
     if b.miet_sollstellung_id or b.miet_zahlung_id:
         return True
@@ -378,11 +408,21 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
         beine = _beine(b)
         ust_beine = [(v, k) for v, k in beine if k.kontonummer in ust_konten]
         vorsteuer_beine = [(v, k) for v, k in beine if k.kontonummer == KONTO_VORSTEUER]
+        rechnung_id = _eingangsrechnung_id(b) if kz == STEUER_KZ_VORSTEUER else None
         for v, _k in vorsteuer_beine:
             s.vorsteuer_1576 += v * b.betrag
+            if kz == STEUER_KZ_VORSTEUER:
+                s.vorsteuer_mit_schluessel += v * b.betrag
+                if rechnung_id is not None:
+                    s.vorsteuer_je_rechnung[rechnung_id] = s.vorsteuer_je_rechnung.get(rechnung_id, _NULL) - v * b.betrag
+        if vorsteuer_beine and kz != STEUER_KZ_VORSTEUER:
+            s.vorsteuer_ohne_schluessel_n += 1
+        if kz == STEUER_KZ_VORSTEUER and rechnung_id is None:
+            s.vorsteuer_ohne_rechnung_n += 1
+            s.vorsteuer_ohne_rechnung_betrag += b.betrag
         if kz not in _BEKANNTE_SCHLUESSEL:
             s.unbekannter_schluessel_n += 1
-        bezug = _hat_nebenbuch_bezug(b)
+        bezug = _hat_nebenbuch_bezug(b) or rechnung_id is not None     # Vorsteuer-Bein einer Eingangsrechnung = Nebenbuch
         if kz and not bezug:
             s.fremd_n += 1
             s.fremd_betrag += b.betrag
@@ -495,19 +535,29 @@ def _zeilen_steuerfrei(summen: _Summen, davon_saldovortrag: Decimal) -> list:
     ]
 
 
+def _vorsteuer_kz66(summen: _Summen) -> Decimal:
+    """Kz 66: abziehbare Vorsteuer als positiver Betrag (Gutschrift/Storno/Skonto-Korrektur mindern)."""
+    return -summen.vorsteuer_mit_schluessel
+
+
 def _zeilen_rest(summen: _Summen) -> list:
-    """Kz 66 (immer 0), Kz 83 (Beitrag), Info-Zeilen (nicht steuerbar, Erloese ohne Schluessel)."""
+    """Kz 66 (Vorsteuer), Kz 83 (Beitrag = USt - Kz 66), Info-Zeilen (nicht steuerbar, Erloese ohne Schluessel)."""
     ust_gesamt = sum(summen.ust.values(), _NULL)
+    vorsteuer = _vorsteuer_kz66(summen)
     zeilen = [
         UStZeile(
             kz=KZ_VORSTEUER, bezeichnung=KZ_BEZEICHNUNG[KZ_VORSTEUER], art='kennzahl', bemessungsgrundlage=None,
-            bemessungsgrundlage_exakt=None, steuer=_NULL, steuer_elster=None, ust_satz=None,
-            quelle='bis Stufe 5b nicht erfasst (Wert 0,00 = nicht ermittelt).',
+            bemessungsgrundlage_exakt=None, steuer=vorsteuer, steuer_elster=None, ust_satz=None,
+            quelle=(
+                f'Hauptbuch: Beine auf {KONTO_VORSTEUER} mit Steuerschlüssel {STEUER_KZ_VORSTEUER} (Eingangsrechnungen mit '
+                'Vorsteuerabzug: Freigabe, Skonto-Korrektur, Gutschrift, Storno); Soll minus Haben im Zeitraum. '
+                'Nur ein Steuerbetrag, keine Bemessungsgrundlage.'
+            ),
         ),
         UStZeile(
             kz=KZ_VERBLEIBEND, bezeichnung=KZ_BEZEICHNUNG[KZ_VERBLEIBEND], art='beitrag', bemessungsgrundlage=None,
-            bemessungsgrundlage_exakt=None, steuer=ust_gesamt, steuer_elster=None, ust_satz=None,
-            quelle='Summe der gebuchten Umsatzsteuer (alle Sätze) minus Kz 66; nicht die Gesamt-UStVA.',
+            bemessungsgrundlage_exakt=None, steuer=ust_gesamt - vorsteuer, steuer_elster=None, ust_satz=None,
+            quelle='Summe der gebuchten Umsatzsteuer (alle Sätze) minus Kz 66 (negativ = Erstattung); nicht die Gesamt-UStVA.',
         ),
     ]
     nicht_steuerbar = summen.bmg.get((STEUER_KZ_NICHT_STEUERBAR, None), _NULL)
@@ -691,6 +741,161 @@ def _abstimmung_entwuerfe(objekte, von: date, bis: date, ust_konten: frozenset) 
 
 
 # ---------------------------------------------------------------------------
+# Abstimmung 7: Vorsteuer (Stufe 5b-2)
+# ---------------------------------------------------------------------------
+
+def _abstimmung_7a_bewegung(summen: _Summen) -> UStAbstimmung:
+    """(7a) FEHLER: gesamte Bewegung auf 1576 muss gleich der Bewegung mit Schluessel 'vorsteuer' sein (sperrt das Verbuchen).
+
+    Eine 1576-Buchung ohne Schluessel fehlt sonst in Kz 66. Heben sich solche Buchungen im Zeitraum auf (Original und
+    Storno), ist es nur eine Warnung.
+    """
+    titel = 'Bewegung auf dem Vorsteuerkonto gegen Bewegung mit Steuerschlüssel'
+    gesamt, mit = summen.vorsteuer_1576, summen.vorsteuer_mit_schluessel
+    ohne = gesamt - mit
+    text = (f'Gesamte Bewegung auf {KONTO_VORSTEUER}: {gesamt}; davon mit Steuerschlüssel {STEUER_KZ_VORSTEUER}: {mit}; '
+            f'ohne Schlüssel: {ohne} ({summen.vorsteuer_ohne_schluessel_n} Buchungen).')
+    if summen.vorsteuer_ohne_schluessel_n == 0:
+        return UStAbstimmung(7, '7a', titel, STATUS_OK, text, ohne)
+    if ohne != 0:
+        return UStAbstimmung(
+            7, '7a', titel, STATUS_FEHLER,
+            text + f' Buchungen auf {KONTO_VORSTEUER} ohne Steuerschlüssel fehlen in Kz 66.', ohne,
+        )
+    return UStAbstimmung(
+        7, '7a', titel, STATUS_WARNUNG,
+        text + ' Die Buchungen ohne Schlüssel heben sich im Zeitraum auf (Original und Storno).', ohne,
+    )
+
+
+def _abstimmung_7b_ohne_rechnung(summen: _Summen) -> UStAbstimmung:
+    """(7b) WARNUNG: Buchung mit Schluessel 'vorsteuer' ohne Eingangsrechnung (kein Nebenbuch-Bezug)."""
+    titel = 'Vorsteuer-Buchungen ohne Eingangsrechnung'
+    if summen.vorsteuer_ohne_rechnung_n == 0:
+        return UStAbstimmung(7, '7b', titel, STATUS_OK, 'Alle Buchungen mit Steuerschlüssel vorsteuer gehören zu einer Eingangsrechnung.')
+    return UStAbstimmung(
+        7, '7b', titel, STATUS_WARNUNG,
+        f'{summen.vorsteuer_ohne_rechnung_n} Buchung(en) mit Steuerschlüssel {STEUER_KZ_VORSTEUER} (Summe '
+        f'{summen.vorsteuer_ohne_rechnung_betrag}) haben keine Eingangsrechnung und sind nicht gegen das Nebenbuch abstimmbar.',
+        summen.vorsteuer_ohne_rechnung_betrag,
+    )
+
+
+def _erwartete_vorsteuer(rechnung, von: date, bis: date):
+    """Erwarteter Kz-66-Beitrag einer Rechnung im Zeitraum (Nebenbuch) oder ``None`` (nicht ermittelbar).
+
+    Freigabe-Zeitraum (Datum der Phase-1-Buchung = ``op_buchung``): ``vorsteuer_betrag`` (Gutschrift negativ).
+    Zahlungs-Zeitraum (Datum der Zahlungsbuchung): minus die Skonto-USt. Eine stornierte Rechnung saldiert sich im
+    Freigabe-Zeitraum auf 0 (Gegenbuchungen zum Originaldatum).
+    """
+    from apps.rechnungen.services import vorsteuer_service
+
+    if rechnung.status == 'storniert':
+        return _NULL
+    erwartet = _NULL
+    if rechnung.op_buchung_id is not None and von <= rechnung.op_buchung.buchungsdatum <= bis:
+        erwartet += -rechnung.vorsteuer_betrag if rechnung.ist_gutschrift else rechnung.vorsteuer_betrag
+    if rechnung.skonto_genutzt and not rechnung.ist_gutschrift:
+        op = getattr(rechnung, 'kreditor_op', None)
+        zahlung = op.zahlung_buchung if op is not None else None
+        if zahlung is None:
+            return None
+        if von <= zahlung.buchungsdatum <= bis:
+            try:
+                anteile = vorsteuer_service.verteile_skonto(
+                    vorsteuer_service.positionen_der_rechnung(rechnung), rechnung.skonto_betrag,
+                )
+            except ValidationError:
+                return None
+            erwartet -= sum((a.ust for a in anteile), _NULL)
+    return erwartet
+
+
+def _abstimmung_7c_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> UStAbstimmung:
+    """(7c) WARNUNG: je Rechnung Summe der 1576-Beine im Zeitraum gegen die erwartete Vorsteuer (Nebenbuch).
+
+    Gepruft werden Rechnungen mit Vorsteuer-Buchung im Zeitraum sowie Rechnungen mit Vorsteuerabzug, die im Zeitraum
+    freigegeben bzw. mit Skonto bezahlt wurden (auch ohne Buchung: fehlende Vorsteuer faellt so auf).
+    """
+    from django.db.models import Q
+    from apps.rechnungen.models import Rechnung
+
+    titel = 'Vorsteuer je Rechnung (Nebenbuch) gegen Hauptbuch'
+    rechnungen = (
+        Rechnung.objects.filter(
+            Q(pk__in=list(summen.vorsteuer_je_rechnung))
+            | Q(objekt__in=objekte, vorsteuer_kz='voll', op_buchung__buchungsdatum__gte=von,
+                op_buchung__buchungsdatum__lte=bis)
+            | Q(objekt__in=objekte, vorsteuer_kz='voll', skonto_genutzt=True,
+                kreditor_op__zahlung_buchung__buchungsdatum__gte=von, kreditor_op__zahlung_buchung__buchungsdatum__lte=bis)
+        ).select_related('op_buchung', 'kreditor_op__zahlung_buchung').order_by('rechnungsnummer', 'id')
+    )
+    abweichungen, summe_diff, geprueft = [], _NULL, 0
+    for r in rechnungen:
+        geprueft += 1
+        ist = summen.vorsteuer_je_rechnung.get(r.pk, _NULL)
+        erwartet = _erwartete_vorsteuer(r, von, bis)
+        name = r.rechnungsnummer or str(r.pk)
+        if erwartet is None:
+            abweichungen.append(f'Rechnung {name}: erwartete Vorsteuer nicht ermittelbar (Hauptbuch {ist})')
+        elif ist != erwartet:
+            summe_diff += ist - erwartet
+            abweichungen.append(f'Rechnung {name}: Hauptbuch {ist}, erwartet {erwartet}')
+    if abweichungen:
+        return UStAbstimmung(
+            7, '7c', titel, STATUS_WARNUNG,
+            f'{len(abweichungen)} von {geprueft} Rechnung(en) weichen ab: ' + '; '.join(abweichungen) + '.', summe_diff,
+        )
+    return UStAbstimmung(
+        7, '7c', titel, STATUS_OK,
+        f'{geprueft} Rechnung(en) mit Vorsteuer im Zeitraum: Summe der {KONTO_VORSTEUER}-Beine = erwartete Vorsteuer.', _NULL,
+    )
+
+
+def _ausgaenge_ohne_rechnung(objekte, von: date, bis: date):
+    """Ausgaenge des Zeitraums ohne Eingangsrechnung: Soll Aufwandskonto 50000-55999 / Haben Bank (18xxx) oder Kreditor (70xxx).
+
+    Das sind direkt auf Aufwand gebuchte Bankumsaetze (E-Banking), Dialog-/Journalbuchungen und WKZ-Buchungen. Rechnungen
+    buchen ueber 15900 (Haben 15900, nicht Bank/Kreditor) und werden nicht mitgezaehlt; Stornierte und Gegenbuchungen
+    ebenso nicht (kein Ueberzaehlen).
+    """
+    from django.db.models import Q, Sum
+    from apps.buchhaltung.models import Buchung
+
+    qs = (
+        Buchung.objects.filter(
+            objekt__in=objekte, buchungsdatum__gte=von, buchungsdatum__lte=bis, ust_voranmeldung__isnull=True,
+            eingangsrechnung__isnull=True, storno_von__isnull=True,
+            soll_konto__kontonummer__regex=_AUFWANDSKONTO_REGEX,
+        )
+        .exclude(status__in=('entwurf', 'storniert'))
+        .filter(Q(haben_konto__kontonummer__startswith='18') | Q(haben_konto__kontonummer__startswith='70'))
+    )
+    return qs.count(), qs.aggregate(s=Sum('betrag'))['s'] or _NULL
+
+
+def _abstimmung_7d_ausgaenge(objekte, von: date, bis: date) -> UStAbstimmung:
+    """(7d) HINWEIS (Status bleibt ok, sperrt nichts): Ausgaenge auf Aufwandskonten ohne Eingangsrechnung, inkl. WKZ."""
+    titel = 'Ausgaben ohne Eingangsrechnung (Vorsteuer evtl. nicht erfasst)'
+    n, brutto = _ausgaenge_ohne_rechnung(objekte, von, bis)
+    if n == 0:
+        return UStAbstimmung(7, '7d', titel, STATUS_OK, 'Keine Ausgaben auf Aufwandskonten ohne Eingangsrechnung im Zeitraum.', _NULL)
+    return UStAbstimmung(
+        7, '7d', titel, STATUS_OK,
+        f'Hinweis: Vorsteuer evtl. nicht erfasst: {n} Buchungen, Σ brutto {brutto} (Ausgaben auf Aufwandskonten '
+        f'50000–55999 ohne Eingangsrechnung, z. B. E-Banking-Direktaufwand, Journal, WKZ). Sie sind nicht in Kz 66.', brutto,
+    )
+
+
+def _abstimmungen_vorsteuer(objekte, von: date, bis: date, summen: _Summen) -> list:
+    """Abstimmung 7 (7a-7d). Nur 7a (Fehler) sperrt das Verbuchen."""
+    return [
+        _abstimmung_7a_bewegung(summen), _abstimmung_7b_ohne_rechnung(summen),
+        _abstimmung_7c_nebenbuch(objekte, von, bis, summen), _abstimmung_7d_ausgaenge(objekte, von, bis),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # J2-Hinweisblock (Option A)
 # ---------------------------------------------------------------------------
 
@@ -796,17 +1001,45 @@ def _warnungen(objekte, summen: _Summen, bis: date) -> list:
         satz not in KZ_BMG_SATZ for satz in summen.ust
     ):
         warnungen.append('Umsätze zu anderen Steuersätzen als 19 % und 7 % (Kz 35/36) vorhanden — bitte prüfen.')
-    if summen.vorsteuer_1576 != 0:
-        warnungen.append(
-            f'Auf {KONTO_VORSTEUER} liegt eine Bewegung von {summen.vorsteuer_1576}; sie wird bis Stufe 5b nicht in '
-            'Kz 66 übernommen.'
-        )
     if any(not o.umsatzsteuer_pflichtig for o in objekte) and summen.ust:
         warnungen.append('Ein Objekt „ohne Steuer“ hat Buchungen mit Umsatzsteuer — bitte fachlich klären.')
     return warnungen
 
 
-def _hinweise(objekte, frist: date, frist_dauer: date) -> list:
+def _hinweise_vorsteuer(objekte, von: date, bis: date) -> list:
+    """Hinweise zu Rechnungen ohne Vorsteuerabzug im Zeitraum (Freigabedatum): Anzahl/USt, davon Aufteilung offen (5c)."""
+    from apps.rechnungen.models import Rechnung
+    from apps.rechnungen.services.vorsteuer_service import KZ_NICHT, ist_gemischtes_objekt
+
+    rechnungen = list(
+        Rechnung.objects.filter(
+            objekt__in=objekte, vorsteuer_kz=KZ_NICHT,
+            op_buchung__buchungsdatum__gte=von, op_buchung__buchungsdatum__lte=bis,
+        ).exclude(status='storniert').only('id', 'objekt_id', 'ust_betrag', 'ist_gutschrift')
+    )
+    if not rechnungen:
+        return []
+
+    def ust(r) -> Decimal:
+        wert = r.ust_betrag or _NULL
+        return -wert if r.ist_gutschrift else wert
+
+    hinweise = [
+        f'Rechnungen ohne Vorsteuerabzug („Kein Vorsteuerabzug“) im Zeitraum: {len(rechnungen)} Rechnungen, '
+        f'Σ USt laut Rechnung {sum((ust(r) for r in rechnungen), _NULL)} — nicht in Kz 66.'
+    ]
+    gemischt = {o.pk: ist_gemischtes_objekt(o.pk, bis) for o in objekte}
+    offen = [r for r in rechnungen if gemischt.get(r.objekt_id)]
+    if offen:
+        hinweise.append(
+            f'Aufteilung offen (Stufe 5c): {len(offen)} Rechnungen, Σ USt {sum((ust(r) for r in offen), _NULL)} '
+            '(gemischt genutzte Objekte mit steuerpflichtigen und steuerfreien Mietverträgen; der abziehbare Anteil '
+            'wird noch nicht ermittelt).'
+        )
+    return hinweise
+
+
+def _hinweise(objekte, von: date, bis: date, frist: date, frist_dauer: date) -> list:
     hinweise = _objekt_hinweise(objekte)
     if len(objekte) > 1:
         hinweise.append(
@@ -816,7 +1049,11 @@ def _hinweise(objekte, frist: date, frist_dauer: date) -> list:
     hinweise += [
         f'Abgabefrist: {frist:%d.%m.%Y} (10. Tag nach Ablauf des Zeitraums; mit Dauerfristverlängerung '
         f'{frist_dauer:%d.%m.%Y}; nur Anzeige, Wochenend-/Feiertagsverschiebung nicht berücksichtigt).',
-        HINWEIS_KZ66, HINWEIS_KZ83, HINWEIS_13B, HINWEIS_KZ39, HINWEIS_KZ_FORMULAR,
+        HINWEIS_KZ66, HINWEIS_VORSTEUER_EINFUEHRUNG,
+    ]
+    hinweise += _hinweise_vorsteuer(objekte, von, bis)
+    hinweise += [
+        HINWEIS_KZ83, HINWEIS_13B, HINWEIS_KZ39, HINWEIS_KZ_FORMULAR,
         'Die Auswertung ist rein lesend: es wird nichts gebucht oder gemeldet (kein ELSTER).',
     ]
     return hinweise
@@ -879,8 +1116,11 @@ def _nachmeldung_abweichung(va, objekt) -> list:
     """Neuberechnung des Zeitraums gegen den Snapshot der Voranmeldung (USt-Betrag und Kennzahlen)."""
     frisch, summen = _berechne([objekt], va.zeitraum_von, va.zeitraum_bis, mit_nachmeldungen=False)
     unterschiede = []
+    vorsteuer = _vorsteuer_kz66(summen)
     if summen.ust_gesamt != va.ust_betrag:
         unterschiede.append(f'USt {va.ust_betrag} (verbucht) gegen {summen.ust_gesamt} (Neuberechnung)')
+    if vorsteuer != va.vorsteuer_betrag:
+        unterschiede.append(f'Vorsteuer {va.vorsteuer_betrag} (verbucht) gegen {vorsteuer} (Neuberechnung)')
     alt, neu = _snapshot_kennzahlen((va.kennzahlen or {}).get('zeilen', [])), _snapshot_kennzahlen(frisch.zeilen)
     for schluessel in sorted(set(alt) | set(neu), key=lambda k: (k[0], k[1], k[2] or D('0'))):
         if alt.get(schluessel) != neu.get(schluessel):
@@ -891,7 +1131,7 @@ def _nachmeldung_abweichung(va, objekt) -> list:
     return [UStNachmeldung(
         va_id=va.id, zeitraum_von=va.zeitraum_von, zeitraum_bis=va.zeitraum_bis, art='abweichung',
         text='Neuberechnung weicht von der verbuchten Voranmeldung ab: ' + '; '.join(unterschiede) + '.',
-        betrag=summen.ust_gesamt - va.ust_betrag,
+        betrag=(summen.ust_gesamt - vorsteuer) - va.zahllast,       # Differenz der Zahllast (USt - Vorsteuer)
     )]
 
 
@@ -954,12 +1194,13 @@ def _berechne(objekte, von: date, bis: date, mit_nachmeldungen: bool = True) -> 
     if mit_nachmeldungen:
         nachmeldungen, abst6 = _nachmeldungen(objekte, von, bis)
         abstimmungen += abst6
+    abstimmungen += _abstimmungen_vorsteuer(objekte, von, bis, summen)
     frist, frist_dauer = _frist(bis, 0), _frist(bis, 1)
     auswertung = UStAuswertung(
         objekte=_objekt_infos(objekte), von=von, bis=bis, zeitraum_art=art,
         zeilen=tuple(zeilen), abstimmungen=tuple(abstimmungen), nachmeldungen=nachmeldungen,
         j2=_j2_block(objekte, bis),
-        hinweise=tuple(_hinweise(objekte, frist, frist_dauer)),
+        hinweise=tuple(_hinweise(objekte, von, bis, frist, frist_dauer)),
         warnungen=tuple(_warnungen(objekte, summen, bis)),
         offene_fragen=OFFENE_FRAGEN_STEUERBERATER,
         frist=frist, frist_dauerfristverlaengerung=frist_dauer,

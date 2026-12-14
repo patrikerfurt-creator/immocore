@@ -9,6 +9,7 @@ auf Modulebene).
 * ``ust_betrag_aus_beleg``            USt-Betrag aus einer E-Rechnung (Factur-X) nur bei Plausibilitaet uebernehmen.
 * ``verwerfe_veralteten_ust_betrag``  nach Aenderung von Netto/Brutto einen nicht mehr passenden USt-Betrag verwerfen.
 * ``pruefe_vorsteuer_felder``         reine Wertepruefung der Erfassungsfelder (kz/USt/netto/brutto) -> abziehbarer Betrag.
+* ``ist_gemischtes_objekt``          Objekt mit steuerpflichtigen UND steuerfreien aktiven Vertraegen (nur Auswertungs-Hinweis).
 * ``plane_vorsteuer``                 alle Pflichtpruefungen der FREIGABE (inkl. F4 gemischtes Objekt) -> ``VorsteuerPlan``.
 * ``positionen_der_rechnung``         Rechnung als Positionen (Splits oder eine Einzelposition) mit Brutto/USt/Satz.
 * ``ust_je_satz``                     USt je Steuersatz (je Satz ein 1576-Bein).
@@ -238,6 +239,15 @@ def _aktive_vertraege(objekt_id, stichtag):
         Mietvertrag.objects
         .filter(einheit__objekt_id=objekt_id, beginn__lte=stichtag)
         .filter(Q(ende__isnull=True) | Q(ende__gte=stichtag))
+    )
+
+
+def ist_gemischtes_objekt(objekt_id, stichtag) -> bool:
+    """True, wenn das Objekt am Stichtag aktive Mietvertraege MIT und OHNE Umsatzsteueroption hat (Hinweis 'Aufteilung offen', 5b-2)."""
+    vertraege = _aktive_vertraege(objekt_id, stichtag)
+    return (
+        vertraege.filter(umsatzsteuer_option=True).exists()
+        and vertraege.filter(umsatzsteuer_option=False).exists()
     )
 
 

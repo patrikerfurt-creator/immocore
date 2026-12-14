@@ -19,13 +19,15 @@ Buchungsart 045 UST-VA):
 1. Soll 1776 / Haben 1780 in Hoehe U_P = gesamte Bewegung auf 1776 im Zeitraum (ohne Verrechnungsbuchungen). Ist sie
    negativ (Erstattung), tauschen die Beine; 0 -> keine Buchung (die Voranmeldung wird trotzdem angelegt: Nullmeldung,
    sie schliesst den Zeitraum).
-2. Soll 1780 / Haben 1576 in Hoehe VSt_P (Kz 66). Bis Stufe 5b ist VSt_P immer 0 -> nicht gebucht; der Code ist generisch.
+2. Soll 1780 / Haben 1576 in Hoehe VSt_P (Kz 66, Vorsteuer aus Eingangsrechnungen, Stufe 5b). Ist sie negativ (Gutschriften
+   ueberwiegen), tauschen die Beine; 0 -> keine Buchung. Die Verrechnungsbuchungen tragen steuer_kz='' und ``ust_voranmeldung``
+   und zaehlen daher nie in die Auswertung. Zahllast = U_P - VSt_P (negativ = Erstattung).
 
 Keine Auto-Rundungsbuchung (E6): verrechnet wird nach den GEBUCHTEN Werten (Cent), nicht nach dem Formular (volle Euro).
 
 Voraussetzungen (jede Verletzung: ``ValidationError`` -> 400; ``UStVoranmeldungKonflikt`` -> 409):
 ZH/SEV-Objekt mit umsatzsteuer_pflichtig; Monat/Quartal; ``bis`` < heute; keine Abstimmungsfehler 2 (1776 ohne
-Schluessel) und 5 (Entwurf auf 1776/1576) — andere Abstimmungen/Warnungen sperren NICHT; keine ueberschneidende aktive
+Schluessel), 5 (Entwurf auf 1776/1576) und 7a (1576-Buchung ohne Schluessel) — andere Abstimmungen/Warnungen sperren NICHT; keine ueberschneidende aktive
 Voranmeldung (Sperre der Objektzeile); ``vorschau_hash`` passt zur frischen Neuberechnung; Wirtschaftsjahr des
 Buchungsdatums offen und die Konten strikt in diesem Wirtschaftsjahr vorhanden (1776 und 1780; 1576 nur, wenn
 Vorsteuer verrechnet wird).
@@ -64,7 +66,7 @@ BA_STORNO = '098'               # STO
 KONTO_UST = auswertung_service.KONTO_UST            # 1776
 KONTO_VORSTEUER = auswertung_service.KONTO_VORSTEUER  # 1576
 KONTO_FINANZAMT = '1780'
-SPERRENDE_ABSTIMMUNGEN = (2, 5)
+SPERRENDE_ABSTIMMUNGEN = (2, 5, 7)     # 7 = Vorsteuer: nur 7a kann FEHLER sein (7b/7c Warnung, 7d Hinweis)
 
 
 class UStVoranmeldungKonflikt(ValidationError):
@@ -116,7 +118,7 @@ class _Rechnung:
 # ---------------------------------------------------------------------------
 
 def _vorsteuer_betrag(auswertung) -> Decimal:
-    """Verrechenbare Vorsteuer = Kz 66 der Auswertung (bis Stufe 5b immer 0,00)."""
+    """Verrechenbare Vorsteuer = Kz 66 der Auswertung (Stufe 5b-2: Vorsteuer aus Eingangsrechnungen)."""
     zeilen = [z for z in auswertung.zeilen if z.kz == auswertung_service.KZ_VORSTEUER and z.art == 'kennzahl']
     return sum((z.steuer or _NULL for z in zeilen), _NULL)
 
@@ -201,7 +203,7 @@ def _fehler_ueberschneidung(objekt, von: date, bis: date) -> Optional[Validation
 
 
 def _fehler_abstimmungen(auswertung) -> list:
-    """Nur die Abstimmungen 2 (1776 ohne Schluessel) und 5 (Entwurf auf 1776/1576) sperren; 4a/4b u. a. nicht."""
+    """Nur die Abstimmungen 2 (1776 ohne Schluessel), 5 (Entwurf auf 1776/1576) und 7a (1576 ohne Schluessel) sperren; 4a/4b u. a. nicht."""
     return [
         ValidationError(f'Abstimmung {a.kennung} fehlerhaft ({a.titel}): {a.text}')
         for a in auswertung.abstimmungen if a.status == auswertung_service.STATUS_FEHLER and a.nummer in SPERRENDE_ABSTIMMUNGEN

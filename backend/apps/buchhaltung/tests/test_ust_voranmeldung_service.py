@@ -74,16 +74,17 @@ class SollSteuerpflichtigTest(_Aus, ZahlungsBasis):
         z = self.assert_kz81(a, '1200.00', '228.00')
         self.assertEqual((z.bemessungsgrundlage, z.steuer_elster, z.ust_satz), (D('1200'), D('228.00'), D('19')))
         self.assertEqual([x.status for x in a.abstimmungen], ['ok'] * len(a.abstimmungen))
-        self.assertEqual({x.nummer for x in a.abstimmungen}, {1, 2, 3, 4, 5})
+        self.assertEqual({x.nummer for x in a.abstimmungen}, {1, 2, 3, 4, 5, 7})      # 7 = Vorsteuer (5b-2)
         self.assertEqual(self.zeile(a, '86').bemessungsgrundlage_exakt, D('0'))
         self.assertEqual(self.zeile(a, '48').bemessungsgrundlage_exakt, D('0'))
         self.assertEqual((a.zeitraum_art, a.von, a.bis), ('monat', FEB_VON, FEB_BIS))
 
-    def test_t1_kz66_null_mit_hinweis_und_kz83_beitrag(self):
+    def test_t1_kz66_null_ohne_vorsteuer_mit_hinweis_und_kz83_beitrag(self):
         self.sollstellung(FEB)
         a = self.aus()
         self.assertEqual(self.zeile(a, '66').steuer, D('0.00'))
-        self.assertIn('bis Stufe 5b nicht erfasst', self.zeile(a, '66').quelle)
+        self.assertIn('Steuerschlüssel vorsteuer', self.zeile(a, '66').quelle)       # 5b-2: echte Quelle statt „nicht erfasst“
+        self.assertTrue(any('NICHT enthalten' in h and 'WKZ' in h for h in a.hinweise))
         self.assertEqual(self.zeile(a, '83', art='beitrag').steuer, D('228.00'))
         self.assertTrue(any('Kz 83 ist nur der Beitrag' in h for h in a.hinweise))
         self.assertTrue(any('§ 13b' in h for h in a.hinweise))
@@ -456,7 +457,8 @@ class FehlerTest(_Aus, ZahlungsBasis):
         )
         self.assertEqual(self.abst(self.aus(), 5)[0].status, 'fehler')
 
-    def test_vorsteuer_1576_bewegung_warnt_und_kz66_bleibt_null(self):
+    def test_1576_bewegung_ohne_schluessel_ist_fehler_7a_und_kz66_bleibt_null(self):
+        """5b-2: die alte Warnung „Bewegung auf 1576“ entfaellt; eine 1576-Buchung ohne Schluessel ist Abstimmung 7a (Fehler)."""
         Konto.objects.create(wirtschaftsjahr=self.wj, kontonummer='1576', kontoname='Vorsteuer')
         Buchung.objects.create(
             objekt=self.objekt, buchungsart=self.ba('098'), betrag=D('19.00'), soll_konto=self.konto('1576'),
@@ -465,7 +467,8 @@ class FehlerTest(_Aus, ZahlungsBasis):
         )
         a = self.aus()
         self.assertEqual(self.zeile(a, '66').steuer, D('0.00'))
-        self.assertTrue(any('1576' in w for w in a.warnungen))
+        self.assertFalse(any('1576' in w for w in a.warnungen))
+        self.assertEqual(self.abst(a, 7)[0].status, 'fehler')
 
     def test_erloes_ohne_schluessel_nur_info(self):
         Buchung.objects.create(

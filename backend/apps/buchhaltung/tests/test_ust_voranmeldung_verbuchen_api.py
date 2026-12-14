@@ -246,7 +246,7 @@ class StornoBerichtigungApiTest(_Api):
 
     def test_auswertung_zeigt_nachmeldungs_abstimmung_nach_verbuchen(self):
         daten = self.client.get(f'{URL}auswertung/', {'objekt': str(self.objekt.id), 'von': '2027-02-01', 'bis': '2027-02-28'}).json()
-        self.assertEqual({a['nummer'] for a in daten['abstimmungen']}, {1, 2, 3, 4, 5, 6})
+        self.assertEqual({a['nummer'] for a in daten['abstimmungen']}, {1, 2, 3, 4, 5, 6, 7})
         self.assertEqual(daten['nachmeldungen'], [])
         kz81 = [z for z in daten['zeilen'] if z['kz'] == '81'][0]
         self.assertEqual(kz81['steuer'], '228.00')                          # Verrechnung zaehlt nicht mit

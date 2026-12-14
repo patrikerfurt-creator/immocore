@@ -64,7 +64,7 @@ class VerbuchenTest(VaBasis):
         va.refresh_from_db()
         kz81 = [z for z in va.kennzahlen['zeilen'] if z['kz'] == '81'][0]
         self.assertEqual((kz81['bemessungsgrundlage_exakt'], kz81['steuer']), ('1200.00', '228.00'))
-        self.assertEqual({a['nummer'] for a in va.kennzahlen['abstimmungen']}, {1, 2, 3, 4, 5})
+        self.assertEqual({a['nummer'] for a in va.kennzahlen['abstimmungen']}, {1, 2, 3, 4, 5, 7})
         self.assertEqual(va.kennzahlen['von'], '2027-02-01')
         self.assertEqual(len(va.vorschau_hash), 64)
 
@@ -242,7 +242,7 @@ class VerbuchenTest(VaBasis):
         with self.assertRaises(ValidationError):
             self.verbuche(date(2027, 2, 2), FEB_BIS, hash_='x')
 
-    # --- Abstimmungen: nur 2 und 5 sperren -------------------------------------------------------------------
+    # --- Abstimmungen: nur 2, 5 und 7a sperren (7a: test_ust_voranmeldung_vorsteuer) -------------------------------------------------------------------
     def fremd(self, soll, haben, betrag, datum=date(2027, 2, 12), **kw):
         return Buchung.objects.create(
             objekt=self.objekt, buchungsart=self.ba('098'), betrag=D(betrag), soll_konto=self.konto(soll),

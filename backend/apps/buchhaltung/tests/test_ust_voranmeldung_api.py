@@ -53,7 +53,7 @@ class AuswertungApiTest(_Api):
                          ('1200.00', '1200.00', '228.00'))
         self.assertEqual((daten['von'], daten['bis'], daten['zeitraum_art']), ('2027-02-01', '2027-02-28', 'monat'))
         self.assertEqual(daten['nachmeldungen'], [])
-        self.assertEqual({a['nummer'] for a in daten['abstimmungen']}, {1, 2, 3, 4, 5})
+        self.assertEqual({a['nummer'] for a in daten['abstimmungen']}, {1, 2, 3, 4, 5, 7})
         self.assertEqual({a['status'] for a in daten['abstimmungen']}, {'ok'})
         self.assertEqual(daten['frist'], '2027-03-10')
         self.assertEqual(daten['objekte'][0]['id'], str(self.objekt.id))

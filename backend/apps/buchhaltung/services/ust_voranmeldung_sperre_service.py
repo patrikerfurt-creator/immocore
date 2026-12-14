@@ -10,6 +10,8 @@ Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Servic
 * ``pruefe_buchung_nicht_ust_finanzamt_zahlung``  dasselbe fuer Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b).
 * ``pruefe_buchung_nicht_eingangsrechnung``  dasselbe fuer Buchungen einer Eingangsrechnung mit Vorsteuer (Stufe 5b-1b):
                                           nur ueber die Rechnung bearbeiten/stornieren.
+* ``pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto``  F9 (Stufe 5b-2): die manuelle Journalbuchung bebucht 1576 in
+                                          ZH/SEV weder im Soll noch im Haben (nur Eingangsrechnungen mit Vorsteuer).
                                           ``pruefe_buchung_nicht_ust_verrechnung`` ruft alle drei Guards (die vier Aufrufstellen
                                           in ``BuchungViewSet`` bleiben damit unveraendert).
 
@@ -39,6 +41,10 @@ MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG = (
 )
 MSG_BUCHUNG_EINGANGSRECHNUNG = (
     'Buchung gehört zu einer Eingangsrechnung mit Vorsteuer; nur über die Rechnung bearbeiten/stornieren.'
+)
+MSG_MANUELL_1576_GESPERRT = (
+    '1576 wird nur über Eingangsrechnungen mit Vorsteuer bebucht — in Zinshaus-/SEV-Objekten nicht über die '
+    'manuelle Journalbuchung.'
 )
 
 
@@ -130,3 +136,22 @@ def pruefe_buchung_nicht_ust_verrechnung(buchung) -> None:
     pruefe_buchung_nicht_ust_voranmeldung(buchung)
     pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung)
     pruefe_buchung_nicht_eingangsrechnung(buchung)
+
+
+def pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto(objekt, soll_konto, haben_konto) -> None:
+    """F9 (Stufe 5b-2): manuelle Journalbuchung darf in ZH/SEV-Objekten 1576 weder im Soll noch im Haben bebuchen.
+
+    Aufgerufen NUR aus dem manuellen Pfad (``BuchungSerializer``/``BuchungViewSet.neu_buchen``); die internen Services
+    (Rechnung freigeben/bezahlen/Storno, Voranmeldung) buchen ueber ``Buchung.objects.create`` und sind nicht betroffen.
+    WEG-Objekte bleiben unberuehrt (1576 ist dort ein normales Sachkonto, Spec F8). ``objekt`` None -> keine Pruefung
+    moeglich (das Modell verlangt ein Objekt).
+    """
+    if objekt is None:
+        return
+    konten = [k for k in (soll_konto, haben_konto) if k is not None and k.kontonummer == KONTO_VORSTEUER]
+    if not konten:
+        return
+    from apps.buchhaltung.services.miet_sollstellung_service import MIETOBJEKT_TYPEN
+
+    if objekt.objekt_typ in MIETOBJEKT_TYPEN:
+        raise ValidationError(MSG_MANUELL_1576_GESPERRT)
