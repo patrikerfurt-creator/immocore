@@ -32,6 +32,8 @@ BA_KATALOG = [
     # USt-Voranmeldung ZH/SEV (Stufe 5a-2): Systembuchungsarten, nur durch den Service erzeugbar
     ('045', 'UST-VA','USt-Verrechnung Voranmeldung',                'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('046', 'UST-FA','Zahlung/Erstattung Finanzamt (USt)',          'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    # Jahresausgleich Vorsteuer-Aufteilung (Stufe 5c-4): Systembuchungsart, nur durch den Service erzeugbar
+    ('047', 'VST-BER','Vorsteuerberichtigung § 15 Abs. 4 UStG',     'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('050', 'EING-K', 'Eingang Kreditor (Rechnungseingang)',         'ja',   True,  False, 'optional', True,  False, False, '', '',      'kreditor'),
     ('051', 'AUSG-K', 'Ausgang Kreditor (Zahlung)',                  'nein', False, False, 'gesperrt', False, False, False, '', '',      'kreditor'),
     ('052', 'GS-K',   'Kreditoren-Gutschrift',                       'nein', False, False, 'gesperrt', True,  False, False, '', '',      'kreditor'),

@@ -426,11 +426,11 @@ class Abstimmung7Test(_Basis):
 
     # --- 7b ----------------------------------------------------------------------------------------------------
     def _constraint_entfernen(self):
-        """Der DB-Constraint ``ck_buchung_vorsteuer_mit_rechnung`` verhindert 'vorsteuer' ohne Rechnung schon regulaer;
+        """Der DB-Constraint ``ck_buchung_vorsteuer_herkunft`` verhindert 'vorsteuer' ohne Rechnung schon regulaer;
         fuer den Defensiv-Test wird er innerhalb der Test-Transaktion entfernt (Rollback stellt ihn wieder her)."""
         with connection.cursor() as c:
             c.execute('SET CONSTRAINTS ALL IMMEDIATE')
-            c.execute('ALTER TABLE buchhaltung_buchung DROP CONSTRAINT ck_buchung_vorsteuer_mit_rechnung')
+            c.execute('ALTER TABLE buchhaltung_buchung DROP CONSTRAINT ck_buchung_vorsteuer_herkunft')
 
     def test_7b_ok_mit_rechnung(self):
         self.freigeben(datum=FEB_10)

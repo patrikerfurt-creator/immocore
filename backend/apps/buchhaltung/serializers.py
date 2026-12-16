@@ -75,9 +75,10 @@ class BuchungSerializer(serializers.ModelSerializer):
         fields = '__all__'
         # miet_sollstellung / miet_zahlung werden nur von den Miet-Services gesetzt, ust_voranmeldung nur vom
         # Voranmeldungs-Service (sonst liesse sich die USt-Zeitraumsperre per FK umgehen).
-        # eingangsrechnung (Stufe 5b) setzt nur der Rechnungs-Service (Vorsteuer-Beine einer Eingangsrechnung).
+        # eingangsrechnung (Stufe 5b) setzt nur der Rechnungs-Service (Vorsteuer-Beine einer Eingangsrechnung);
+        # vorsteuer_ausgleich (Stufe 5c-4) nur der Jahresausgleich-Service (Berichtigungsbeine 1576 <-> Aufwand).
         read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung', 'ust_voranmeldung',
-                            'eingangsrechnung']
+                            'eingangsrechnung', 'vorsteuer_ausgleich']
 
     def validate(self, attrs):
         """

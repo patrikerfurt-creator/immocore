@@ -221,6 +221,13 @@ class Buchung(models.Model):
         null=True, blank=True, related_name='buchungen_vorsteuer',
         help_text='Gesetzt bei den Buchungen einer Eingangsrechnung mit Vorsteuerabzug (Stufe 5b).',
     )
+    # Jahresausgleich der Vorsteuer-Aufteilung (Stufe 5c-4): gesetzt NUR auf den Berichtigungsbeinen (1576 <-> Aufwandskonto)
+    # eines verbuchten Jahresausgleichs und deren Storno-Gegenbuchungen. Dann ist eingangsrechnung immer leer (exklusiv).
+    vorsteuer_ausgleich = models.ForeignKey(
+        'VorsteuerAusgleich', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='buchungen',
+        help_text='Gesetzt bei den Berichtigungsbuchungen eines Vorsteuer-Jahresausgleichs (Stufe 5c-4, inkl. Storno).',
+    )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='buchungen'
@@ -234,10 +241,25 @@ class Buchung(models.Model):
         verbose_name_plural = 'Buchungen'
         ordering = ['-buchungsdatum', '-erstellt_am']
         constraints = [
-            # Der Steuerschluessel 'vorsteuer' gibt es nur an Buchungen einer Eingangsrechnung (Stufe 5b).
+            # Der Steuerschluessel 'vorsteuer' gibt es nur an Buchungen einer Eingangsrechnung (Stufe 5b) ODER eines
+            # Vorsteuer-Jahresausgleichs (Stufe 5c-4; loest ``ck_buchung_vorsteuer_mit_rechnung`` ab). NULL-Semantik:
+            # ``steuer_kz`` ist NOT NULL (blank, default ''), die FK-Teile sind IS (NOT) NULL-Pruefungen — jeder Teilausdruck ist
+            # zweiwertig, der Check kann also nie ueber ein NULL-Ergebnis „bestehen“.
             models.CheckConstraint(
-                condition=~models.Q(steuer_kz='vorsteuer') | models.Q(eingangsrechnung__isnull=False),
-                name='ck_buchung_vorsteuer_mit_rechnung',
+                condition=(~models.Q(steuer_kz='vorsteuer') | models.Q(eingangsrechnung__isnull=False)
+                           | models.Q(vorsteuer_ausgleich__isnull=False)),
+                name='ck_buchung_vorsteuer_herkunft',
+            ),
+            # Rechnung und Ausgleich schliessen sich aus.
+            models.CheckConstraint(
+                condition=models.Q(eingangsrechnung__isnull=True) | models.Q(vorsteuer_ausgleich__isnull=True),
+                name='ck_buchung_vorsteuer_herkunft_exklusiv',
+            ),
+            # Ein Ausgleichsbein ist immer ein Vorsteuerbein mit Steuersatz.
+            models.CheckConstraint(
+                condition=(models.Q(vorsteuer_ausgleich__isnull=True)
+                           | (models.Q(steuer_kz='vorsteuer') & models.Q(ust_satz__isnull=False))),
+                name='ck_buchung_ausgleich_ist_vorsteuer',
             ),
         ]
 
@@ -3086,3 +3108,209 @@ class VorsteuerSchluessel(models.Model):
 
     def __str__(self):
         return f"Vorsteuer-Schlüssel {self.jahr} {self.art} | {self.quote} % [{self.status}]"
+
+
+# ---------------------------------------------------------------------------
+# Jahresausgleich der Vorsteuer-Aufteilung ZH/SEV (Stufe 5c-4, § 15 Abs. 4 UStG)
+# ---------------------------------------------------------------------------
+
+class VorsteuerAusgleichQuerySet(models.QuerySet):
+    """Ein verbuchter Ausgleich aendert nur Status/Storno-Felder; ``update``/``bulk_update`` pruefen das, ``delete`` ist gesperrt.
+
+    Die Pruefungen liegen im Service (``vorsteuer_ausgleich_service``); ``save`` ruft ihn ebenfalls auf.
+    """
+
+    def update(self, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_ausgleich_update_felder
+        pruefe_ausgleich_update_felder(kwargs)
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_ausgleich_update_felder
+        pruefe_ausgleich_update_felder({feld: None for feld in fields})
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+    def delete(self):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_nicht_loeschbar
+        pruefe_nicht_loeschbar()
+        return super().delete()
+
+
+class VorsteuerAusgleich(models.Model):
+    """Verbuchter Jahresausgleich der anteiligen Vorsteuer eines ZH/SEV-Objekts fuer ein Kalenderjahr (§ 15 Abs. 4 UStG).
+
+    Je (Objekt, Jahr) hoechstens EIN aktiver (``verbucht``) Ausgleich. Er gleicht die mit der vorlaeufigen Quote abgezogene Vorsteuer
+    auf die endgueltige Quote aus: je Bruendel (Aufwandskonto x Steuersatz) EINE Buchung 1576 <-> Aufwandskonto zum 31.12. des Jahres
+    (``Buchung.vorsteuer_ausgleich``). Nach der Anlage aendern sich nur Status und Storno-Felder; Storno = Gegenbuchungen, der
+    Ausgleich bleibt als ``storniert`` stehen (``ersetzt`` verweist bei einer Neuverbuchung auf den Vorgaenger). ``ergebnis`` ist der
+    Snapshot der Vorschau (Buendel, Hinweise). Stufe 5c-4a: Modell und reine Berechnung; Verbuchen/Storno folgen mit 5c-4b.
+    Logik: ``services/vorsteuer_ausgleich_service``.
+    """
+    STATUS_CHOICES = [
+        ('verbucht',  'Verbucht'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='vorsteuer_ausgleiche')
+    jahr = models.SmallIntegerField(help_text='Ausgleichsjahr (Kalenderjahr = Wirtschaftsjahr); Buchungsdatum der Beine ist der 31.12.')
+    schluessel_endgueltig = models.ForeignKey(
+        'VorsteuerSchluessel', on_delete=models.PROTECT, related_name='ausgleiche',
+        help_text='Der aktive endgueltige Vorsteuer-Schluessel des Jahres, dessen Quote ausgeglichen wurde.',
+    )
+    quote_endgueltig = models.DecimalField(
+        max_digits=5, decimal_places=2, help_text='Snapshot der endgueltigen Quote (Prozent, 0,00-100,00).',
+    )
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='verbucht')
+    vorschau_hash = models.CharField(max_length=64, help_text='Hash der Vorschau, auf deren Grundlage verbucht wurde.')
+    summe_vst_gebucht = models.DecimalField(max_digits=12, decimal_places=2, help_text='Σ gebuchte Vorsteuer der Bewegungen (mit Vorzeichen).')
+    summe_vst_soll = models.DecimalField(max_digits=12, decimal_places=2, help_text='Σ Vorsteuer nach der endgueltigen Quote (mit Vorzeichen).')
+    summe_differenz = models.DecimalField(max_digits=12, decimal_places=2, help_text='Soll minus gebucht = Σ der Berichtigung auf 1576.')
+    anzahl_rechnungen = models.PositiveIntegerField(default=0)
+    ergebnis = models.JSONField(default=dict, blank=True, help_text='Snapshot der Vorschau (``AusgleichVorschau.als_dict()``).')
+    belegnr = models.CharField(
+        max_length=50, blank=True,
+        help_text='Belegnummern-Praefix VSTA-{Jahr}-{Objektnummer}; die Buchungen tragen zusaetzlich -{lfd:02d} (Stufe 5c-4b).',
+    )
+    ersetzt = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='ersetzt_durch',
+        help_text='Bei Neuverbuchung nach einem Storno: der stornierte Ausgleich, den dieser ersetzt.',
+    )
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+    storniert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    storno_grund = models.TextField(blank=True)
+
+    objects = VorsteuerAusgleichQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'Vorsteuer-Jahresausgleich'
+        verbose_name_plural = 'Vorsteuer-Jahresausgleiche'
+        ordering            = ['-jahr', '-erstellt_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['objekt', 'jahr'], condition=Q(status='verbucht'), name='uq_vst_ausgleich_aktiv',
+            ),
+            models.CheckConstraint(condition=Q(jahr__gte=2000) & Q(jahr__lte=2100), name='ck_vst_ausgleich_jahr'),
+            models.CheckConstraint(
+                condition=Q(quote_endgueltig__gte=0) & Q(quote_endgueltig__lte=100), name='ck_vst_ausgleich_quote',
+            ),
+            models.CheckConstraint(
+                condition=Q(summe_differenz=models.F('summe_vst_soll') - models.F('summe_vst_gebucht')),
+                name='ck_vst_ausgleich_summe_differenz',
+            ),
+            # verbucht <=> nicht storniert; storniert verlangt Zeitpunkt und Grund (schliesst zugleich ungueltige Status aus).
+            models.CheckConstraint(
+                condition=(
+                    (Q(status='verbucht') & Q(storniert_am__isnull=True))
+                    | (Q(status='storniert') & Q(storniert_am__isnull=False) & ~Q(storno_grund=''))
+                ),
+                name='ck_vst_ausgleich_storno',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'jahr', 'status'], name='idx_vst_ausgleich_obj_jahr_st'),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Unveraenderlichkeit (nur Status/Storno-Felder): expliziter Service-Aufruf, kein Signal.
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_ausgleich_unveraenderlich
+        pruefe_ausgleich_unveraenderlich(self)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_nicht_loeschbar
+        pruefe_nicht_loeschbar()
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"Vorsteuer-Ausgleich {self.jahr} | {self.quote_endgueltig} % | Δ {self.summe_differenz} € [{self.status}]"
+
+
+class VorsteuerAusgleichPositionQuerySet(models.QuerySet):
+    """Positionen sind nach der Anlage vollstaendig unveraenderlich: ``update``/``bulk_update``/``delete`` sind gesperrt."""
+
+    def update(self, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_position_update
+        pruefe_position_update()
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_position_update
+        pruefe_position_update()
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+    def delete(self):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_nicht_loeschbar
+        pruefe_nicht_loeschbar()
+        return super().delete()
+
+
+class VorsteuerAusgleichPosition(models.Model):
+    """Nebenbuch-Zeile eines Jahresausgleichs: eine Bewegung (Freigabe oder Skonto) einer Rechnungsposition.
+
+    Auch Differenz 0 wird gespeichert (lueckenloser Nachweis). Alle Betraege MIT Vorzeichen der Bewegung (Gutschrift und Skonto
+    negativ): ``differenz = vst_soll - vst_gebucht``; ``basis_ust`` ist die USt, auf die die Quote angewendet wird (USt der Position bzw.
+    USt-Anteil des Skontos, ohne Vorzeichen). ``aufwandskonto`` ist das Konto im Wirtschaftsjahr des Ausgleichs; fehlt es dort und
+    ist die Differenz des Buendels 0 (keine Buchung noetig), steht ersatzweise das Konto der Rechnungsposition (anderes
+    Wirtschaftsjahr). Unveraenderlich nach der Anlage.
+    """
+    BEWEGUNG_CHOICES = [
+        ('freigabe', 'Freigabe (Phase 1)'),
+        ('skonto',   'Skonto (Phase 2)'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    ausgleich = models.ForeignKey(VorsteuerAusgleich, on_delete=models.PROTECT, related_name='positionen')
+    rechnung = models.ForeignKey('rechnungen.Rechnung', on_delete=models.PROTECT, related_name='vorsteuer_ausgleich_positionen')
+    split = models.ForeignKey(
+        'rechnungen.RechnungSplitPosition', on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Die Split-Position; leer bei einer Rechnung ohne Splits.',
+    )
+    position_index = models.PositiveSmallIntegerField(help_text='Index der Position in ``positionen_der_rechnung`` (0-basiert).')
+    bewegung = models.CharField(max_length=10, choices=BEWEGUNG_CHOICES)
+    quote_jahr = models.SmallIntegerField(help_text='Jahr des Quote-Snapshots der Rechnung (Jahr der Freigabe).')
+    aufwandskonto = models.ForeignKey(Konto, on_delete=models.PROTECT, related_name='+')
+    ust_satz = models.DecimalField(max_digits=5, decimal_places=2)
+    basis_ust = models.DecimalField(max_digits=12, decimal_places=2)
+    quote_snapshot = models.DecimalField(max_digits=5, decimal_places=2)
+    quote_endgueltig = models.DecimalField(max_digits=5, decimal_places=2)
+    vst_gebucht = models.DecimalField(max_digits=12, decimal_places=2)
+    vst_soll = models.DecimalField(max_digits=12, decimal_places=2)
+    differenz = models.DecimalField(max_digits=12, decimal_places=2)
+
+    objects = VorsteuerAusgleichPositionQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'Vorsteuer-Ausgleich-Position'
+        verbose_name_plural = 'Vorsteuer-Ausgleich-Positionen'
+        ordering            = ['ausgleich_id', 'rechnung_id', 'position_index', 'bewegung']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['ausgleich', 'rechnung', 'position_index', 'bewegung'], name='uq_vst_ausgl_pos_bewegung',
+            ),
+            models.CheckConstraint(
+                condition=Q(differenz=models.F('vst_soll') - models.F('vst_gebucht')), name='ck_vst_ausgl_pos_differenz',
+            ),
+            models.CheckConstraint(condition=Q(bewegung__in=['freigabe', 'skonto']), name='ck_vst_ausgl_pos_bewegung'),
+            models.CheckConstraint(
+                condition=(Q(quote_snapshot__gte=0) & Q(quote_snapshot__lte=100)
+                           & Q(quote_endgueltig__gte=0) & Q(quote_endgueltig__lte=100)),
+                name='ck_vst_ausgl_pos_quote',
+            ),
+            models.CheckConstraint(condition=Q(basis_ust__gte=0), name='ck_vst_ausgl_pos_basis'),
+        ]
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_position_unveraenderlich
+        pruefe_position_unveraenderlich(self)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_ausgleich_service import pruefe_nicht_loeschbar
+        pruefe_nicht_loeschbar()
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.bewegung} {self.ust_satz} % | Δ {self.differenz} €"
