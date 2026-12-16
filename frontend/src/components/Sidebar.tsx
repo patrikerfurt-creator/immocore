@@ -27,6 +27,7 @@ export const buchhaltungItems: NavItemDef[] = [
   { to: '/buchhaltung/mahnwesen-mieter', label: 'Mahnwesen Mieter', icon: '⚖️', objektAware: true },
   { to: '/buchhaltung/basiszinssaetze', label: 'Basiszinssätze',    icon: '📉' },
   { to: '/buchhaltung/ust-voranmeldung', label: 'USt-Voranmeldung', icon: '🏛️', objektAware: true },
+  { to: '/buchhaltung/vorsteuer-aufteilung', label: 'Vorsteuer-Aufteilung', icon: '➗', objektAware: true },
   { to: '/buchhaltung/auto-pipeline', label: 'Auto-Pipeline',     icon: '🤖' },
   { to: '/buchhaltung/kontoauszug',    label: 'Kontoauszug',       icon: '📋', objektAware: true },
   { to: '/buchhaltung/ebanking',       label: 'E-Banking',         icon: '🏦', objektAware: true },

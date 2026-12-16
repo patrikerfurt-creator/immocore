@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Sidebar, buchhaltungItems, zahlungsverkehrItems } from './Sidebar'
 import client from '../api/client'
+import { VORSTEUER_AUFTEILUNG_PFAD } from '../pages/rechnungen/vorsteuerHilfen'
 
 vi.mock('../api/objekte', () => ({ objekteApi: { list: vi.fn().mockResolvedValue([]) } }))
 vi.mock('../api/client', () => ({
@@ -119,5 +120,27 @@ describe('Sidebar — USt-Voranmeldung', () => {
     )
     const link = await screen.findByRole('link', { name: /USt-Voranmeldung/ })
     expect(link).toHaveAttribute('href', '/buchhaltung/ust-voranmeldung')
+  })
+})
+
+describe('Sidebar — Vorsteuer-Aufteilung', () => {
+  it('ist unter Buchhaltung registriert (objektbezogen), direkt nach der USt-Voranmeldung', () => {
+    const idx = buchhaltungItems.findIndex(i => i.to === '/buchhaltung/ust-voranmeldung')
+    expect(buchhaltungItems[idx + 1]).toMatchObject({
+      to: '/buchhaltung/vorsteuer-aufteilung', label: 'Vorsteuer-Aufteilung', objektAware: true,
+    })
+  })
+
+  it('zeigt den Menüpunkt mit Link auf der Seite selbst (Pfad wie VORSTEUER_AUFTEILUNG_PFAD)', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={[VORSTEUER_AUFTEILUNG_PFAD]}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /Vorsteuer-Aufteilung/ })
+    expect(link).toHaveAttribute('href', VORSTEUER_AUFTEILUNG_PFAD)
+    expect(screen.getByRole('link', { name: /USt-Voranmeldung/ })).toHaveAttribute('href', '/buchhaltung/ust-voranmeldung')
   })
 })
