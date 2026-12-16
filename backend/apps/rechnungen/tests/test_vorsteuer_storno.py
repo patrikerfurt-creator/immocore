@@ -26,6 +26,7 @@ from apps.buchhaltung.tests.miet_basis import D
 from apps.buchhaltung.tests.ust_va_hilfen import FEB_BIS, FEB_VON
 from apps.konten.models import Konto
 from apps.objekte.models import Objekt, Wirtschaftsjahr
+from apps.personen.models import Mietvertrag
 from apps.rechnungen.models import Rechnung, Verarbeitungslog
 from apps.rechnungen.services import invoice_parser, vorsteuer_service
 from apps.rechnungen.services.rechnung_op_service import rechnung_freigeben
@@ -416,6 +417,7 @@ class StornoZeitraumTest(StornoBasis):
 
     def test_konten_strikt_im_wj_des_originaldatums_nicht_im_heutigen(self):
         wj26 = self.wj_2026()
+        Mietvertrag.objects.update(beginn=date(2026, 1, 1))     # 5c-0: Einheit muss am Stichtag 20.12.2026 steuerpflichtig vermietet sein
         r = self.freigeben(datum=date(2026, 12, 20))
         gegen = self.storno(r)
         for b in gegen:

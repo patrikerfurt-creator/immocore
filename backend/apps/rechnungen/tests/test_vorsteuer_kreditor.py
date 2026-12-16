@@ -19,6 +19,7 @@ from apps.buchhaltung.tests.miet_basis import D
 from apps.buchhaltung.tests.ust_va_hilfen import FEB_BIS, FEB_VON, VaBasis
 from apps.konten.models import Konto
 from apps.objekte.models import Objekt, Wirtschaftsjahr
+from apps.personen.models import Mietvertrag
 from apps.rechnungen.models import Kreditor, Rechnung, RechnungSplitPosition
 from apps.rechnungen.services import vorsteuer_service
 from apps.rechnungen.services.rechnung_op_service import rechnung_freigeben
@@ -341,6 +342,13 @@ class ObjektRegelnTest(VorsteuerBasis):
                        b.eingangsrechnung_id) for b in Buchung.objects.filter(objekt=objekt)]
             self.assertEqual(zeilen, [('15900', '70001', D('1190.00'), 'entwurf', '', None)], (typ, kz))
 
+    @staticmethod
+    def _folgevertrag(mv, beginn, option):
+        """Weiterer Mietvertrag derselben Einheit (Folgemieter) ab ``beginn``."""
+        return Mietvertrag.objects.create(
+            einheit=mv.einheit, mieter=mv.mieter, beginn=beginn, kaltmiete=mv.kaltmiete,
+            nebenkosten_vorauszahlung=mv.nebenkosten_vorauszahlung, umsatzsteuer_option=option, ust_satz=mv.ust_satz)
+
     def test_f4_rein_steuerpflichtig_voll_erlaubt(self):
         self.freigeben()                         # Vertrag self.mv hat Option, sonst keiner
         self.assertEqual(Buchung.objects.filter(steuer_kz=VST).count(), 1)
@@ -348,6 +356,8 @@ class ObjektRegelnTest(VorsteuerBasis):
     def test_f4_objekt_ohne_vertraege_voll_erlaubt(self):
         from apps.personen.models import Mietvertrag
         Mietvertrag.objects.update(ende=date(2027, 1, 31))      # am Stichtag 10.03.2027 kein aktiver Vertrag
+        # 5c-0: Leerstand zaehlt wie steuerfrei -> die Einheit braucht am Stichtag einen steuerpflichtigen Folgevertrag
+        self._folgevertrag(self.mv, beginn=date(2027, 2, 1), option=True)
         self.freigeben()
         self.assertEqual(Buchung.objects.filter(steuer_kz=VST).count(), 1)
 
@@ -361,7 +371,7 @@ class ObjektRegelnTest(VorsteuerBasis):
         r = self.rechnung(kostenverursacher=mv2.einheit)
         with self.assertRaises(ValidationError) as ctx:
             rechnung_freigeben(r, self.k50100, self.user)
-        self.assertIn('Stufe 5c', ctx.exception.message)
+        self.assertIn('Einheiten mit steuerpflichtigem Mietvertrag', ctx.exception.message)   # MSG_GEMISCHT (5c-0: Text neu)
         self.assertEqual(Buchung.objects.count(), 0)
         r.vorsteuer_kz = 'nicht'
         r.vorsteuer_betrag = D('0')
@@ -374,10 +384,12 @@ class ObjektRegelnTest(VorsteuerBasis):
         r = self.rechnung()
         with self.assertRaises(ValidationError) as ctx:
             rechnung_freigeben(r, self.k50100, self.user)
-        self.assertIn('Stufe 5c', ctx.exception.message)
+        self.assertIn('Einheiten mit steuerpflichtigem Mietvertrag', ctx.exception.message)   # MSG_GEMISCHT (5c-0: Text neu)
 
     def test_f4_beendeter_vertrag_ohne_option_zaehlt_nicht(self):
-        self.stichtag_vertrag(option=False, beginn=date(2026, 1, 1), ende=date(2027, 2, 28))
+        mv2 = self.stichtag_vertrag(option=False, beginn=date(2026, 1, 1), ende=date(2027, 2, 28))
+        # 5c-0: Leerstand zaehlt wie steuerfrei -> die zweite Einheit braucht am Stichtag einen steuerpflichtigen Folgevertrag
+        self._folgevertrag(mv2, beginn=date(2027, 3, 1), option=True)
         self.freigeben()                          # am 10.03.2027 nicht mehr aktiv -> nicht gemischt
         self.assertEqual(Buchung.objects.filter(steuer_kz=VST).count(), 1)
 
@@ -661,6 +673,7 @@ class SperreUndAtomaritaetTest(VorsteuerBasis):
         wj26 = Wirtschaftsjahr.objects.create(objekt=self.objekt, jahr=2026, beginn_monat=1)
         for nr in ('15900', '13600'):
             self._konto(nr, nr, wj=wj26)
+        Mietvertrag.objects.update(beginn=date(2026, 1, 1))     # 5c-0: Einheit muss am Stichtag 20.12.2026 steuerpflichtig vermietet sein
         r = self.rechnung(datum=date(2026, 12, 20))            # 1576 existiert nur 2027 -> kein Ausweichen
         with self.assertRaises(ValidationError) as ctx:
             rechnung_freigeben(r, self.k50100, self.user)

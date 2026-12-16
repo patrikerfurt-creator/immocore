@@ -9,7 +9,7 @@ auf Modulebene).
 * ``ust_betrag_aus_beleg``            USt-Betrag aus einer E-Rechnung (Factur-X) nur bei Plausibilitaet uebernehmen.
 * ``verwerfe_veralteten_ust_betrag``  nach Aenderung von Netto/Brutto einen nicht mehr passenden USt-Betrag verwerfen.
 * ``pruefe_vorsteuer_felder``         reine Wertepruefung der Erfassungsfelder (kz/USt/netto/brutto) -> abziehbarer Betrag.
-* ``ist_gemischtes_objekt``          Objekt mit steuerpflichtigen UND steuerfreien aktiven Vertraegen (nur Auswertungs-Hinweis).
+* ``ist_gemischtes_objekt``          Objekt mit steuerpflichtig UND nicht steuerpflichtig vermieteten Einheiten (Leerstand = steuerfrei; nur Hinweis).
 * ``plane_vorsteuer``                 alle Pflichtpruefungen der FREIGABE (inkl. F4 gemischtes Objekt) -> ``VorsteuerPlan``.
 * ``positionen_der_rechnung``         Rechnung als Positionen (Splits oder eine Einzelposition) mit Brutto/USt/Satz.
 * ``ust_je_satz``                     USt je Steuersatz (je Satz ein 1576-Bein).
@@ -50,9 +50,10 @@ MSG_NUR_USTOBJEKT = (
     'Vorsteuerabzug ist nur bei Mietobjekten (Zinshaus/SEV) mit Umsatzsteuerpflicht möglich.'
 )
 MSG_GEMISCHT = (
-    'Das Objekt ist gemischt genutzt (auch Mietverträge ohne Umsatzsteueroption). „Vorsteuer voll abziehbar“ ist nur '
-    'zulässig, wenn der Kostenverursacher eine Einheit mit aktivem umsatzsteuerpflichtigem Mietvertrag ist. '
-    'Eine Aufteilung der Vorsteuer folgt erst mit Stufe 5c — bitte „Kein Vorsteuerabzug“ wählen.'
+    '„Vorsteuer voll abziehbar“ ist nur für Einheiten mit steuerpflichtigem Mietvertrag zulässig '
+    '(Kostenverursacher mit aktivem Mietvertrag mit Umsatzsteueroption). Bei Gemeinkosten ist „voll“ nur möglich, wenn '
+    'alle Einheiten des Objekts steuerpflichtig vermietet sind. Gemeinkosten und leer stehende oder steuerfrei '
+    'vermietete Einheiten: bitte „Kein Vorsteuerabzug“ wählen.'
 )
 
 MSG_SPLITS_FEST = (
@@ -251,29 +252,56 @@ def _aktive_vertraege(objekt_id, stichtag):
     )
 
 
-def ist_gemischtes_objekt(objekt_id, stichtag) -> bool:
-    """True, wenn das Objekt am Stichtag aktive Mietvertraege MIT und OHNE Umsatzsteueroption hat (Hinweis 'Aufteilung offen', 5b-2)."""
+def _einheit_ids(objekt_id) -> set:
+    """Alle Einheiten des Objekts. ``Einheit`` hat kein Aktiv-/Vermietbarkeits-Flag (nur ``einheit_typ``: Wohnung, Gewerbe,
+    Stellplatz, Sonstiges) -> es zaehlen ALLE Einheiten; auch Stellplaetze/Sonstiges ohne steuerpflichtigen Vertrag sind
+    damit 'nicht steuerpflichtig vermietet' (konservativ)."""
+    from apps.objekte.models import Einheit
+
+    return set(Einheit.objects.filter(objekt_id=objekt_id).values_list('id', flat=True))
+
+
+def _steuerpflichtige_einheit_ids(objekt_id, stichtag) -> set:
+    """Einheiten des Objekts mit aktivem Mietvertrag MIT Umsatzsteueroption am Stichtag.
+
+    Konservativ: hat dieselbe Einheit am Stichtag zugleich einen aktiven Vertrag OHNE Option (Datumsueberlappung beendeter
+    Vertraege ist nicht ausgeschlossen), zaehlt sie nicht als steuerpflichtig vermietet. Leerstand (kein aktiver Vertrag)
+    zaehlt wie steuerfrei (Entscheidung 2026-12-16).
+    """
     vertraege = _aktive_vertraege(objekt_id, stichtag)
-    return (
-        vertraege.filter(umsatzsteuer_option=True).exists()
-        and vertraege.filter(umsatzsteuer_option=False).exists()
-    )
+    mit = set(vertraege.filter(umsatzsteuer_option=True).values_list('einheit_id', flat=True))
+    ohne = set(vertraege.filter(umsatzsteuer_option=False).values_list('einheit_id', flat=True))
+    return mit - ohne
+
+
+def ist_gemischtes_objekt(objekt_id, stichtag) -> bool:
+    """True, wenn am Stichtag mindestens eine Einheit des Objekts steuerpflichtig vermietet ist UND mindestens eine nicht.
+
+    'Nicht' = Mietvertrag ohne Umsatzsteueroption ODER kein aktiver Vertrag (Leerstand zaehlt wie steuerfrei). Nur
+    Auswertungs-Hinweis ('Aufteilung offen', 5b-2); die Freigabepruefung ist ``pruefe_gemischtes_objekt``.
+    """
+    einheiten = _einheit_ids(objekt_id)
+    steuerpflichtig = _steuerpflichtige_einheit_ids(objekt_id, stichtag) & einheiten
+    return bool(steuerpflichtig) and bool(einheiten - steuerpflichtig)
 
 
 def pruefe_gemischtes_objekt(rechnung, stichtag) -> None:
-    """Entscheidung F4: In einem gemischt genutzten Objekt ist 'voll' nur fuer steuerpflichtig vermietete Einheiten erlaubt.
+    """Entscheidung F4 (erweitert 5c-0, Leerstand zaehlt wie steuerfrei): 'voll' nur fuer steuerpflichtig vermietete Flaechen.
 
-    Gemischt = mindestens ein aktiver Mietvertrag OHNE Umsatzsteueroption. Dann muss der Kostenverursacher der Rechnung eine
-    Einheit mit aktivem Vertrag MIT Option sein (Gemeinkosten ohne Kostenverursacher bleiben damit bei 'nicht').
+    * Rechnung MIT Kostenverursacher: nur, wenn diese Einheit am Stichtag einen aktiven Mietvertrag mit Umsatzsteueroption
+      hat (auch in einem sonst rein steuerpflichtigen Objekt; Einheit ohne Vertrag oder mit steuerfreiem Vertrag -> Fehler).
+    * Rechnung OHNE Kostenverursacher (Gemeinkosten): nur, wenn ALLE Einheiten des Objekts am Stichtag einen aktiven Vertrag
+      mit Option haben; jede leere oder steuerfrei vermietete Einheit -> Fehler. Hat das Objekt gar keine Einheiten, gibt es
+      nichts Steuerfreies und es bleibt beim bisherigen Verhalten (erlaubt).
+    Nur fuer 'voll' aufgerufen (``plane_vorsteuer``); 'nicht' und '' sind davon nie betroffen.
     """
-    vertraege = _aktive_vertraege(rechnung.objekt_id, stichtag)
-    if not vertraege.filter(umsatzsteuer_option=False).exists():
-        return
-    if rechnung.kostenverursacher_id and vertraege.filter(
-        einheit_id=rechnung.kostenverursacher_id, umsatzsteuer_option=True,
-    ).exists():
-        return
-    raise ValidationError(MSG_GEMISCHT)
+    steuerpflichtig = _steuerpflichtige_einheit_ids(rechnung.objekt_id, stichtag)
+    if rechnung.kostenverursacher_id:
+        if rechnung.kostenverursacher_id in steuerpflichtig:
+            return
+        raise ValidationError(MSG_GEMISCHT)
+    if _einheit_ids(rechnung.objekt_id) - steuerpflichtig:
+        raise ValidationError(MSG_GEMISCHT)
 
 
 def _warnung_abweichung(ust: Decimal, netto: Decimal, satz: Decimal, wo: str):
