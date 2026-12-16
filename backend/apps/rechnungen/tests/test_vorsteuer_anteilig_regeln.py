@@ -509,7 +509,7 @@ class StornoAnteiligTest(AnteiligBasis):
         hook.assert_called_once()
         self.assertEqual(snapshot(), vorher)
         from apps.rechnungen.services import rechnung_storno_service
-        self.assertIsNone(rechnung_storno_service._pruefe_kein_jahresausgleich(r))             # 5c-2: tut nichts
+        self.assertIsNone(rechnung_storno_service._pruefe_kein_jahresausgleich(r))             # ohne verbuchten Ausgleich: tut nichts
 
 
 # ===========================================================================================================

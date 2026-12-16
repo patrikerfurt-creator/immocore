@@ -204,6 +204,11 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
 
     # Vorsteuer (Stufe 5b-1a): Pflichtangaben prüfen, BEVOR irgendetwas gebucht wird.
     plan = plane_vorsteuer(rechnung, heute, schluessel_sperren=True)      # Schluessel gesperrt lesen (H2)
+    if plan.kz == 'anteilig':
+        # Jahresausgleich (Stufe 5c-4b): im Jahr eines verbuchten Ausgleichs keine Freigabe 'anteilig' (auch bei Quote 0, wo es kein
+        # 1576-Bein gibt). NACH dem Sperren des vorlaeufigen Schluessels: ein paralleles Verbuchen des Ausgleichs sperrt ihn ebenfalls.
+        from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_kein_aktiver_ausgleich
+        pruefe_kein_aktiver_ausgleich(rechnung.objekt_id, heute, 'Die Freigabe einer Rechnung mit „Vorsteuer anteilig“')
     # 1576 wird nur gebraucht, wenn es ein Bein gibt ('voll' immer; 'anteilig' nur bei abziehbarer Vorsteuer > 0, Quote 0 -> keins)
     konto_1576 = finde_konto_vorsteuer(rechnung.objekt_id, heute) if (plan.voll or (plan.anteilig and plan.ust_je_satz)) else None
 

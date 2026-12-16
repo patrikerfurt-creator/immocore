@@ -29,8 +29,10 @@ gruppiert wird nach (steuer_kz, ust_satz).
 
 Vorsteuer (Stufe 5b-2): Kz 66 = Soll minus Haben der 1576-Beine mit Steuerschluessel ``vorsteuer`` (Eingangsrechnungen mit
 Vorsteuerabzug: Freigabe, Skonto-Korrektur, Gutschrift, Storno; Gegenbuchungen erben den Schluessel und saldieren sich).
-Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7f (nur 7a sperrt
-das Verbuchen; 7e Warnung, 7f Hinweis) siehe ``_abstimmungen_vorsteuer``.
+Auch die Berichtigungsbeine eines Vorsteuer-Jahresausgleichs (Stufe 5c-4b; ``vorsteuer_ausgleich`` statt ``eingangsrechnung``, Buchungsdatum 31.12.)
+tragen den Schluessel ``vorsteuer`` und gehen in Kz 66 ein; ihr Aufwandsbein zaehlt nicht (7b/Herkunft 3 kennen sie als Nebenbuch, 7g stimmt sie ab).
+Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7g (nur 7a sperrt
+das Verbuchen; 7e/7g Warnung, 7f Hinweis) siehe ``_abstimmungen_vorsteuer``.
 
 Zeitliche Zuordnung (kein eigener Periodenschluessel): maßgeblich ist das Buchungsdatum — bei der
 Soll-Methode ``leistung_von`` der Sollstellung, bei der Ist-Methode Zahlungs- bzw. Verrechnungsdatum
@@ -163,7 +165,7 @@ class UStZeile:
 @dataclass(frozen=True)
 class UStAbstimmung:
     """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, nur bei verbuchter Voranmeldung; 7 = Vorsteuer,
-    Kennungen 7a-7f); ``status``: ok|warnung|fehler (7d und 7f sind reine Hinweise: Status ``ok``, Text beginnt mit
+    Kennungen 7a-7g); ``status``: ok|warnung|fehler (7d und 7f sind reine Hinweise: Status ``ok``, Text beginnt mit
     „Hinweis:“)."""
     nummer: int
     kennung: str
@@ -352,6 +354,7 @@ class _Summen:
     vorsteuer_ohne_rechnung_n: int = 0                  # Schluessel 'vorsteuer' ohne eingangsrechnung (Abstimmung 7b)
     vorsteuer_ohne_rechnung_betrag: Decimal = _NULL
     vorsteuer_je_rechnung: dict = field(default_factory=dict)   # rechnung_id -> Kz-66-Beitrag (Soll - Haben der 1576-Beine)
+    vorsteuer_je_ausgleich: dict = field(default_factory=dict)  # ausgleich_id -> Soll - Haben der 1576-Beine des Jahresausgleichs (7g)
     erloes_ohne_schluessel: Decimal = _NULL
     erloes_ohne_schluessel_n: int = 0
     unbekannter_schluessel_n: int = 0
@@ -387,6 +390,13 @@ def _eingangsrechnung_id(b):
     return b.storno_von.eingangsrechnung_id if b.storno_von_id is not None else None
 
 
+def _ausgleich_id(b):
+    """``vorsteuer_ausgleich`` der Buchung (Berichtigungsbein des Jahresausgleichs, Stufe 5c-4); eine Gegenbuchung ohne eigene erbt sie."""
+    if b.vorsteuer_ausgleich_id is not None:
+        return b.vorsteuer_ausgleich_id
+    return b.storno_von.vorsteuer_ausgleich_id if b.storno_von_id is not None else None
+
+
 def _hat_nebenbuch_bezug(b) -> bool:
     if b.miet_sollstellung_id or b.miet_zahlung_id:
         return True
@@ -413,20 +423,24 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
         ust_beine = [(v, k) for v, k in beine if k.kontonummer in ust_konten]
         vorsteuer_beine = [(v, k) for v, k in beine if k.kontonummer == KONTO_VORSTEUER]
         rechnung_id = _eingangsrechnung_id(b) if kz == STEUER_KZ_VORSTEUER else None
+        ausgleich_id = _ausgleich_id(b) if kz == STEUER_KZ_VORSTEUER and rechnung_id is None else None
         for v, _k in vorsteuer_beine:
             s.vorsteuer_1576 += v * b.betrag
             if kz == STEUER_KZ_VORSTEUER:
                 s.vorsteuer_mit_schluessel += v * b.betrag
                 if rechnung_id is not None:
                     s.vorsteuer_je_rechnung[rechnung_id] = s.vorsteuer_je_rechnung.get(rechnung_id, _NULL) - v * b.betrag
+                elif ausgleich_id is not None:
+                    s.vorsteuer_je_ausgleich[ausgleich_id] = s.vorsteuer_je_ausgleich.get(ausgleich_id, _NULL) - v * b.betrag
         if vorsteuer_beine and kz != STEUER_KZ_VORSTEUER:
             s.vorsteuer_ohne_schluessel_n += 1
-        if kz == STEUER_KZ_VORSTEUER and rechnung_id is None:
+        if kz == STEUER_KZ_VORSTEUER and rechnung_id is None and ausgleich_id is None:
             s.vorsteuer_ohne_rechnung_n += 1
             s.vorsteuer_ohne_rechnung_betrag += b.betrag
         if kz not in _BEKANNTE_SCHLUESSEL:
             s.unbekannter_schluessel_n += 1
-        bezug = _hat_nebenbuch_bezug(b) or rechnung_id is not None     # Vorsteuer-Bein einer Eingangsrechnung = Nebenbuch
+        # Vorsteuer-Bein einer Eingangsrechnung bzw. Berichtigungsbein eines Jahresausgleichs = Nebenbuch
+        bezug = _hat_nebenbuch_bezug(b) or rechnung_id is not None or ausgleich_id is not None
         if kz and not bezug:
             s.fremd_n += 1
             s.fremd_betrag += b.betrag
@@ -993,12 +1007,13 @@ def _abstimmung_7e_quote(objekte, von: date, bis: date) -> UStAbstimmung:
 
 
 def _jahresausgleich_offen(objekt, jahr: int) -> bool:
-    """True, wenn fuer (Objekt, Jahr) der Jahresausgleich der anteiligen Vorsteuer noch nicht verbucht ist.
+    """True, wenn fuer (Objekt, Jahr) der Jahresausgleich der anteiligen Vorsteuer noch nicht verbucht ist (Stufe 5c-4b).
 
-    TODO 5c-4: sobald es den Jahresausgleich gibt, hier auf einen bereits verbuchten Ausgleich pruefen (dann False). Bis dahin gilt
-    er fuer jedes Jahr mit anteiligen Rechnungen als offen. Der Aufrufer (7f) prueft nur, ob solche Rechnungen existieren.
-    """
-    return True
+    Offen = es gibt keinen verbuchten (nicht stornierten) ``VorsteuerAusgleich`` zu (Objekt, Jahr). Ein Nullausgleich schliesst das Jahr
+    ebenfalls. Der Aufrufer (7f) prueft nur, ob anteilige Rechnungen (Freigabe oder Skonto-Zahlung) im Jahr existieren."""
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    return not VorsteuerAusgleich.objects.filter(objekt=objekt, jahr=jahr, status='verbucht').exists()
 
 
 def _ausgleichs_jahr_grenze(von: date, bis: date) -> int:
@@ -1007,36 +1022,107 @@ def _ausgleichs_jahr_grenze(von: date, bis: date) -> int:
     return bis.year if bis.month == 12 else von.year - 1
 
 
+def _anteilig_skonto_nachlaeufer(objekte, jahr_bis: int):
+    """Freigegebene (nicht stornierte) Rechnungen 'anteilig' mit genutztem Skonto, deren Zahlungsjahr bis ``jahr_bis`` reicht UND vom Jahr
+    der Freigabe abweicht (Nachlaeufer: die Skonto-Korrektur gehoert zum Ausgleich des Zahlungsjahres). Gutschriften haben kein Skonto."""
+    from apps.rechnungen.models import Rechnung
+    from apps.rechnungen.services.vorsteuer_service import KZ_ANTEILIG
+
+    qs = (
+        Rechnung.objects.filter(
+            objekt__in=objekte, vorsteuer_kz=KZ_ANTEILIG, op_buchung__isnull=False, skonto_genutzt=True, ist_gutschrift=False,
+            kreditor_op__zahlung_buchung__buchungsdatum__year__lte=jahr_bis,
+        )
+        .exclude(status='storniert').select_related('objekt', 'op_buchung', 'kreditor_op__zahlung_buchung')
+        .order_by('rechnungsnummer', 'id')
+    )
+    return [r for r in qs if r.kreditor_op.zahlung_buchung.buchungsdatum.year != r.op_buchung.buchungsdatum.year]
+
+
+def _gruppen_7f(objekte, von: date, bis: date) -> dict:
+    """(Jahr, Objektbezeichnung) -> [Objekt, Anzahl Freigaben, abgezogene Vorsteuer, Anzahl Nachlaeufer-Skonti]."""
+    grenze = _ausgleichs_jahr_grenze(von, bis)
+    gruppen: dict = {}
+    for r in _anteilig_rechnungen(objekte, von, bis, jahr_bis=grenze):
+        gruppe = gruppen.setdefault((r.op_buchung.buchungsdatum.year, r.objekt.bezeichnung), [r.objekt, 0, _NULL, 0])
+        gruppe[1] += 1
+        gruppe[2] += -r.vorsteuer_betrag if r.ist_gutschrift else r.vorsteuer_betrag
+    for r in _anteilig_skonto_nachlaeufer(objekte, grenze):
+        gruppe = gruppen.setdefault((r.kreditor_op.zahlung_buchung.buchungsdatum.year, r.objekt.bezeichnung), [r.objekt, 0, _NULL, 0])
+        gruppe[3] += 1
+    return gruppen
+
+
+def _text_7f_gruppe(jahr: int, objekt, n: int, summe: Decimal, n_skonto: int) -> str:
+    teile = []
+    if n:
+        teile.append(f'{n} Rechnung(en), abgezogene Vorsteuer Σ {summe}')
+    if n_skonto:
+        teile.append(f'{n_skonto} Skonto-Zahlung(en) zu Rechnungen früherer Jahre')
+    return f'{jahr}: {objekt.bezeichnung} ({", ".join(teile)})'
+
+
 def _abstimmung_7f_jahresausgleich(objekte, von: date, bis: date) -> UStAbstimmung:
     """(7f) HINWEIS (Status bleibt ok, sperrt nichts): Jahresausgleich der anteiligen Vorsteuer noch offen.
 
-    Im letzten Zeitraum eines Kalenderjahres und in jedem spaeteren Zeitraum fuer jedes Jahr J (Freigabe-Buchungsdatum), in dem
-    anteilige Rechnungen freigegeben wurden und ``_jahresausgleich_offen`` gilt.
+    Im letzten Zeitraum eines Kalenderjahres und in jedem spaeteren Zeitraum fuer jedes Jahr J, in dem anteilige Rechnungen freigegeben
+    wurden (Freigabe-Buchungsdatum) ODER Skonto-Zahlungen zu Rechnungen frueherer Jahre liegen (Zahlungsdatum; Nachlaeufer) und
+    ``_jahresausgleich_offen`` gilt (kein verbuchter Ausgleich zu Objekt und Jahr).
     """
     titel = 'Jahresausgleich der anteiligen Vorsteuer'
-    gruppen: dict = {}
-    for r in _anteilig_rechnungen(objekte, von, bis, jahr_bis=_ausgleichs_jahr_grenze(von, bis)):
-        gruppe = gruppen.setdefault((r.op_buchung.buchungsdatum.year, r.objekt.bezeichnung), [r.objekt, 0, _NULL])
-        gruppe[1] += 1
-        gruppe[2] += -r.vorsteuer_betrag if r.ist_gutschrift else r.vorsteuer_betrag
+    gruppen = _gruppen_7f(objekte, von, bis)
     offen_gruppen = [(jahr, g) for (jahr, _name), g in sorted(gruppen.items()) if _jahresausgleich_offen(g[0], jahr)]
-    offen = [f'{jahr}: {objekt.bezeichnung} ({n} Rechnung(en), abgezogene Vorsteuer Σ {summe})' for jahr, (objekt, n, summe) in offen_gruppen]
+    offen = [_text_7f_gruppe(jahr, objekt, n, summe, n_skonto) for jahr, (objekt, n, summe, n_skonto) in offen_gruppen]
     if not offen:
         return UStAbstimmung(7, '7f', titel, STATUS_OK, 'Kein Jahresausgleich der anteiligen Vorsteuer offen (oder noch nicht fällig).')
     jahre = ', '.join(str(j) for j in sorted({jahr for jahr, _g in offen_gruppen}))
     return UStAbstimmung(
         7, '7f', titel, STATUS_OK,
-        f'Hinweis: Jahresausgleich für {jahre} noch offen (Stufe 5c-4): {_gekuerzt(offen)}. Die Vorsteuer wurde mit der vorläufigen '
+        f'Hinweis: Jahresausgleich für {jahre} noch offen: {_gekuerzt(offen)}. Die Vorsteuer wurde mit der vorläufigen '
         'Quote abgezogen; die Berichtigung nach der endgültigen Quote erfolgt über den Jahresausgleich.',
     )
 
 
+def _abstimmung_7g_ausgleich(summen: _Summen) -> UStAbstimmung:
+    """(7g) WARNUNG (sperrt nichts): je Jahresausgleich mit Beinen im Zeitraum die Summe der 1576-Beine im Hauptbuch (Soll minus Haben)
+    gegen die Summe der Differenzen seiner Positionen (Nebenbuch). Bei einem stornierten Ausgleich ist die Erwartung 0 (Original und
+    Gegenbuchung saldieren sich)."""
+    from django.db.models import Sum
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    titel = 'Vorsteuer-Jahresausgleich: Beine (Hauptbuch) gegen Nebenbuch'
+    ausgleiche = list(
+        VorsteuerAusgleich.objects.filter(pk__in=list(summen.vorsteuer_je_ausgleich))
+        .annotate(summe_positionen=Sum('positionen__differenz')).order_by('jahr', 'erstellt_am')
+    )
+    if not ausgleiche:
+        return UStAbstimmung(7, '7g', titel, STATUS_OK, 'Keine Berichtigungsbuchungen eines Vorsteuer-Jahresausgleichs im Zeitraum.', _NULL)
+    abweichungen, summe_diff = [], _NULL
+    for a in ausgleiche:
+        ist = summen.vorsteuer_je_ausgleich.get(a.pk, _NULL)
+        erwartet = _NULL if a.status == 'storniert' else (a.summe_positionen or _NULL)
+        if ist != erwartet:
+            summe_diff += ist - erwartet
+            abweichungen.append(f'Ausgleich {a.jahr} ({a.get_status_display()}): Hauptbuch {ist}, Nebenbuch {erwartet}')
+    if abweichungen:
+        return UStAbstimmung(
+            7, '7g', titel, STATUS_WARNUNG,
+            f'{len(abweichungen)} von {len(ausgleiche)} Jahresausgleich(en) weichen ab: ' + '; '.join(abweichungen) + '.', summe_diff,
+        )
+    return UStAbstimmung(
+        7, '7g', titel, STATUS_OK,
+        f'{len(ausgleiche)} Jahresausgleich(e) mit Beinen im Zeitraum: Summe der {KONTO_VORSTEUER}-Beine = Summe der Differenzen '
+        '(stornierte: 0).', _NULL,
+    )
+
+
 def _abstimmungen_vorsteuer(objekte, von: date, bis: date, summen: _Summen) -> list:
-    """Abstimmung 7 (7a-7f). Nur 7a (Fehler) sperrt das Verbuchen; 7e ist eine Warnung, 7d/7f reine Hinweise."""
+    """Abstimmung 7 (7a-7g). Nur 7a (Fehler) sperrt das Verbuchen; 7e/7g sind Warnungen, 7d/7f reine Hinweise."""
     return [
         _abstimmung_7a_bewegung(summen), _abstimmung_7b_ohne_rechnung(summen),
         _abstimmung_7c_nebenbuch(objekte, von, bis, summen), _abstimmung_7d_ausgaenge(objekte, von, bis),
         _abstimmung_7e_quote(objekte, von, bis), _abstimmung_7f_jahresausgleich(objekte, von, bis),
+        _abstimmung_7g_ausgleich(summen),
     ]
 
 

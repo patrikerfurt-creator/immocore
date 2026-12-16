@@ -5,6 +5,7 @@ Migrationen 0081/0082, Buchungsart 047, Read-only-Feld im Buchungs-Serializer.
 import importlib
 from datetime import date
 from io import StringIO
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.core.exceptions import ValidationError
@@ -56,7 +57,10 @@ class BuchungConstraintTest(ModellBasis):
         self.verletzt('ck_buchung_vorsteuer_herkunft', self.buchung, steuer_kz='vorsteuer', ust_satz=D('19.00'))
 
     def test_vorsteuer_mit_rechnung_oder_mit_ausgleich_ist_zulaessig(self):
-        self.buchung(steuer_kz='vorsteuer', ust_satz=D('19.00'), eingangsrechnung=self.r)
+        # Geprueft wird nur der DB-Constraint; das Netz in Buchung.save (5c-4b: keine Rechnungs-Vorsteuer im Ausgleichsjahr) ist hier
+        # abgeschaltet, weil setUp einen verbuchten Ausgleich 2027 anlegt (das Netz selbst: test_vorsteuer_ausgleich_sperren).
+        with mock.patch('apps.buchhaltung.services.ust_voranmeldung_sperre_service.pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr'):
+            self.buchung(steuer_kz='vorsteuer', ust_satz=D('19.00'), eingangsrechnung=self.r)
         b = self.buchung(steuer_kz='vorsteuer', ust_satz=D('19.00'), vorsteuer_ausgleich=self.ausgleich)
         self.assertEqual(list(self.ausgleich.buchungen.all()), [b])
 

@@ -10,9 +10,14 @@ Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Servic
 * ``pruefe_buchung_nicht_ust_finanzamt_zahlung``  dasselbe fuer Buchungen einer Finanzamt-Zahlung (Stufe 5a-2b).
 * ``pruefe_buchung_nicht_eingangsrechnung``  dasselbe fuer Buchungen einer Eingangsrechnung mit Vorsteuer (Stufe 5b-1b):
                                           nur ueber die Rechnung bearbeiten/stornieren.
+* ``pruefe_buchung_nicht_vorsteuer_ausgleich``  dasselbe fuer die Berichtigungsbuchungen eines Vorsteuer-Jahresausgleichs
+                                          (Stufe 5c-4b): nur ueber den Jahresausgleich stornieren.
+* ``pruefe_kein_aktiver_ausgleich``       Guard der Buchungspfade einer 'anteilig'-Rechnung (Freigabe, Skonto-Zahlung, Freigabe-Storno):
+                                          im Jahr eines verbuchten Jahresausgleichs (Objekt, Jahr) gesperrt (Stufe 5c-4b).
+* ``pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr``  zweites Netz in ``Buchung.save`` (Neuanlage) fuer denselben Fall.
 * ``pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto``  F9 (Stufe 5b-2): die manuelle Journalbuchung bebucht 1576 in
                                           ZH/SEV weder im Soll noch im Haben (nur Eingangsrechnungen mit Vorsteuer).
-                                          ``pruefe_buchung_nicht_ust_verrechnung`` ruft alle drei Guards (die vier Aufrufstellen
+                                          ``pruefe_buchung_nicht_ust_verrechnung`` ruft die vier Guards (die vier Aufrufstellen
                                           in ``BuchungViewSet`` bleiben damit unveraendert).
 * ``pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten``  F9 + Sperre 1780: wie oben, zusaetzlich das
                                           Finanzamt-Verrechnungskonto 1780 (nur ueber Voranmeldung und Finanzamt-Zahlung).
@@ -47,6 +52,10 @@ MSG_BUCHUNG_UST_FINANZAMT_ZAHLUNG = (
 )
 MSG_BUCHUNG_EINGANGSRECHNUNG = (
     'Buchung gehört zu einer Eingangsrechnung mit Vorsteuer; nur über die Rechnung bearbeiten/stornieren.'
+)
+MSG_BUCHUNG_VORSTEUER_AUSGLEICH = (
+    'Berichtigungsbuchung eines Vorsteuer-Jahresausgleichs (§ 15 Abs. 4 UStG); nur über den Jahresausgleich stornieren '
+    '(Ausgleich stornieren, danach neu verbuchen).'
 )
 MSG_MANUELL_1576_GESPERRT = (
     '1576 wird nur über Eingangsrechnungen mit Vorsteuer bebucht — in Zinshaus-/SEV-Objekten nicht über die '
@@ -141,11 +150,64 @@ def pruefe_buchung_nicht_eingangsrechnung(buchung) -> None:
         raise ValidationError(MSG_BUCHUNG_EINGANGSRECHNUNG)
 
 
+def pruefe_buchung_nicht_vorsteuer_ausgleich(buchung) -> None:
+    """Lehnt die Berichtigungsbuchungen eines Vorsteuer-Jahresausgleichs ab (Stufe 5c-4b): beide Beine des Ausgleichs und deren
+    Storno-Gegenbuchungen tragen ``vorsteuer_ausgleich`` (und nie ``eingangsrechnung``).
+
+    Gilt fuer generischen Storno, neu_buchen, PUT/PATCH/DELETE; stornieren geht nur ueber ``storniere_ausgleich``. Die Storno-Services
+    selbst buchen ueber ``Buchung.objects.create`` und rufen diesen Guard nicht auf."""
+    if getattr(buchung, 'vorsteuer_ausgleich_id', None):
+        raise ValidationError(MSG_BUCHUNG_VORSTEUER_AUSGLEICH)
+
+
 def pruefe_buchung_nicht_ust_verrechnung(buchung) -> None:
-    """Alle Guards: Verrechnungsbuchung einer Voranmeldung, Buchung einer Finanzamt-Zahlung, Buchung einer Eingangsrechnung."""
+    """Alle Guards: Verrechnungsbuchung einer Voranmeldung, Buchung einer Finanzamt-Zahlung, Buchung einer Eingangsrechnung,
+    Berichtigungsbuchung eines Vorsteuer-Jahresausgleichs."""
     pruefe_buchung_nicht_ust_voranmeldung(buchung)
     pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung)
     pruefe_buchung_nicht_eingangsrechnung(buchung)
+    pruefe_buchung_nicht_vorsteuer_ausgleich(buchung)
+
+
+def pruefe_kein_aktiver_ausgleich(objekt_id, datum, was: str) -> None:
+    """Wirft ``ValidationError`` (REST 400), wenn fuer (Objekt, Jahr von ``datum``) ein VERBUCHTER Vorsteuer-Jahresausgleich existiert.
+
+    Gemeinsamer Guard der Buchungspfade einer Rechnung mit ``vorsteuer_kz='anteilig'`` (Stufe 5c-4b): Freigabe, Zahlung mit Skonto und
+    Storno der Freigabe wuerden sonst Vorsteuer in ein bereits ausgeglichenes Jahr buchen. ``was`` benennt den Vorgang fuer die
+    Meldung. Der Aufrufer ruft ihn NUR fuer 'anteilig' auf; ohne verbuchten Ausgleich (Normalfall) aendert sich nichts."""
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    if objekt_id is None or datum is None:
+        return
+    ausgleich = VorsteuerAusgleich.objects.filter(objekt_id=objekt_id, jahr=datum.year, status='verbucht').first()
+    if ausgleich is None:
+        return
+    raise ValidationError(
+        f'{was} ist nicht möglich: Für {ausgleich.jahr} ist ein Vorsteuer-Jahresausgleich verbucht und das Buchungsdatum '
+        f'{datum:%d.%m.%Y} liegt in diesem Jahr. Weg: Ausgleich {ausgleich.jahr} stornieren → Vorgang durchführen → '
+        f'Ausgleich {ausgleich.jahr} neu verbuchen.'
+    )
+
+
+def pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr(buchung) -> None:
+    """Zweites Netz (Stufe 5c-4b), aufgerufen aus ``Buchung.save`` bei NEUANLAGE und aus ``BuchungQuerySet.bulk_create``: eine Vorsteuer-Buchung einer 'anteilig'-Rechnung
+    (``steuer_kz='vorsteuer'``, ``eingangsrechnung`` gesetzt, kein ``vorsteuer_ausgleich``) im Jahr eines verbuchten Jahresausgleichs
+    wird abgelehnt.
+
+    Der Service-Guard (``pruefe_kein_aktiver_ausgleich`` in Freigabe/Zahlung/Storno) ist der primaere Schutz. BEKANNTE LUECKE: bei
+    Quote 0 gibt es kein 1576-Bein, also keine Buchung, die dieses Netz fassen koennte — dort schuetzt nur der Service-Guard der
+    Freigabe. Ohne Steuerschluessel 'vorsteuer' oder ohne Rechnung kehrt die Funktion sofort zurueck (keine Abfrage); fuer Vorsteuer-Buchungen
+    einer Rechnung wird deren Kennzeichen gelesen (``buchung.eingangsrechnung``: bei den Services bereits geladen, sonst EINE Abfrage) und
+    nur bei 'anteilig' der Ausgleich abgefragt — 'voll'/WEG verursachen also keine Ausgleichs-Abfrage."""
+    if (buchung.steuer_kz or '') != 'vorsteuer' or buchung.eingangsrechnung_id is None:
+        return
+    if buchung.vorsteuer_ausgleich_id is not None or buchung.objekt_id is None or buchung.buchungsdatum is None:
+        return
+    # Das Kennzeichen kommt von der Rechnung, auf die die Buchung zeigt (bei der Freigabe ist es nur am uebergebenen Objekt gesetzt,
+    # in der Datenbank steht bis zum Speichern am Ende der Freigabe noch der Entwurfswert).
+    if buchung.eingangsrechnung.vorsteuer_kz != 'anteilig':
+        return
+    pruefe_kein_aktiver_ausgleich(buchung.objekt_id, buchung.buchungsdatum, 'Die Buchung der anteiligen Vorsteuer')
 
 
 def pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto(objekt, soll_konto, haben_konto) -> None:

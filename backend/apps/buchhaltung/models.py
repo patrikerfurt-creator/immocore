@@ -97,16 +97,20 @@ class Buchungsart(models.Model):
 # ---------------------------------------------------------------------------
 
 class BuchungQuerySet(models.QuerySet):
-    """``bulk_create`` umgeht ``Buchung.save`` — die USt-Zeitraumsperre (Stufe 5a-2) gilt hier ebenfalls.
+    """``bulk_create`` umgeht ``Buchung.save`` — die USt-Zeitraumsperre (Stufe 5a-2) und das Netz des Vorsteuer-Jahresausgleichs
+    (Stufe 5c-4b) gelten hier ebenfalls.
 
-    (Im Code wird Buchung nirgends per bulk_create angelegt; die Pruefung haelt den Pfad trotzdem dicht.)
+    (Im Code wird Buchung nirgends per bulk_create angelegt; die Pruefungen halten den Pfad trotzdem dicht.)
     """
 
     def bulk_create(self, objs, *args, **kwargs):
-        from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_ust_zeitraum_offen
+        from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
+            pruefe_ust_zeitraum_offen, pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr,
+        )
         objs = list(objs)
         for buchung in objs:
             pruefe_ust_zeitraum_offen(buchung)
+            pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr(buchung)      # frueher Return ohne steuer_kz 'vorsteuer' (keine Abfrage)
         return super().bulk_create(objs, *args, **kwargs)
 
 
@@ -274,6 +278,11 @@ class Buchung(models.Model):
         if self._state.adding or self.status == 'entwurf':
             from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_ust_zeitraum_offen
             pruefe_ust_zeitraum_offen(self)
+        # Zweites Netz des Vorsteuer-Jahresausgleichs (Stufe 5c-4b): Neuanlage einer Vorsteuer-Buchung einer 'anteilig'-Rechnung
+        # im Jahr eines verbuchten Ausgleichs (Service-Guards sind primaer; bei Quote 0 gibt es kein 1576-Bein -> Luecke).
+        if self._state.adding:
+            from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr
+            pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr(self)
         super().save(*args, **kwargs)
 
     def _konten_ins_buchungsjahr(self, felder=('soll_konto', 'haben_konto')):
@@ -3143,7 +3152,7 @@ class VorsteuerAusgleich(models.Model):
     auf die endgueltige Quote aus: je Bruendel (Aufwandskonto x Steuersatz) EINE Buchung 1576 <-> Aufwandskonto zum 31.12. des Jahres
     (``Buchung.vorsteuer_ausgleich``). Nach der Anlage aendern sich nur Status und Storno-Felder; Storno = Gegenbuchungen, der
     Ausgleich bleibt als ``storniert`` stehen (``ersetzt`` verweist bei einer Neuverbuchung auf den Vorgaenger). ``ergebnis`` ist der
-    Snapshot der Vorschau (Buendel, Hinweise). Stufe 5c-4a: Modell und reine Berechnung; Verbuchen/Storno folgen mit 5c-4b.
+    Snapshot der Vorschau (Buendel, Hinweise). Stufe 5c-4a: Modell und reine Berechnung; 5c-4b: Verbuchen/Storno (Service).
     Logik: ``services/vorsteuer_ausgleich_service``.
     """
     STATUS_CHOICES = [

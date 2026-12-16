@@ -58,8 +58,17 @@ def _pruefe_grund(grund) -> str:
     return grund
 
 
+def _sperre_objekt(objekt_id) -> None:
+    """Objektzeile sperren (FOR NO KEY UPDATE) — dieselbe Sperre in derselben Reihenfolge (Objekt, dann Rechnung) wie
+    ``verbuche_ausgleich``, die Voranmeldung und die Schluessel. Damit sieht ``_pruefe_kein_jahresausgleich`` einen parallel
+    verbuchten Ausgleich (Stufe 5c-4b); gilt fuer 'voll' und 'anteilig' gleichermassen, an den Buchungen aendert sich nichts."""
+    from apps.objekte.models import Objekt
+
+    Objekt.objects.select_for_update(no_key=True).get(pk=objekt_id)
+
+
 def _frische_rechnung(rechnung):
-    """Rechnung unter Zeilensperre neu lesen (nur die Rechnungszeile wird gesperrt)."""
+    """Rechnung unter Zeilensperre neu lesen (nur die Rechnungszeile wird gesperrt; die Objektzeile sperrt der Aufrufer vorher)."""
     from apps.rechnungen.models import Rechnung
 
     return (
@@ -85,12 +94,16 @@ def _pruefe_stornierbar(rechnung) -> None:
 
 
 def _pruefe_kein_jahresausgleich(rechnung) -> None:
-    """Hook fuer den Jahresausgleich der Vorsteuer-Quote (Stufe 5c-4): ein Storno ist gesperrt, wenn das Freigabejahr der
-    'anteilig'-Rechnung bereits einen verbuchten Jahresausgleich hat.
+    """Jahresausgleich der Vorsteuer-Quote (Stufe 5c-4b): der Storno der Freigabe einer 'anteilig'-Rechnung ist gesperrt, wenn das
+    Freigabejahr (Datum der OP-Buchung) einen VERBUCHTEN Jahresausgleich hat. Weg: Ausgleich stornieren, Rechnung stornieren, Ausgleich
+    neu verbuchen. Fuer 'voll' und alle anderen Rechnungen aendert sich nichts."""
+    if rechnung.vorsteuer_kz != 'anteilig' or rechnung.op_buchung_id is None:
+        return
+    from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_kein_aktiver_ausgleich
 
-    TODO 5c-4: pruefen und ``ValidationError`` werfen, sobald es das Modell des Jahresausgleichs gibt. In 5c-2 gibt es noch
-    keinen Jahresausgleich; die Funktion prueft deshalb bewusst nichts."""
-    return None
+    pruefe_kein_aktiver_ausgleich(
+        rechnung.objekt_id, rechnung.op_buchung.buchungsdatum, 'Der Storno der Freigabe einer Rechnung mit „Vorsteuer anteilig“',
+    )
 
 
 def _pruefe_op(rechnung):
@@ -216,7 +229,7 @@ def storniere_rechnung_freigabe(rechnung, grund, user):
     """Storniert die Freigabe einer unbezahlten Rechnung mit Vorsteuerabzug ('voll' oder 'anteilig').
 
     Ablauf (alles in EINER Transaktion; jeder Fehler hinterlaesst nichts):
-      1. Grund Pflicht; Rechnung unter Zeilensperre frisch lesen.
+      1. Grund Pflicht; Objektzeile sperren, dann Rechnung unter Zeilensperre frisch lesen.
       2. Zustandspruefungen (bereits storniert -> ``RechnungStornoKonflikt``; ohne Vorsteuerabzug / bezahlt / falscher Status ->
          ``ValidationError``), Kreditor-OP unberuehrt offen, nur Phase-1-Beine vorhanden.
       3. Je Bein: Wirtschaftsjahr des ORIGINALDATUMS offen, Konten strikt in diesem Wirtschaftsjahr, Zeitraum nicht per
@@ -228,6 +241,7 @@ def storniere_rechnung_freigabe(rechnung, grund, user):
     from apps.rechnungen.models import Verarbeitungslog
 
     grund = _pruefe_grund(grund)
+    _sperre_objekt(rechnung.objekt_id)                    # VOR der Rechnungszeile: Reihenfolge Objekt -> Rechnung (Jahresausgleich-Race)
     frisch = _frische_rechnung(rechnung)
     _pruefe_stornierbar(frisch)
     _pruefe_kein_jahresausgleich(frisch)

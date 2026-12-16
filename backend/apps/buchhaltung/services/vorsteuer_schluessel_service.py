@@ -497,6 +497,24 @@ def _sperre_objekt(objekt_id):
     return Objekt.objects.select_for_update(no_key=True).get(pk=objekt_id)
 
 
+def _pruefe_kein_aktiver_ausgleich(objekt, jahr: int, art: str, ersetzen: bool) -> None:
+    """Jahresausgleich (Stufe 5c-4b): der ENDGUELTIGE Schluessel (Objekt, Jahr) ist die Grundlage eines verbuchten Jahresausgleichs und
+    deshalb bei verbuchtem Ausgleich weder ersetzbar noch stornierbar (``VorsteuerSchluesselKonflikt``, REST 409). Der vorlaeufige
+    Schluessel bleibt frei aenderbar (bereits freigegebene Rechnungen behalten ihren Snapshot).
+    Aufruf nach dem Sperren der Objektzeile (serialisiert gegen das Verbuchen/Stornieren des Ausgleichs)."""
+    if art != 'endgueltig':
+        return
+    from apps.buchhaltung.services.vorsteuer_ausgleich_service import aktiver_ausgleich
+
+    ausgleich = aktiver_ausgleich(objekt, jahr)
+    if ausgleich is not None:
+        was, weg = ('ersetzt', 'neu feststellen') if ersetzen else ('storniert', 'stornieren')
+        raise VorsteuerSchluesselKonflikt(
+            f'Der endgültige Schlüssel {jahr} kann nicht {was} werden: Für {jahr} ist ein Vorsteuer-Jahresausgleich verbucht '
+            f'(Quote {ausgleich.quote_endgueltig} %). Weg: Ausgleich {jahr} stornieren → Schlüssel {weg} → Ausgleich {jahr} neu verbuchen.'
+        )
+
+
 @transaction.atomic
 def stelle_schluessel_fest(objekt, jahr: int, art: str, methode: str, user, quote=None, begruendung: str = '',
                            stichtag: Optional[date] = None):
@@ -508,6 +526,8 @@ def stelle_schluessel_fest(objekt, jahr: int, art: str, methode: str, user, quot
       ``begruendung`` mindestens 20 Zeichen (nach strip).
     * ``art='endgueltig'`` nur fuer abgelaufene Jahre; Jahr 2000..2100; Objekt ZH/SEV mit Umsatzsteuer.
     * Flag ``VORSTEUER_ANTEILIG_AKTIV`` AUS: nur Quote 0,00 (jede Art/Herkunft), sonst ``ValidationError``.
+    Ersetzen eines endgueltigen Schluessels (Objekt, Jahr) ist bei verbuchtem Jahresausgleich gesperrt (``VorsteuerSchluesselKonflikt``,
+    Stufe 5c-4b); der vorlaeufige Schluessel bleibt ersetzbar.
     ``stichtag`` wirkt nur bei der Prognose (Default ``standard_stichtag``: heute, auf das Jahr begrenzt). Keine Buchungswirkung. Rueckgabe: der neue Schluessel.
     """
     from apps.buchhaltung.models import VorsteuerSchluessel
@@ -519,6 +539,7 @@ def stelle_schluessel_fest(objekt, jahr: int, art: str, methode: str, user, quot
     hindernisse = feststellung_hindernisse(objekt, jahr, art)
     if hindernisse:
         raise ValidationError(' '.join(hindernisse))
+    _pruefe_kein_aktiver_ausgleich(objekt, jahr, art, ersetzen=True)
 
     if methode == METHODE_AUTO:
         berechnung = _auto_berechnung(objekt, jahr, art, quote, stichtag)
@@ -571,18 +592,20 @@ def _pruefe_keine_rechnung_verweist(schluessel) -> None:
 def storniere_schluessel(schluessel, grund: str, user):
     """Storniert einen AKTIVEN Schluessel (Pflichtgrund). Der Vorgaenger bleibt ``ersetzt`` (keine Reaktivierung).
 
-    Nicht (mehr) aktiv -> ``VorsteuerSchluesselKonflikt`` (REST 409). Keine Buchungswirkung."""
+    Nicht (mehr) aktiv -> ``VorsteuerSchluesselKonflikt`` (REST 409); ebenso ein endgueltiger Schluessel, auf dem ein verbuchter Jahresausgleich
+    beruht (Stufe 5c-4b). Keine Buchungswirkung."""
     from apps.buchhaltung.models import VorsteuerSchluessel
 
     grund = grund.strip() if isinstance(grund, str) else ''
     if not grund:
         raise ValidationError('Für das Storno ist eine Begründung erforderlich.')
-    _sperre_objekt(schluessel.objekt_id)
+    objekt = _sperre_objekt(schluessel.objekt_id)
     aktuell = VorsteuerSchluessel.objects.select_for_update().get(pk=schluessel.pk)
     if aktuell.status != STATUS_AKTIV:
         raise VorsteuerSchluesselKonflikt(
             f'Der Schlüssel ist nicht aktiv (Status „{aktuell.status}“) und kann nicht storniert werden.'
         )
+    _pruefe_kein_aktiver_ausgleich(objekt, aktuell.jahr, aktuell.art, ersetzen=False)
     _pruefe_keine_rechnung_verweist(aktuell)
     aktuell.status = STATUS_STORNIERT
     aktuell.storno_grund = grund

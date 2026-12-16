@@ -437,6 +437,24 @@ def rechnung_bezahlen(rechnung, buchungsdatum: date, gebucht_von):
     return buchung_aufwand, buchung_kreditor
 
 
+def _pruefe_skonto_ausserhalb_ausgleichsjahr(rechnung, buchungsdatum) -> None:
+    """Jahresausgleich (Stufe 5c-4b): eine Zahlung MIT Skonto korrigiert die Vorsteuer ('anteilig') und ist im Jahr eines verbuchten
+    Jahresausgleichs gesperrt; die Zahlung ohne Skonto bleibt erlaubt (kein 1576-Bein).
+
+    Die Objektzeile wird (wie beim Verbuchen des Ausgleichs, FOR NO KEY UPDATE) vorab gesperrt: eine parallele Verbuchung des Ausgleichs
+    und diese Zahlung laufen so nacheinander — die spaetere sieht die Buchungen der frueheren.
+
+    Die Sperre wird bis zum Ende der ÄUSSEREN Transaktion gehalten. ``rechnung_bezahlen`` und ``buche_camt_dbit_kreditor`` sind je
+    Rechnung/Umsatz ``@transaction.atomic`` (Sperre also bis zum Commit der jeweiligen Zahlung); ein aufrufender Stapel, der mehrere
+    Zahlungen in EINE aeussere Transaktion legt, haelt die Objektsperre bis zu deren Ende (Verbuchen/Voranmeldung/Schluessel desselben
+    Objekts warten dann). Im Produktivcode ruft heute kein Stapel mehrere Zahlungen in einer gemeinsamen Transaktion auf."""
+    from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_kein_aktiver_ausgleich
+    from apps.objekte.models import Objekt
+
+    Objekt.objects.select_for_update(no_key=True).get(pk=rechnung.objekt_id)
+    pruefe_kein_aktiver_ausgleich(rechnung.objekt_id, buchungsdatum, 'Die Zahlung mit Skonto einer Rechnung mit „Vorsteuer anteilig“')
+
+
 def _bezahle_mit_vorsteuer(rechnung, buchungsdatum, gebucht_von, konto_15900, konto_13600, kreditor_konto, wj,
                            belegnr, text, ref):
     """Phase 2 bei vorsteuer_kz='voll' (Stufe 5b-1a) und 'anteilig' (5c-2); läuft innerhalb der Transaktion von ``rechnung_bezahlen``.
@@ -471,6 +489,8 @@ def _bezahle_mit_vorsteuer(rechnung, buchungsdatum, gebucht_von, konto_15900, ko
     if not ist_gutschrift and skonto_anwendbar(rechnung, buchungsdatum):
         skonto = rechnung.skonto_betrag
     anteile = verteile_skonto(positionen, skonto) if skonto > 0 else []
+    if anteilig and skonto > 0:
+        _pruefe_skonto_ausserhalb_ausgleichsjahr(rechnung, buchungsdatum)
     if anteilig:
         if rechnung.vorsteuer_quote is None:
             raise ValidationError('Die Quote der Vorsteuer ist an der Rechnung nicht festgehalten — Zahlung nicht möglich.')

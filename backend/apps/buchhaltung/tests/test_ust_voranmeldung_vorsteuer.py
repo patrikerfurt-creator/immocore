@@ -173,7 +173,7 @@ class Kz66Test(_Basis):
         a = self.aus()
         zeile = [z for z in a.als_dict()['zeilen'] if z['kz'] == '66'][0]
         self.assertEqual((zeile['steuer'], zeile['bemessungsgrundlage']), (D('190.00'), None))
-        self.assertEqual({x['kennung'] for x in a.als_dict()['abstimmungen'] if x['nummer'] == 7}, {'7a', '7b', '7c', '7d', '7e', '7f'})
+        self.assertEqual({x['kennung'] for x in a.als_dict()['abstimmungen'] if x['nummer'] == 7}, {'7a', '7b', '7c', '7d', '7e', '7f', '7g'})
         csv_text = ust_voranmeldung_csv(a)
         kz66 = [z for z in csv_text.splitlines() if z.startswith('66;')]
         self.assertEqual(len(kz66), 1)
@@ -532,7 +532,7 @@ class Abstimmung7Test(_Basis):
     def test_abstimmung_nummer_7_mit_sechs_kennungen_nach_6(self):
         a = self.aus()
         self.assertEqual([(x.nummer, x.kennung) for x in a.abstimmungen if x.nummer == 7],
-                         [(7, '7a'), (7, '7b'), (7, '7c'), (7, '7d'), (7, '7e'), (7, '7f')])
+                         [(7, '7a'), (7, '7b'), (7, '7c'), (7, '7d'), (7, '7e'), (7, '7f'), (7, '7g')])
 
 
 # ===========================================================================================================

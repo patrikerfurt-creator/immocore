@@ -189,7 +189,7 @@ class Abstimmung7fTest(_Basis):
         f = self.abst(self.aus(DEZ_VON, DEZ_BIS), '7f')
         self.assertTrue(self.ist_hinweis(f), f.text)
         self.assertIn('Jahresausgleich für 2027 noch offen', f.text)
-        self.assertIn('Stufe 5c-4', f.text)
+        self.assertNotIn('Stufe 5c-4', f.text)                                  # 5c-4b: Platzhaltertext entfernt
         self.assertIn('1 Rechnung(en)', f.text)
         self.assertIn('76.00', f.text)
 
@@ -275,7 +275,7 @@ class SperreUndExportTest(_Basis):
         self.schluessel_feststellen('60.00')
         a = self.aus(DEZ_VON, DEZ_BIS)
         self.assertEqual([x['kennung'] for x in a.als_dict()['abstimmungen'] if x['nummer'] == 7],
-                         ['7a', '7b', '7c', '7d', '7e', '7f'])
+                         ['7a', '7b', '7c', '7d', '7e', '7f', '7g'])
         csv_text = ust_voranmeldung_csv(self.aus())
         self.assertIn('Abstimmung 7e;', csv_text)
         self.assertIn('Abstimmung 7f;', csv_text)

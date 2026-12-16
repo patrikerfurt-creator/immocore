@@ -1,13 +1,18 @@
 """
-Jahresausgleich der Vorsteuer-Aufteilung ZH/SEV (Stufe 5c-4a, § 15 Abs. 4 UStG) — RECHNUNG, VORSCHAU, HASH, HINDERNISSE. FINANZNAH.
+Jahresausgleich der Vorsteuer-Aufteilung ZH/SEV (Stufe 5c-4, § 15 Abs. 4 UStG) — RECHNUNG, VORSCHAU, HASH, HINDERNISSE (5c-4a),
+VERBUCHEN und STORNO (5c-4b). FINANZWIRKSAM.
 
-Dieses Modul bucht NICHTS (Verbuchen, Storno und die Guards in den Buchungspfaden folgen mit Stufe 5c-4b, REST mit 5c-4c). Es
-berechnet, was ein Jahresausgleich buchen wuerde, und sagt, ob er verbucht werden darf. Alle Funktionen sind rein lesend.
+Berechnung und Vorschau (``berechne_ausgleich``, ``vorschau``, ``aktiver_ausgleich``, Unveraenderlichkeit) sind rein lesend. Nur
+``verbuche_ausgleich`` und ``storniere_ausgleich`` buchen — atomar, auf ausdrueckliche Nutzeraktion (REST: Stufe 5c-4c). Die Guards in
+den Buchungspfaden (Freigabe, Skonto-Zahlung, Freigabe-Storno, Schluessel) rufen ``ust_voranmeldung_sperre_service`` bzw. den
+Schluessel-Service; die Sperre generischer Storno/PUT/DELETE auf Ausgleichsbeine liegt in ``pruefe_buchung_nicht_vorsteuer_ausgleich``.
 
 Aufbau (eine Funktion = eine Aufgabe):
 
 * ``berechne_ausgleich``     Positionen, Buendel und Summen eines Jahres (``AusgleichBerechnung``) — rein rechnerisch.
 * ``vorschau``               Berechnung + Hindernisse (H2-H12) + Hinweise + ``vorschau_hash`` (``AusgleichVorschau``).
+* ``verbuche_ausgleich``     bucht den Ausgleich (Ausgleich + Positionen + je Buendel != 0 EINE Buchung 1576 <-> Aufwandskonto zum 31.12.).
+* ``storniere_ausgleich``    Gegenbuchungen zum 31.12. (Soll/Haben vertauscht), Ausgleich 'storniert'; danach Neuverbuchung moeglich.
 * ``aktiver_ausgleich``      der verbuchte Ausgleich zu (Objekt, Jahr) oder None.
 * ``pruefe_ausgleich_unveraenderlich`` / ``pruefe_position_unveraenderlich`` / ``pruefe_*_update*`` / ``pruefe_nicht_loeschbar``
                              Unveraenderlichkeit (Aufruf aus Modell-``save``/QuerySet — expliziter Service-Aufruf, kein Signal).
@@ -33,6 +38,10 @@ Zahlungsbuchung Y ist. Endquote Q_end: Quote-Jahr J (Jahr des Schluessels der Re
 endgueltigen Schluessels (Objekt, Y); J < Y (Nachlaeufer: Skonto im Folgejahr) -> ``quote_endgueltig`` des aktiven Ausgleichs (Objekt, J).
 
 Das Flag ``VORSTEUER_ANTEILIG_AKTIV`` beeinflusst die Berechnung nicht (der Ausgleich muss nach dem Abschalten moeglich bleiben).
+Nullausgleich (alle Buendel-Differenzen 0): erzeugt KEINE Buchung (nur Ausgleich + Positionen, er schliesst das Jahr). Daher entfallen fuer
+ihn H10 (Zeitraum per Voranmeldung verbucht) und der Teil von H5 „Wirtschaftsjahr abgeschlossen“; ein fehlendes Wirtschaftsjahr bleibt
+Hindernis. Verbuchen, Storno und Neuverbuchung gehen bei verbuchter Q4-/Dezember-Voranmeldung und lassen sie unberuehrt. Die E5-Sperre
+(``UStZeitraumGesperrt``) gilt unveraendert OHNE Ausnahme fuer jede tatsaechliche Buchung.
 „Jahr abgelaufen“ (H2): ``jahr < heute.year``; ``heute`` kommt aus ``miet_sollstellung_service._heute`` (in Tests patchbar).
 """
 from __future__ import annotations
@@ -46,7 +55,9 @@ from typing import Optional
 
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.buchhaltung.services import miet_sollstellung_service as ss_service
 
@@ -57,6 +68,8 @@ _HUNDERT = D('100')
 
 ALGO_VERSION = '5c-4/1'
 KONTO_VORSTEUER = '1576'
+BA_AUSGLEICH = '047'             # VST-BER (Vorsteuerberichtigung § 15 Abs. 4 UStG)
+BA_STORNO = '098'                # STO
 STEUER_KZ_VORSTEUER = 'vorsteuer'
 BEWEGUNG_FREIGABE = 'freigabe'
 BEWEGUNG_SKONTO = 'skonto'
@@ -82,7 +95,7 @@ MSG_NICHT_LOESCHBAR = 'Vorsteuer-Jahresausgleiche und ihre Positionen werden nic
 
 
 class VorsteuerAusgleichKonflikt(ValidationError):
-    """Zustandskonflikt (Ausgleich bereits verbucht/storniert, veralteter Hash): REST 409 (Verbuchen/Storno: Stufe 5c-4b)."""
+    """Zustandskonflikt (Ausgleich bereits verbucht/storniert, veralteter Hash): REST 409."""
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +215,7 @@ class AusgleichVorschau:
     vorschau_hash: str
     hindernisse: tuple
     hinweise: tuple
+    hindernis_codes: tuple = ()            # parallel zu ``hindernisse`` ('H2'..'H12'); nicht Teil von ``als_dict``
 
     @property
     def verbuchbar(self) -> bool:
@@ -685,10 +699,12 @@ def _h4_kein_endschluessel(berechnung: AusgleichBerechnung) -> Optional[str]:
     return None
 
 
-def _h5_wirtschaftsjahr(wj, jahr: int) -> Optional[str]:
+def _h5_wirtschaftsjahr(wj, jahr: int, wird_gebucht: bool = True) -> Optional[str]:
+    """Ein fehlendes Wirtschaftsjahr ist immer ein Hindernis; ein ABGESCHLOSSENES nur, wenn tatsaechlich gebucht wird
+    (``wird_gebucht``: mindestens ein Buendel mit Differenz != 0) — ein Nullausgleich erzeugt keine Buchung."""
     if wj is None:
         return f'Für das Objekt existiert kein Wirtschaftsjahr {jahr}.'
-    if wj.status != 'offen':
+    if wird_gebucht and wj.status != 'offen':
         return f'Das Wirtschaftsjahr {jahr} ist abgeschlossen — in dieses Jahr kann nicht gebucht werden.'
     return None
 
@@ -765,18 +781,37 @@ def _h12_keine_rechnung(berechnung: AusgleichBerechnung) -> Optional[str]:
     return None
 
 
-def _hindernisse(objekt, berechnung: AusgleichBerechnung) -> list:
-    """H2-H12 in fester Reihenfolge (H3 ist hier nur ein Text; das Verbuchen wirft ``VorsteuerAusgleichKonflikt``)."""
+def _wird_gebucht(berechnung: AusgleichBerechnung) -> bool:
+    """True, wenn der Ausgleich mindestens eine Buchung erzeugt (ein Buendel mit Differenz != 0)."""
+    return any(b.differenz != 0 for b in berechnung.buendel)
+
+
+def _hindernisse_mit_code(objekt, berechnung: AusgleichBerechnung) -> list:
+    """H2-H12 in fester Reihenfolge als ``[(Code, Text)]`` (Code 'H2'..'H12'; H3 ist hier nur ein Text, das Verbuchen wirft
+    ``VorsteuerAusgleichKonflikt``).
+
+    Ein Nullausgleich (kein Buendel != 0) erzeugt KEINE Buchung: dann entfallen H10 (Voranmeldung verbucht) und der Teil von H5
+    „Wirtschaftsjahr abgeschlossen“ — es wird nichts in den Zeitraum gebucht, die Voranmeldung bleibt unberuehrt (E5 gilt weiter
+    ohne Ausnahme fuer jede Buchung). Ein fehlendes Wirtschaftsjahr bleibt ein Hindernis."""
     jahr = berechnung.jahr
     wj = _wirtschaftsjahr(objekt, jahr)
-    texte = [
-        _h2_jahr_abgelaufen(jahr), _h3_bereits_verbucht(objekt, jahr), _h4_kein_endschluessel(berechnung),
-        _h5_wirtschaftsjahr(wj, jahr), _h6_konten(wj, berechnung),
+    gebucht = _wird_gebucht(berechnung)
+    paare = [
+        ('H2', _h2_jahr_abgelaufen(jahr)), ('H3', _h3_bereits_verbucht(objekt, jahr)), ('H4', _h4_kein_endschluessel(berechnung)),
+        ('H5', _h5_wirtschaftsjahr(wj, jahr, gebucht)), ('H6', _h6_konten(wj, berechnung)),
     ]
-    texte += _h7_nachlaeufer(berechnung)
-    texte += [_h8_hauptbuch(berechnung), _h9_entwuerfe(objekt, jahr), _h10_voranmeldung(objekt, jahr), _h11_inkonsistent(berechnung),
-              _h12_keine_rechnung(berechnung)]
-    return [t for t in texte if t]
+    paare += [('H7', t) for t in _h7_nachlaeufer(berechnung)]
+    paare += [
+        ('H8', _h8_hauptbuch(berechnung)), ('H9', _h9_entwuerfe(objekt, jahr)),
+        ('H10', _h10_voranmeldung(objekt, jahr) if gebucht else None), ('H11', _h11_inkonsistent(berechnung)),
+        ('H12', _h12_keine_rechnung(berechnung)),
+    ]
+    return [(code, text) for code, text in paare if text]
+
+
+def _hindernisse(objekt, berechnung: AusgleichBerechnung) -> list:
+    """Die Hindernistexte (siehe ``_hindernisse_mit_code``)."""
+    return [text for _code, text in _hindernisse_mit_code(objekt, berechnung)]
 
 
 # ---------------------------------------------------------------------------
@@ -843,14 +878,303 @@ def vorschau(objekt, jahr: int) -> AusgleichVorschau:
 
     Objekt nicht ZH/SEV mit Umsatzsteuer und ungueltiges Jahr: ``ValidationError``. Alle fachlichen Hindernisse stehen in
     ``hindernisse`` (leer = verbuchbar); ein bereits verbuchter Ausgleich ist hier nur das Hindernis „bereits verbucht“ (der
-    409-Typ ``VorsteuerAusgleichKonflikt`` kommt erst beim Verbuchen, 5c-4b). Ein Nullausgleich (Rechnungen vorhanden, alle
+    409-Typ ``VorsteuerAusgleichKonflikt`` kommt erst beim Verbuchen). Ein Nullausgleich (Rechnungen vorhanden, alle
     Differenzen 0) ist verbuchbar.
     """
     berechnung = berechne_ausgleich(objekt, jahr)
+    hindernisse = _hindernisse_mit_code(objekt, berechnung)
     return AusgleichVorschau(
         berechnung=berechnung, vorschau_hash=_berechne_hash(objekt, berechnung),
-        hindernisse=tuple(_hindernisse(objekt, berechnung)), hinweise=tuple(_hinweise(objekt, berechnung)),
+        hindernisse=tuple(text for _code, text in hindernisse), hinweise=tuple(_hinweise(objekt, berechnung)),
+        hindernis_codes=tuple(code for code, _text in hindernisse),
     )
+
+
+# ---------------------------------------------------------------------------
+# Verbuchen (Stufe 5c-4b) — FINANZWIRKSAM
+# ---------------------------------------------------------------------------
+
+MSG_VORSCHAU_VERALTET = (
+    'Die Vorschau ist veraltet: Rechnungen, Zahlungen, Schlüssel oder Buchungen des Jahres haben sich geändert. Bitte die Vorschau '
+    'neu laden und prüfen.'
+)
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """Aufgeloeste Buchungsgrundlagen des Verbuchens (alles strikt im Wirtschaftsjahr des Ausgleichsjahres)."""
+    wj: object
+    ba: object
+    konto_vorsteuer: object                  # None, wenn nichts gebucht wird (Nullausgleich)
+    buchungen: tuple                         # ((AusgleichBuendel, Aufwandskonto), ...) nur Buendel != 0
+
+
+def _sperre_objekt(objekt_id):
+    """Dieselbe Objektzeilensperre wie Voranmeldung und Schluessel (FOR NO KEY UPDATE)."""
+    from apps.buchhaltung.services.ust_voranmeldung_verbuchen_service import _sperre_objekt as sperre
+
+    return sperre(objekt_id)
+
+
+def _sperre_schluessel(objekt, jahr: int):
+    """Endgueltigen UND vorlaeufigen Schluessel des Jahres mit ``select_for_update`` lesen -> der endgueltige (oder None).
+
+    Der vorlaeufige Schluessel wird auch von jeder Freigabe 'anteilig' gesperrt: Verbuchen und Freigabe laufen so nacheinander."""
+    from apps.buchhaltung.services.vorsteuer_schluessel_service import aktiver_schluessel
+
+    endgueltig = aktiver_schluessel(objekt, jahr, 'endgueltig', sperren=True)
+    aktiver_schluessel(objekt, jahr, 'vorlaeufig', sperren=True)
+    return endgueltig
+
+
+def _wirf_erstes_hindernis(objekt, vorschau_ergebnis: AusgleichVorschau) -> None:
+    """Wirft das erste Hindernis: bereits verbucht (H3) als ``VorsteuerAusgleichKonflikt`` (409), alle anderen als ``ValidationError``."""
+    for code, text in zip(vorschau_ergebnis.hindernis_codes, vorschau_ergebnis.hindernisse):
+        if code == 'H3':
+            raise VorsteuerAusgleichKonflikt(text)
+        raise ValidationError(text)
+
+
+def _buchungsart(nr: str):
+    from apps.buchhaltung.models import Buchungsart
+
+    ba = Buchungsart.objects.filter(nr=nr).first()
+    if ba is None:
+        raise ValidationError(f'Buchungsart {nr} fehlt (Datenmigration Stufe 5c-4 nicht gelaufen?).')
+    return ba
+
+
+def _plane_buchungen(objekt, berechnung: AusgleichBerechnung) -> _Plan:
+    """Wirtschaftsjahr (offen), Buchungsart und Konten STRIKT im Wirtschaftsjahr aufloesen — BEVOR irgendetwas angelegt wird.
+
+    Nullausgleich (kein Buendel != 0): keine Buchung, daher weder Buchungsart noch Konten noetig und ein abgeschlossenes Wirtschaftsjahr
+    kein Hindernis (nur ein FEHLENDES)."""
+    jahr = berechnung.jahr
+    wj = _wirtschaftsjahr(objekt, jahr)
+    buchend = [b for b in berechnung.buendel if b.differenz != 0]
+    fehler = _h5_wirtschaftsjahr(wj, jahr, wird_gebucht=bool(buchend))        # Nullausgleich: ein abgeschlossenes WJ stoert nicht
+    if fehler:
+        raise ValidationError(fehler)
+    if not buchend:
+        return _Plan(wj, None, None, ())
+    konten = {b.kontonummer: ss_service._konto_im_wj(wj, b.kontonummer, f'Aufwandskonto {b.kontonummer}') for b in buchend}
+    konto_vorsteuer = ss_service._konto_im_wj(wj, KONTO_VORSTEUER, 'Vorsteuer')
+    return _Plan(wj, _buchungsart(BA_AUSGLEICH), konto_vorsteuer, tuple((b, konten[b.kontonummer]) for b in buchend))
+
+
+def _zuletzt_storniert(objekt, jahr: int):
+    """Der zuletzt stornierte Ausgleich (Objekt, Jahr) — der Vorgaenger einer Neuverbuchung — oder None."""
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    return (
+        VorsteuerAusgleich.objects.filter(objekt=objekt, jahr=jahr, status='storniert')
+        .order_by('-storniert_am', '-erstellt_am').first()
+    )
+
+
+def _lege_ausgleich_an(objekt, vorschau_ergebnis: AusgleichVorschau, schluessel, user):
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    b = vorschau_ergebnis.berechnung
+    return VorsteuerAusgleich.objects.create(
+        objekt=objekt, jahr=b.jahr, schluessel_endgueltig=schluessel, quote_endgueltig=b.endquote, status='verbucht',
+        vorschau_hash=vorschau_ergebnis.vorschau_hash, summe_vst_gebucht=b.summe_vst_gebucht, summe_vst_soll=b.summe_vst_soll,
+        summe_differenz=b.summe_differenz, anzahl_rechnungen=b.anzahl_rechnungen, ergebnis=vorschau_ergebnis.als_dict(),
+        belegnr=f'VSTA-{b.jahr}-{objekt.objektnummer}'[:46], ersetzt=_zuletzt_storniert(objekt, b.jahr), erstellt_von=user,
+    )
+
+
+def _lege_positionen_an(ausgleich, berechnung: AusgleichBerechnung) -> None:
+    """Alle Positionen (auch Differenz 0) als Nebenbuch. Fehlt das Aufwandskonto im Ausgleichsjahr (nur bei Nullbuendel), steht das Konto
+    der Rechnungsposition (``quell_konto_id``)."""
+    from apps.buchhaltung.models import VorsteuerAusgleichPosition
+
+    VorsteuerAusgleichPosition.objects.bulk_create([
+        VorsteuerAusgleichPosition(
+            ausgleich=ausgleich, rechnung_id=p.rechnung_id, split_id=p.split_id, position_index=p.position_index,
+            bewegung=p.bewegung, quote_jahr=p.quote_jahr, aufwandskonto_id=p.konto_id or p.quell_konto_id, ust_satz=p.ust_satz,
+            basis_ust=p.basis_ust, quote_snapshot=p.quote_snapshot, quote_endgueltig=p.quote_endgueltig,
+            vst_gebucht=p.vst_gebucht, vst_soll=p.vst_soll, differenz=p.differenz,
+        )
+        for p in berechnung.positionen
+    ])
+
+
+def _buchungstext(berechnung: AusgleichBerechnung, buendel: AusgleichBuendel) -> str:
+    return (f'Vorsteuerberichtigung § 15 Abs. 4 UStG {berechnung.jahr}: endgültige Quote {berechnung.endquote} % — '
+            f'{buendel.kontonummer} / {buendel.ust_satz.normalize():f} %')
+
+
+def _buche_buendel(ausgleich, berechnung: AusgleichBerechnung, plan: _Plan, user) -> list:
+    """Je Buendel != 0 EINE Buchung: Differenz > 0 Soll 1576 / Haben Aufwand, < 0 Soll Aufwand / Haben 1576; Betrag |Σ|, 31.12.J,
+    festgeschrieben. Die Buchungen tragen KEINE ``eingangsrechnung`` (Constraint: Rechnung und Ausgleich schliessen sich aus)."""
+    from apps.buchhaltung.models import Buchung, VorsteuerAusgleich
+
+    jahr = berechnung.jahr
+    datum = date(jahr, 12, 31)
+    lfd = VorsteuerAusgleich.objects.filter(objekt=ausgleich.objekt, jahr=jahr).count()          # inkl. stornierter und diesem
+    belegnr = f'{ausgleich.belegnr}-{lfd:02d}'
+    buchungen = []
+    for buendel, konto in plan.buchungen:
+        soll, haben = (plan.konto_vorsteuer, konto) if buendel.richtung == 'soll_1576' else (konto, plan.konto_vorsteuer)
+        buchungen.append(Buchung.objects.create(
+            objekt=ausgleich.objekt, buchungsart=plan.ba, betrag=buendel.betrag, soll_konto=soll, haben_konto=haben,
+            buchungsdatum=datum, belegdatum=datum, belegnr=belegnr, beleg_referenz=str(ausgleich.pk),
+            buchungstext=_buchungstext(berechnung, buendel), wirtschaftsjahr=plan.wj, wirtschaftsjahr_nr=plan.wj.jahr,
+            status='festgeschrieben', erstellt_von=user, steuer_kz=STEUER_KZ_VORSTEUER, ust_satz=buendel.ust_satz,
+            vorsteuer_ausgleich=ausgleich, eingangsrechnung=None,
+        ))
+    return buchungen
+
+
+@transaction.atomic
+def verbuche_ausgleich(objekt, jahr: int, vorschau_hash: str, user):
+    """Verbucht den Jahresausgleich der anteiligen Vorsteuer von ``objekt`` fuer ``jahr`` (atomar, nur auf Nutzeraktion).
+
+    Ablauf: (1) Objektzeile sperren (dieselbe Sperre wie Voranmeldung/Schluessel); (2) endgueltigen UND vorlaeufigen Schluessel des
+    Jahres sperren (serialisiert gegen parallele Freigaben 'anteilig'); (3) frisch rechnen (``vorschau``), erstes Hindernis werfen
+    (bereits verbucht -> ``VorsteuerAusgleichKonflikt``, sonst ``ValidationError``), Hash vergleichen (veraltet ->
+    ``VorsteuerAusgleichKonflikt``); (4) Wirtschaftsjahr, Buchungsart und Konten strikt aufloesen — vor jeder Anlage; (5) Ausgleich,
+    alle Positionen und je Buendel != 0 eine Buchung anlegen. Ein Nullausgleich legt Ausgleich und Positionen ohne Buchung an
+    (er schliesst das Jahr). Die E5-Sperre in ``Buchung.save`` ist die zweite Sicherung (``UStZeitraumGesperrt`` rollt alles zurueck).
+    Jeder Fehler hinterlaesst nichts. Rueckgabe: der ``VorsteuerAusgleich``.
+    """
+    jahr = _pruefe_jahr(jahr)
+    objekt = _sperre_objekt(objekt.pk)
+    schluessel = _sperre_schluessel(objekt, jahr)
+    ergebnis = vorschau(objekt, jahr)                    # prueft WEG/ohne USt (ValidationError)
+    _wirf_erstes_hindernis(objekt, ergebnis)
+    if not vorschau_hash or vorschau_hash != ergebnis.vorschau_hash:
+        raise VorsteuerAusgleichKonflikt(MSG_VORSCHAU_VERALTET)
+    berechnung = ergebnis.berechnung
+    if schluessel is None or schluessel.pk != berechnung.schluessel_id:            # unter der Sperre nicht erreichbar (defensiv)
+        raise VorsteuerAusgleichKonflikt(MSG_VORSCHAU_VERALTET)
+
+    plan = _plane_buchungen(objekt, berechnung)
+    ausgleich = _lege_ausgleich_an(objekt, ergebnis, schluessel, user)
+    _lege_positionen_an(ausgleich, berechnung)
+    _buche_buendel(ausgleich, berechnung, plan, user)
+    return ausgleich
+
+
+# ---------------------------------------------------------------------------
+# Storno (Stufe 5c-4b) — FINANZWIRKSAM
+# ---------------------------------------------------------------------------
+
+def _pruefe_grund(grund) -> str:
+    grund = grund.strip() if isinstance(grund, str) else ''
+    if not grund:
+        raise ValidationError('Für das Storno ist eine Begründung erforderlich.')
+    return grund
+
+
+def _frischer_ausgleich(ausgleich):
+    """Sperrt die Objektzeile und liest den Ausgleich unter Zeilensperre neu (Reihenfolge: Objekt, dann Ausgleich)."""
+    from apps.buchhaltung.models import VorsteuerAusgleich
+
+    _sperre_objekt(ausgleich.objekt_id)
+    return VorsteuerAusgleich.objects.select_for_update(of=('self',)).select_related('objekt').get(pk=ausgleich.pk)
+
+
+def _pruefe_keine_nachlaeufer(ausgleich) -> None:
+    """Gesperrt, wenn ein aktiver Ausgleich eines SPAETEREN Jahres desselben Objekts Positionen mit ``quote_jahr`` = Jahr dieses
+    Ausgleichs hat (Skonto-Nachlaeufer haengen an dessen Endquote): erst jenen stornieren."""
+    from apps.buchhaltung.models import VorsteuerAusgleichPosition
+
+    jahre = sorted(set(
+        VorsteuerAusgleichPosition.objects.filter(
+            ausgleich__objekt_id=ausgleich.objekt_id, ausgleich__status='verbucht', ausgleich__jahr__gt=ausgleich.jahr,
+            quote_jahr=ausgleich.jahr,
+        ).values_list('ausgleich__jahr', flat=True)
+    ))
+    if jahre:
+        nennung = ', '.join(str(j) for j in jahre)
+        raise ValidationError(
+            f'Der Jahresausgleich {ausgleich.jahr} kann nicht storniert werden: Der Jahresausgleich {nennung} enthält Skonto-Nachläufer, '
+            f'die auf der Endquote {ausgleich.jahr} beruhen. Zuerst den Jahresausgleich {nennung} stornieren.'
+        )
+
+
+def _pruefe_stornierbar_zum_31_12(ausgleich) -> None:
+    """Gegenbuchungen liegen am 31.12.J: Wirtschaftsjahr offen, Zeitraum nicht per Voranmeldung verbucht (E5, lesbare Meldung)."""
+    from apps.buchhaltung.services.ust_voranmeldung_sperre_service import UStZeitraumGesperrt, aktive_voranmeldung
+
+    stichtag = date(ausgleich.jahr, 12, 31)
+    fehler = _h5_wirtschaftsjahr(_wirtschaftsjahr(ausgleich.objekt, ausgleich.jahr), ausgleich.jahr)
+    if fehler:
+        raise ValidationError(fehler + ' Der Storno wird zum Originaldatum (31.12.) gebucht.')
+    va = aktive_voranmeldung(ausgleich.objekt_id, stichtag)
+    if va is not None:
+        raise UStZeitraumGesperrt(
+            f'Der Jahresausgleich {ausgleich.jahr} kann nicht storniert werden: Seine Berichtigungsbuchungen liegen am '
+            f'{stichtag:%d.%m.%Y}, der Zeitraum {va.zeitraum_von:%d.%m.%Y}–{va.zeitraum_bis:%d.%m.%Y} ist per Umsatzsteuer-Voranmeldung '
+            'abgeschlossen. Weg: Voranmeldung stornieren → Ausgleich stornieren (und ggf. neu verbuchen) → Voranmeldung mit '
+            'berichtigung=True neu verbuchen.'
+        )
+
+
+def _lege_gegenbuchung_an(ausgleich, original, wj, ba, grund: str, user):
+    from apps.buchhaltung.models import Buchung
+
+    soll = ss_service._konto_im_wj(wj, original.haben_konto.kontonummer, original.haben_konto.kontoname)
+    haben = ss_service._konto_im_wj(wj, original.soll_konto.kontonummer, original.soll_konto.kontoname)
+    return Buchung.objects.create(
+        objekt=ausgleich.objekt, buchungsart=ba, betrag=original.betrag, soll_konto=soll, haben_konto=haben,
+        buchungsdatum=original.buchungsdatum, belegdatum=original.belegdatum, belegnr=original.belegnr,
+        beleg_referenz=original.beleg_referenz, buchungstext=f'Storno: {original.buchungstext} — {grund[:120]}',
+        wirtschaftsjahr=wj, wirtschaftsjahr_nr=wj.jahr, status='festgeschrieben', erstellt_von=user, storno_von=original,
+        steuer_kz=original.steuer_kz, ust_satz=original.ust_satz, vorsteuer_ausgleich=ausgleich,
+    )
+
+
+def _storniere_buchungen(ausgleich, grund: str, user) -> list:
+    """Gegenbuchungen zu ALLEN Originalbuchungen des Ausgleichs (Konten vorab strikt aufloesen), Originale -> 'storniert'."""
+    from apps.buchhaltung.models import Buchung
+
+    originale = list(
+        Buchung.objects.filter(vorsteuer_ausgleich=ausgleich, storno_von__isnull=True)
+        .select_related('soll_konto', 'haben_konto').order_by('erstellt_am', 'id')
+    )
+    if not originale:
+        return []                                         # Nullausgleich: nichts zu buchen
+    if any(o.status != 'festgeschrieben' for o in originale):
+        raise ValidationError('Eine Berichtigungsbuchung des Jahresausgleichs ist nicht mehr festgeschrieben — Storno nicht möglich.')
+    _pruefe_stornierbar_zum_31_12(ausgleich)
+    wj = _wirtschaftsjahr(ausgleich.objekt, ausgleich.jahr)
+    ba = _buchungsart(BA_STORNO)
+    for o in originale:                                   # alle Konten pruefen, BEVOR etwas angelegt wird
+        ss_service._konto_im_wj(wj, o.haben_konto.kontonummer, o.haben_konto.kontoname)
+        ss_service._konto_im_wj(wj, o.soll_konto.kontonummer, o.soll_konto.kontoname)
+    gegen = [_lege_gegenbuchung_an(ausgleich, o, wj, ba, grund, user) for o in originale]
+    for o in originale:
+        o.status = 'storniert'
+        o.save(update_fields=['status'])
+    return gegen
+
+
+@transaction.atomic
+def storniere_ausgleich(ausgleich, grund: str, user):
+    """Storniert einen verbuchten Jahresausgleich: Gegenbuchungen zum 31.12.J (Soll/Haben vertauscht, gleicher Betrag, BA 098,
+    ``storno_von`` und ``vorsteuer_ausgleich`` gesetzt, Steuerschluessel/-satz kopiert), Originale 'storniert', Ausgleich 'storniert'.
+
+    ``grund`` ist Pflicht. Der Ausgleich wird unter Objekt- und Zeilensperre frisch gelesen; bereits storniert ->
+    ``VorsteuerAusgleichKonflikt`` (409). Gesperrt (``ValidationError``), wenn ein aktiver Ausgleich eines spaeteren Jahres Skonto-Nachlaeufer
+    mit Quote-Jahr = Jahr dieses Ausgleichs enthaelt, wenn das Wirtschaftsjahr abgeschlossen ist oder der 31.12. in einem per
+    Voranmeldung verbuchten Zeitraum liegt (``UStZeitraumGesperrt``; bei einem Nullausgleich ohne Buchungen entfallen die beiden letzten
+    Pruefungen). Die Positionen bleiben (Nebenbuch); danach ist eine Neuverbuchung moeglich (``ersetzt``). Rueckgabe: der Ausgleich.
+    """
+    grund = _pruefe_grund(grund)
+    frisch = _frischer_ausgleich(ausgleich)
+    if frisch.status != 'verbucht':
+        raise VorsteuerAusgleichKonflikt('Der Jahresausgleich ist bereits storniert.')
+    _pruefe_keine_nachlaeufer(frisch)
+    _storniere_buchungen(frisch, grund, user)
+    frisch.status = 'storniert'
+    frisch.storniert_von = user
+    frisch.storniert_am = timezone.now()
+    frisch.storno_grund = grund
+    frisch.save(update_fields=['status', 'storniert_von', 'storniert_am', 'storno_grund'])
+    return frisch
 
 
 # ---------------------------------------------------------------------------
