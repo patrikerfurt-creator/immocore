@@ -18,7 +18,7 @@ from .models import (
     AutoLaufProtokoll,
     SepaZahlungslauf,
     UStVoranmeldung, UStFinanzamtZahlung,
-    VorsteuerSchluessel,
+    VorsteuerSchluessel, VorsteuerAusgleich, VorsteuerAusgleichPosition,
 )
 
 
@@ -1149,3 +1149,89 @@ class VorsteuerSchluesselSerializer(serializers.ModelSerializer):
 
     def get_storniert_von_name(self, obj):
         return _benutzer_name(obj.storniert_von)
+
+
+class VorsteuerAusgleichListSerializer(serializers.ModelSerializer):
+    """Vorsteuer-Jahresausgleich (Stufe 5c-4c), kompakt fuer die Liste, nur lesend: Verbuchen/Storno laufen ausschliesslich ueber den Service.
+
+    ``anzahl_positionen`` kommt aus der Annotation des ViewSets.
+    """
+    objekt_id = serializers.UUIDField(read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    schluessel_id = serializers.UUIDField(source='schluessel_endgueltig_id', read_only=True)
+    ersetzt_id = serializers.UUIDField(read_only=True)
+    anzahl_positionen = serializers.IntegerField(read_only=True)
+    erstellt_von_name = serializers.SerializerMethodField()
+    storniert_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = VorsteuerAusgleich
+        fields = [
+            'id', 'objekt_id', 'objekt_bezeichnung', 'jahr', 'status', 'schluessel_id', 'quote_endgueltig',
+            'summe_vst_gebucht', 'summe_vst_soll', 'summe_differenz', 'anzahl_rechnungen', 'anzahl_positionen',
+            'belegnr', 'ersetzt_id', 'erstellt_von_name', 'erstellt_am', 'storniert_von_name', 'storniert_am', 'storno_grund',
+        ]
+        read_only_fields = fields
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)
+
+
+class VorsteuerAusgleichPositionSerializer(serializers.ModelSerializer):
+    """Nebenbuch-Zeile eines Jahresausgleichs, nur lesend (alle Betraege mit Vorzeichen der Bewegung)."""
+    rechnung_id = serializers.UUIDField(read_only=True)
+    rechnungsnummer = serializers.CharField(source='rechnung.rechnungsnummer', read_only=True)
+    split_id = serializers.IntegerField(read_only=True)
+    kontonummer = serializers.CharField(source='aufwandskonto.kontonummer', read_only=True)
+    kontoname = serializers.CharField(source='aufwandskonto.kontoname', read_only=True)
+
+    class Meta:
+        model = VorsteuerAusgleichPosition
+        fields = [
+            'id', 'rechnung_id', 'rechnungsnummer', 'split_id', 'position_index', 'bewegung', 'quote_jahr',
+            'kontonummer', 'kontoname', 'ust_satz', 'basis_ust', 'quote_snapshot', 'quote_endgueltig',
+            'vst_gebucht', 'vst_soll', 'differenz',
+        ]
+        read_only_fields = fields
+
+
+class VorsteuerAusgleichBuchungSerializer(serializers.ModelSerializer):
+    """Buchung (Berichtigungsbein bzw. Gegenbuchung) eines Jahresausgleichs, nur lesend und kompakt."""
+    soll_konto = serializers.CharField(source='soll_konto.kontonummer', read_only=True)
+    soll_konto_name = serializers.CharField(source='soll_konto.kontoname', read_only=True)
+    haben_konto = serializers.CharField(source='haben_konto.kontonummer', read_only=True)
+    haben_konto_name = serializers.CharField(source='haben_konto.kontoname', read_only=True)
+    storno_von_id = serializers.UUIDField(read_only=True)
+    ist_storno = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Buchung
+        fields = [
+            'id', 'belegnr', 'buchungsdatum', 'betrag', 'soll_konto', 'soll_konto_name', 'haben_konto', 'haben_konto_name',
+            'buchungstext', 'status', 'steuer_kz', 'ust_satz', 'storno_von_id', 'ist_storno',
+        ]
+        read_only_fields = fields
+
+    def get_ist_storno(self, obj):
+        return obj.storno_von_id is not None
+
+
+class VorsteuerAusgleichDetailSerializer(VorsteuerAusgleichListSerializer):
+    """Detail eines Jahresausgleichs: Liste + Nebenbuch (``positionen``), Berichtigungsbuchungen (``buchungen``) und Vorschau-Snapshot (``ergebnis``)."""
+    positionen = serializers.SerializerMethodField()
+    buchungen = serializers.SerializerMethodField()
+
+    class Meta(VorsteuerAusgleichListSerializer.Meta):
+        fields = VorsteuerAusgleichListSerializer.Meta.fields + ['vorschau_hash', 'ergebnis', 'positionen', 'buchungen']
+        read_only_fields = fields
+
+    def get_positionen(self, obj):
+        qs = obj.positionen.select_related('rechnung', 'aufwandskonto').order_by('rechnung__rechnungsnummer', 'rechnung_id', 'position_index', 'bewegung')
+        return VorsteuerAusgleichPositionSerializer(qs, many=True).data
+
+    def get_buchungen(self, obj):
+        qs = Buchung.objects.filter(vorsteuer_ausgleich=obj).select_related('soll_konto', 'haben_konto').order_by('erstellt_am', 'id')
+        return VorsteuerAusgleichBuchungSerializer(qs, many=True).data

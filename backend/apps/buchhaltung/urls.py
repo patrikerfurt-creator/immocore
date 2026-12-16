@@ -24,6 +24,7 @@ from .views import (
     UStVoranmeldungViewSet,
     UStFinanzamtZahlungViewSet,
 )
+from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
 from .views_vorsteuer_schluessel import VorsteuerSchluesselViewSet
 from .views_wkz import (
     WKZVorlageViewSet,
@@ -65,6 +66,7 @@ router.register(r'miet-zahlungen',          MietZahlungViewSet,                b
 router.register(r'ust-voranmeldungen',      UStVoranmeldungViewSet,            basename='ust-voranmeldungen')
 router.register(r'ust-finanzamt-zahlungen', UStFinanzamtZahlungViewSet,        basename='ust-finanzamt-zahlungen')
 router.register(r'vorsteuer-schluessel',    VorsteuerSchluesselViewSet,        basename='vorsteuer-schluessel')
+router.register(r'vorsteuer-ausgleiche',    VorsteuerAusgleichViewSet,         basename='vorsteuer-ausgleiche')
 router.register(r'miet-lastschriftlaeufe',  MietLastschriftLaufViewSet,        basename='miet-lastschriftlaeufe')
 router.register(r'miet-ruecklastschrift-hinweise', MietRuecklastschriftHinweisViewSet, basename='miet-ruecklastschrift-hinweise')
 router.register(r'auto-lauf-protokolle',    AutoLaufProtokollViewSet,           basename='auto-lauf-protokolle')
