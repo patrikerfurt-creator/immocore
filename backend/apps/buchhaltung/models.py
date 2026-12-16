@@ -2952,3 +2952,137 @@ class UStFinanzamtZahlung(models.Model):
 
     def __str__(self):
         return f"USt-Finanzamt-Zahlung {self.datum} | {self.betrag} € [{self.status}]"
+
+
+# ---------------------------------------------------------------------------
+# Vorsteuer-Schluessel ZH/SEV (Stufe 5c-1, § 15 Abs. 4 UStG) — OHNE Buchungswirkung
+# ---------------------------------------------------------------------------
+
+class VorsteuerSchluesselQuerySet(models.QuerySet):
+    """``update``/``bulk_update`` duerfen die festgestellten Inhalte nicht aendern (nur Statuswechsel).
+
+    Die Pruefung liegt im Service (``vorsteuer_schluessel_service``); ``save`` ruft ihn ebenfalls auf.
+    """
+
+    def update(self, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_schluessel_service import pruefe_update_felder
+        pruefe_update_felder(kwargs)
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        from apps.buchhaltung.services.vorsteuer_schluessel_service import pruefe_update_felder
+        pruefe_update_felder({feld: None for feld in fields})
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+
+class VorsteuerSchluessel(models.Model):
+    """Festgestellte Vorsteuer-Quote eines ZH/SEV-Objekts fuer ein Kalenderjahr (§ 15 Abs. 4 UStG).
+
+    Je (Objekt, Jahr, Art) hoechstens EIN aktiver Schluessel; eine neue Feststellung setzt den bisherigen auf
+    ``ersetzt`` (Versionshistorie), ein Storno auf ``storniert`` (der Vorgaenger wird nicht reaktiviert). Inhalte
+    (Quote, Methode, Herkunft, Grundlage, Art, Jahr, Objekt) werden nach der Anlage nie geaendert — nur der Status.
+    ``grundlage`` ist der Berechnungs-Snapshot (je Einheit Flaeche, steuerpflichtige Tage, Vertraege). Stufe 5c-1:
+    der Schluessel hat noch KEINE Buchungswirkung (kommt mit 5c-2). Logik: ``services/vorsteuer_schluessel_service``.
+    """
+    ART_CHOICES = [
+        ('vorlaeufig', 'Vorläufig (Jahresbeginn/Freigabe)'),
+        ('endgueltig', 'Endgültig (nach Jahresende)'),
+    ]
+    HERKUNFT_CHOICES = [
+        ('auto',    'Automatisch berechnet'),
+        ('manuell', 'Manuell festgelegt'),
+    ]
+    METHODE_CHOICES = [
+        ('flaeche',          'Flächenschlüssel (automatisch, zeitanteilig)'),
+        ('flaeche_manuell',  'Flächenschlüssel (manuell)'),
+        ('umsatz',           'Umsatzschlüssel (manuell)'),
+        ('sonstig',          'Sonstiger Schlüssel (manuell)'),
+    ]
+    STATUS_CHOICES = [
+        ('aktiv',     'Aktiv'),
+        ('ersetzt',   'Ersetzt'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='vorsteuer_schluessel')
+    jahr = models.IntegerField(help_text='Kalenderjahr (= Wirtschaftsjahr).')
+    art = models.CharField(max_length=12, choices=ART_CHOICES)
+    herkunft = models.CharField(max_length=8, choices=HERKUNFT_CHOICES)
+    methode = models.CharField(max_length=16, choices=METHODE_CHOICES)
+    quote = models.DecimalField(max_digits=5, decimal_places=2, help_text='Abziehbarer Anteil in Prozent (0,00-100,00).')
+    flaeche_steuerpflichtig_tage = models.DecimalField(
+        max_digits=16, decimal_places=4, null=True, blank=True,
+        help_text='Summe Flaeche x steuerpflichtige Tage (nur Methode flaeche).',
+    )
+    flaeche_gesamt_tage = models.DecimalField(
+        max_digits=16, decimal_places=4, null=True, blank=True,
+        help_text='Summe Flaeche x Tage des Jahres (nur Methode flaeche).',
+    )
+    grundlage = models.JSONField(
+        default=dict, blank=True,
+        help_text='Snapshot der Berechnung: je Einheit einheit_id, flaechennummer, flaeche, flaeche_quelle, '
+                  'steuerpflichtige_tage, tage, vertrag_ids; dazu Modus, Stichtag, Hinweise.',
+    )
+    begruendung = models.TextField(blank=True, help_text='Pflicht bei manueller Herkunft (mindestens 20 Zeichen).')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='aktiv')
+    ersetzt = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='ersetzt_durch',
+        help_text='Der Schluessel, den diese Feststellung abgeloest hat (Vorgaenger).',
+    )
+    storno_grund = models.TextField(blank=True)
+    storniert_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    festgestellt_am = models.DateField(help_text='Datum der Feststellung.')
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    objects = VorsteuerSchluesselQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'Vorsteuer-Schlüssel'
+        verbose_name_plural = 'Vorsteuer-Schlüssel'
+        ordering            = ['-jahr', 'art', '-erstellt_am']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['objekt', 'jahr', 'art'], condition=Q(status='aktiv'),
+                name='uq_vstschl_aktiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(quote__gte=0) & Q(quote__lte=100), name='ck_vstschl_quote_bereich',
+            ),
+            models.CheckConstraint(
+                condition=Q(art__in=['vorlaeufig', 'endgueltig']), name='ck_vstschl_art_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=Q(herkunft__in=['auto', 'manuell']), name='ck_vstschl_herkunft_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=Q(methode__in=['flaeche', 'flaeche_manuell', 'umsatz', 'sonstig']),
+                name='ck_vstschl_methode_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=['aktiv', 'ersetzt', 'storniert']), name='ck_vstschl_status_gueltig',
+            ),
+            models.CheckConstraint(
+                condition=Q(herkunft='auto') | ~Q(begruendung=''),
+                name='ck_vstschl_begruendung_bei_manuell',
+            ),
+            models.CheckConstraint(
+                condition=~Q(herkunft='auto') | Q(methode='flaeche'), name='ck_vstschl_auto_methode',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'jahr', 'art', 'status'], name='idx_vstschl_obj_jahr_art_st'),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Unveraenderlichkeit (nur Statuswechsel aktiv -> ersetzt/storniert): expliziter Service-Aufruf, kein Signal.
+        from apps.buchhaltung.services.vorsteuer_schluessel_service import pruefe_schluessel_unveraenderlich
+        pruefe_schluessel_unveraenderlich(self)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Vorsteuer-Schlüssel {self.jahr} {self.art} | {self.quote} % [{self.status}]"

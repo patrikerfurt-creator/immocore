@@ -227,6 +227,14 @@ MIET_MAHNWESEN_AKTIV = os.environ.get(
     'MIET_MAHNWESEN_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
+# von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
+# Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:
+# nur per Umgebungsvariable schaltbar, Default AUS (Prod, bis die Steuerberater-Fragen A1-A12 geklaert sind).
+VORSTEUER_ANTEILIG_AKTIV = os.environ.get(
+    'VORSTEUER_ANTEILIG_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Arbeitsordner für per Graph abgerufene info@-Mails (MIME → .eml → Posteingang-
 # Pipeline). Ephemer: die Mails landen anschließend im DMS, die Quelle bleibt
 # das Postfach — deshalb ist kein persistentes Volume nötig.

@@ -18,6 +18,7 @@ from .models import (
     AutoLaufProtokoll,
     SepaZahlungslauf,
     UStVoranmeldung, UStFinanzamtZahlung,
+    VorsteuerSchluessel,
 )
 
 
@@ -1115,6 +1116,31 @@ class UStFinanzamtZahlungSerializer(serializers.ModelSerializer):
 
     def get_art(self, obj):
         return 'zahlung' if obj.betrag > 0 else 'erstattung'
+
+    def get_erstellt_von_name(self, obj):
+        return _benutzer_name(obj.erstellt_von)
+
+    def get_storniert_von_name(self, obj):
+        return _benutzer_name(obj.storniert_von)
+
+
+class VorsteuerSchluesselSerializer(serializers.ModelSerializer):
+    """Vorsteuer-Schluessel (Stufe 5c-1), nur lesend: Anlage/Storno laufen ausschliesslich ueber den Service."""
+    objekt_id = serializers.UUIDField(read_only=True)
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    ersetzt_id = serializers.UUIDField(read_only=True)
+    erstellt_von_name = serializers.SerializerMethodField()
+    storniert_von_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = VorsteuerSchluessel
+        fields = [
+            'id', 'objekt_id', 'objekt_bezeichnung', 'jahr', 'art', 'herkunft', 'methode', 'quote',
+            'flaeche_steuerpflichtig_tage', 'flaeche_gesamt_tage', 'grundlage', 'begruendung', 'status',
+            'ersetzt_id', 'storno_grund', 'festgestellt_am', 'erstellt_von_name', 'erstellt_am',
+            'storniert_von_name', 'storniert_am',
+        ]
+        read_only_fields = fields
 
     def get_erstellt_von_name(self, obj):
         return _benutzer_name(obj.erstellt_von)
