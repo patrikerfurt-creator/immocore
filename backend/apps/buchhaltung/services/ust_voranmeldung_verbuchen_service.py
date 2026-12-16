@@ -66,7 +66,7 @@ BA_STORNO = '098'               # STO
 KONTO_UST = auswertung_service.KONTO_UST            # 1776
 KONTO_VORSTEUER = auswertung_service.KONTO_VORSTEUER  # 1576
 KONTO_FINANZAMT = '1780'
-SPERRENDE_ABSTIMMUNGEN = (2, 5, 7)     # 7 = Vorsteuer: nur 7a kann FEHLER sein (7b/7c Warnung, 7d Hinweis)
+SPERRENDE_ABSTIMMUNGEN = (2, 5, 7)     # 7 = Vorsteuer: nur 7a kann FEHLER sein (7b/7c/7e Warnung, 7d/7f Hinweis)
 
 
 class UStVoranmeldungKonflikt(ValidationError):

@@ -173,7 +173,7 @@ class Kz66Test(_Basis):
         a = self.aus()
         zeile = [z for z in a.als_dict()['zeilen'] if z['kz'] == '66'][0]
         self.assertEqual((zeile['steuer'], zeile['bemessungsgrundlage']), (D('190.00'), None))
-        self.assertEqual({x['kennung'] for x in a.als_dict()['abstimmungen'] if x['nummer'] == 7}, {'7a', '7b', '7c', '7d'})
+        self.assertEqual({x['kennung'] for x in a.als_dict()['abstimmungen'] if x['nummer'] == 7}, {'7a', '7b', '7c', '7d', '7e', '7f'})
         csv_text = ust_voranmeldung_csv(a)
         kz66 = [z for z in csv_text.splitlines() if z.startswith('66;')]
         self.assertEqual(len(kz66), 1)
@@ -211,13 +211,13 @@ class HinweiseTest(_Basis):
         self.assertEqual(len(treffer), 1)
         self.assertIn('2 Rechnungen', treffer[0])
         self.assertIn('285.00', treffer[0])
-        self.assertFalse(any('Aufteilung offen' in h for h in a.hinweise))     # rein steuerpflichtiges Objekt
+        self.assertFalse(any(h.startswith('Gemeinkosten ohne Vorsteuerabzug') for h in a.hinweise))     # rein steuerpflichtiges Objekt
 
-    def test_aufteilung_offen_im_gemischten_objekt(self):
+    def test_gemeinkosten_im_gemischten_objekt(self):
         self.stichtag_vertrag(option=False)                                   # zweiter Vertrag OHNE Option -> gemischt
         self.freigeben(datum=FEB_10, kz='nicht')
         a = self.aus()
-        offen = [h for h in a.hinweise if h.startswith('Aufteilung offen (Stufe 5c)')]
+        offen = [h for h in a.hinweise if h.startswith('Gemeinkosten ohne Vorsteuerabzug in gemischt genutzten Objekten')]
         self.assertEqual(len(offen), 1)
         self.assertIn('1 Rechnungen, Σ USt 190.00', offen[0])
 
@@ -529,10 +529,10 @@ class Abstimmung7Test(_Basis):
         self.assertEqual(self.abst(self.aus(), '7d').betrag, D('0.00'))
 
     # --- Reihenfolge / Nummer -----------------------------------------------------------------------------------
-    def test_abstimmung_nummer_7_mit_vier_kennungen_nach_6(self):
+    def test_abstimmung_nummer_7_mit_sechs_kennungen_nach_6(self):
         a = self.aus()
         self.assertEqual([(x.nummer, x.kennung) for x in a.abstimmungen if x.nummer == 7],
-                         [(7, '7a'), (7, '7b'), (7, '7c'), (7, '7d')])
+                         [(7, '7a'), (7, '7b'), (7, '7c'), (7, '7d'), (7, '7e'), (7, '7f')])
 
 
 # ===========================================================================================================

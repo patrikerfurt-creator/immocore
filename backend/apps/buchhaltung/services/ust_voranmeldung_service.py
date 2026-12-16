@@ -29,8 +29,8 @@ gruppiert wird nach (steuer_kz, ust_satz).
 
 Vorsteuer (Stufe 5b-2): Kz 66 = Soll minus Haben der 1576-Beine mit Steuerschluessel ``vorsteuer`` (Eingangsrechnungen mit
 Vorsteuerabzug: Freigabe, Skonto-Korrektur, Gutschrift, Storno; Gegenbuchungen erben den Schluessel und saldieren sich).
-Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7d (nur 7a sperrt
-das Verbuchen) siehe ``_abstimmungen_vorsteuer``.
+Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7f (nur 7a sperrt
+das Verbuchen; 7e Warnung, 7f Hinweis) siehe ``_abstimmungen_vorsteuer``.
 
 Zeitliche Zuordnung (kein eigener Periodenschluessel): maßgeblich ist das Buchungsdatum — bei der
 Soll-Methode ``leistung_von`` der Sollstellung, bei der Ist-Methode Zahlungs- bzw. Verrechnungsdatum
@@ -95,8 +95,11 @@ HINWEIS_KZ_FORMULAR = (
 )
 HINWEIS_KZ66 = (
     'Vorsteuer (Kz 66) enthält nur die Vorsteuer aus Eingangsrechnungen mit Vorsteuerabzug (Freigabe, Skonto-Korrektur, '
-    'Gutschrift, Storno). NICHT enthalten: Direktaufwand ohne Rechnung (E-Banking/Journal), Wohnungskostenzuschüsse (WKZ), '
-    'Vorsteuer nach § 13b UStG, Einfuhrumsatzsteuer und die Aufteilung der Vorsteuer in gemischt genutzten Objekten (Stufe 5c).'
+    'Gutschrift, Storno); bei „Vorsteuer anteilig“ (§ 15 Abs. 4 UStG) nur den nach der Quote abziehbaren Anteil. '
+    'NICHT enthalten: Direktaufwand ohne Rechnung (E-Banking/Journal) und Wohnungskostenzuschüsse (WKZ) — auch in '
+    'gemischt genutzten Objekten ohne anteiligen Abzug, Vorsteuer nach § 13b UStG, Einfuhrumsatzsteuer, der nicht '
+    'abziehbare Anteil anteiliger Rechnungen und Rechnungen mit „Kein Vorsteuerabzug“ (auch Gemeinkosten in gemischt '
+    'genutzten Objekten).'
 )
 HINWEIS_VORSTEUER_EINFUEHRUNG = (
     'Vorsteuer wird ab Einführung der Stufe 5b aus Eingangsrechnungen mit Vorsteuerabzug erfasst; '
@@ -160,7 +163,8 @@ class UStZeile:
 @dataclass(frozen=True)
 class UStAbstimmung:
     """Ergebnis einer Abstimmung. ``nummer`` 1-5 (6 = Nachmeldungen, nur bei verbuchter Voranmeldung; 7 = Vorsteuer,
-    Kennungen 7a-7d); ``status``: ok|warnung|fehler (7d ist ein reiner Hinweis und bleibt ``ok``)."""
+    Kennungen 7a-7f); ``status``: ok|warnung|fehler (7d und 7f sind reine Hinweise: Status ``ok``, Text beginnt mit
+    „Hinweis:“)."""
     nummer: int
     kennung: str
     titel: str
@@ -894,11 +898,145 @@ def _abstimmung_7d_ausgaenge(objekte, von: date, bis: date) -> UStAbstimmung:
     )
 
 
+GRENZE_QUOTE_ABWEICHUNG = D('5')      # Prozentpunkte: Auto-Flaechenquote gegen aktive vorlaeufige Quote (7e)
+_MAX_NENNUNGEN = 5                    # Rechnungen/Objekte, die ein Abstimmungstext namentlich nennt
+
+
+def _gekuerzt(eintraege: list) -> str:
+    """Hoechstens ``_MAX_NENNUNGEN`` Eintraege, der Rest als „… (+n weitere)“."""
+    text = '; '.join(eintraege[:_MAX_NENNUNGEN])
+    if len(eintraege) > _MAX_NENNUNGEN:
+        text += f'; … (+{len(eintraege) - _MAX_NENNUNGEN} weitere)'
+    return text
+
+
+def _anteilig_rechnungen(objekte, von: date, bis: date, jahr_bis: Optional[int] = None):
+    """Freigegebene (nicht stornierte) Rechnungen mit ``vorsteuer_kz='anteilig'``, Freigabe-Buchung im Zeitraum.
+
+    Mit ``jahr_bis``: stattdessen alle mit Freigabe-Buchungsdatum bis einschliesslich Ende dieses Kalenderjahres (``von``/``bis`` ignoriert).
+    """
+    from apps.rechnungen.models import Rechnung
+    from apps.rechnungen.services.vorsteuer_service import KZ_ANTEILIG
+
+    qs = Rechnung.objects.filter(objekt__in=objekte, vorsteuer_kz=KZ_ANTEILIG, op_buchung__isnull=False).exclude(status='storniert')
+    if jahr_bis is not None:
+        qs = qs.filter(op_buchung__buchungsdatum__year__lte=jahr_bis)
+    else:
+        qs = qs.filter(op_buchung__buchungsdatum__gte=von, op_buchung__buchungsdatum__lte=bis)
+    return qs.select_related('objekt', 'op_buchung').order_by('rechnungsnummer', 'id')
+
+
+def _snapshot_abweichungen(rechnungen: list, jahr: int) -> tuple:
+    """(7e a) -> (Texte, {objekt_id: aktiver vorlaeufiger Schluessel oder None}): Snapshot-Quote gegen aktiven Schluessel."""
+    from apps.buchhaltung.services.vorsteuer_schluessel_service import aktiver_schluessel
+
+    aktiv, texte = {}, []
+    for r in rechnungen:
+        if r.objekt_id not in aktiv:
+            aktiv[r.objekt_id] = aktiver_schluessel(r.objekt, jahr, 'vorlaeufig')
+        schluessel = aktiv[r.objekt_id]
+        name = r.rechnungsnummer or str(r.pk)
+        if schluessel is None:
+            texte.append(f'Rechnung {name}: kein aktiver vorläufiger Schlüssel {jahr} mehr (Quote bei Freigabe {r.vorsteuer_quote} %)')
+        elif r.vorsteuer_quote != schluessel.quote:
+            texte.append(
+                f'Rechnung {name}: Quote bei Freigabe {r.vorsteuer_quote} %, aktiver Schlüssel {jahr} jetzt {schluessel.quote} %'
+            )
+    return texte, aktiv
+
+
+def _auto_quote_abweichungen(rechnungen: list, aktiv: dict, jahr: int, bis: date) -> tuple:
+    """(7e b) -> (Abweichungs-Texte, Texte „nicht berechenbar“): Prognose-Flaechenquote (Stichtag Zeitraumende) gegen aktive Quote."""
+    from apps.buchhaltung.services.vorsteuer_schluessel_service import MODUS_PROGNOSE, berechne_flaechenquote
+
+    abweichungen, unberechenbar, objekte = [], [], {r.objekt_id: r.objekt for r in rechnungen}
+    for objekt_id, objekt in sorted(objekte.items(), key=lambda x: x[1].bezeichnung):
+        schluessel = aktiv.get(objekt_id)
+        if schluessel is None:
+            continue
+        auto = berechne_flaechenquote(objekt, jahr, MODUS_PROGNOSE, bis)
+        if not auto.berechenbar:
+            unberechenbar.append(f'{objekt.bezeichnung}: {" ".join(auto.hindernisse)}')
+        elif abs(auto.quote - schluessel.quote) > GRENZE_QUOTE_ABWEICHUNG:
+            abweichungen.append(
+                f'{objekt.bezeichnung}: Flächenquote nach den Mietverträgen zum {bis:%d.%m.%Y} {auto.quote} %, aktive vorläufige '
+                f'Quote {jahr} {schluessel.quote} % (Abweichung über {GRENZE_QUOTE_ABWEICHUNG} Prozentpunkte; z. B. Vertragswechsel) '
+                '— Quote prüfen bzw. neu feststellen'
+            )
+    return abweichungen, unberechenbar
+
+
+def _abstimmung_7e_quote(objekte, von: date, bis: date) -> UStAbstimmung:
+    """(7e) WARNUNG (sperrt nichts): Plausibilitaet der Quote anteiliger Rechnungen mit Freigabe im Zeitraum.
+
+    (a) Snapshot-Quote einer Rechnung weicht vom jetzt aktiven vorlaeufigen Schluessel des Objekts/Jahres ab (Quote wurde ersetzt);
+    (b) Auto-Flaechenquote (Prognose, Stichtag Zeitraumende) weicht um mehr als 5 Prozentpunkte von der aktiven Quote ab. Ist keine
+    Auto-Quote berechenbar, ist das kein Fehler, nur ein Hinweistext im Detail.
+    """
+    titel = 'Quote anteiliger Vorsteuer (Plausibilität)'
+    rechnungen = list(_anteilig_rechnungen(objekte, von, bis))
+    if not rechnungen:
+        return UStAbstimmung(7, '7e', titel, STATUS_OK, 'Keine Rechnungen mit „Vorsteuer anteilig“ mit Freigabe im Zeitraum.')
+    jahr = von.year
+    snapshot, aktiv = _snapshot_abweichungen(rechnungen, jahr)
+    auto, unberechenbar = _auto_quote_abweichungen(rechnungen, aktiv, jahr, bis)
+    text = f'{len(rechnungen)} Rechnung(en) mit „Vorsteuer anteilig“ im Zeitraum.'
+    if snapshot:
+        text += f' Quote seit der Freigabe ersetzt bei {len(snapshot)} Rechnung(en): {_gekuerzt(snapshot)}.'
+    if auto:
+        text += f' {_gekuerzt(auto)}.'
+    if unberechenbar:
+        text += f' Automatische Quote zur Gegenprobe nicht berechenbar ({_gekuerzt(unberechenbar)}).'
+    if snapshot or auto:
+        return UStAbstimmung(7, '7e', titel, STATUS_WARNUNG, text)
+    return UStAbstimmung(7, '7e', titel, STATUS_OK, text + ' Keine Quote-Abweichung festgestellt.')
+
+
+def _jahresausgleich_offen(objekt, jahr: int) -> bool:
+    """True, wenn fuer (Objekt, Jahr) der Jahresausgleich der anteiligen Vorsteuer noch nicht verbucht ist.
+
+    TODO 5c-4: sobald es den Jahresausgleich gibt, hier auf einen bereits verbuchten Ausgleich pruefen (dann False). Bis dahin gilt
+    er fuer jedes Jahr mit anteiligen Rechnungen als offen. Der Aufrufer (7f) prueft nur, ob solche Rechnungen existieren.
+    """
+    return True
+
+
+def _ausgleichs_jahr_grenze(von: date, bis: date) -> int:
+    """Letztes Jahr, fuer das der Zeitraum den Ausgleichs-Hinweis zeigt: das laufende Jahr nur im letzten Zeitraum (Dez/Q4),
+    sonst nur die Vorjahre."""
+    return bis.year if bis.month == 12 else von.year - 1
+
+
+def _abstimmung_7f_jahresausgleich(objekte, von: date, bis: date) -> UStAbstimmung:
+    """(7f) HINWEIS (Status bleibt ok, sperrt nichts): Jahresausgleich der anteiligen Vorsteuer noch offen.
+
+    Im letzten Zeitraum eines Kalenderjahres und in jedem spaeteren Zeitraum fuer jedes Jahr J (Freigabe-Buchungsdatum), in dem
+    anteilige Rechnungen freigegeben wurden und ``_jahresausgleich_offen`` gilt.
+    """
+    titel = 'Jahresausgleich der anteiligen Vorsteuer'
+    gruppen: dict = {}
+    for r in _anteilig_rechnungen(objekte, von, bis, jahr_bis=_ausgleichs_jahr_grenze(von, bis)):
+        gruppe = gruppen.setdefault((r.op_buchung.buchungsdatum.year, r.objekt.bezeichnung), [r.objekt, 0, _NULL])
+        gruppe[1] += 1
+        gruppe[2] += -r.vorsteuer_betrag if r.ist_gutschrift else r.vorsteuer_betrag
+    offen_gruppen = [(jahr, g) for (jahr, _name), g in sorted(gruppen.items()) if _jahresausgleich_offen(g[0], jahr)]
+    offen = [f'{jahr}: {objekt.bezeichnung} ({n} Rechnung(en), abgezogene Vorsteuer Σ {summe})' for jahr, (objekt, n, summe) in offen_gruppen]
+    if not offen:
+        return UStAbstimmung(7, '7f', titel, STATUS_OK, 'Kein Jahresausgleich der anteiligen Vorsteuer offen (oder noch nicht fällig).')
+    jahre = ', '.join(str(j) for j in sorted({jahr for jahr, _g in offen_gruppen}))
+    return UStAbstimmung(
+        7, '7f', titel, STATUS_OK,
+        f'Hinweis: Jahresausgleich für {jahre} noch offen (Stufe 5c-4): {_gekuerzt(offen)}. Die Vorsteuer wurde mit der vorläufigen '
+        'Quote abgezogen; die Berichtigung nach der endgültigen Quote erfolgt über den Jahresausgleich.',
+    )
+
+
 def _abstimmungen_vorsteuer(objekte, von: date, bis: date, summen: _Summen) -> list:
-    """Abstimmung 7 (7a-7d). Nur 7a (Fehler) sperrt das Verbuchen."""
+    """Abstimmung 7 (7a-7f). Nur 7a (Fehler) sperrt das Verbuchen; 7e ist eine Warnung, 7d/7f reine Hinweise."""
     return [
         _abstimmung_7a_bewegung(summen), _abstimmung_7b_ohne_rechnung(summen),
         _abstimmung_7c_nebenbuch(objekte, von, bis, summen), _abstimmung_7d_ausgaenge(objekte, von, bis),
+        _abstimmung_7e_quote(objekte, von, bis), _abstimmung_7f_jahresausgleich(objekte, von, bis),
     ]
 
 
@@ -1013,16 +1151,35 @@ def _warnungen(objekte, summen: _Summen, bis: date) -> list:
     return warnungen
 
 
+def _gemeinkosten_hinweis(rechnungen: list, objekte, bis: date, ust) -> list:
+    """Hinweis auf Gemeinkosten (``nicht``, ohne Kostenverursacher) in am Zeitraumende gemischt genutzten Objekten."""
+    from apps.buchhaltung.services.vorsteuer_schluessel_service import anteilig_freigeschaltet
+    from apps.rechnungen.services.vorsteuer_service import ist_gemischtes_objekt
+
+    gemischt = {o.pk: ist_gemischtes_objekt(o.pk, bis) for o in objekte}
+    gemeinkosten = [r for r in rechnungen if r.kostenverursacher_id is None and gemischt.get(r.objekt_id)]
+    if not gemeinkosten:
+        return []
+    stand = 'freigeschaltet' if anteilig_freigeschaltet() else (
+        'noch nicht freigeschaltet (Freischaltung erst nach Klärung mit dem Steuerberater; Flag VORSTEUER_ANTEILIG_AKTIV)'
+    )
+    return [
+        f'Gemeinkosten ohne Vorsteuerabzug in gemischt genutzten Objekten: {len(gemeinkosten)} Rechnungen, '
+        f'Σ USt {sum((ust(r) for r in gemeinkosten), _NULL)} — bewusst „Kein Vorsteuerabzug“ (Aufteilung nach § 15 Abs. 4 UStG '
+        f'nur über „Vorsteuer anteilig“, derzeit {stand}).'
+    ]
+
+
 def _hinweise_vorsteuer(objekte, von: date, bis: date) -> list:
-    """Hinweise zu Rechnungen ohne Vorsteuerabzug im Zeitraum (Freigabedatum): Anzahl/USt, davon Aufteilung offen (5c)."""
+    """Hinweise zu Rechnungen ohne Vorsteuerabzug im Zeitraum (Freigabedatum): Anzahl/USt, davon Gemeinkosten im gemischten Objekt."""
     from apps.rechnungen.models import Rechnung
-    from apps.rechnungen.services.vorsteuer_service import KZ_NICHT, ist_gemischtes_objekt
+    from apps.rechnungen.services.vorsteuer_service import KZ_NICHT
 
     rechnungen = list(
         Rechnung.objects.filter(
             objekt__in=objekte, vorsteuer_kz=KZ_NICHT,
             op_buchung__buchungsdatum__gte=von, op_buchung__buchungsdatum__lte=bis,
-        ).exclude(status='storniert').only('id', 'objekt_id', 'ust_betrag', 'ist_gutschrift')
+        ).exclude(status='storniert').only('id', 'objekt_id', 'ust_betrag', 'ist_gutschrift', 'kostenverursacher')
     )
     if not rechnungen:
         return []
@@ -1035,15 +1192,7 @@ def _hinweise_vorsteuer(objekte, von: date, bis: date) -> list:
         f'Rechnungen ohne Vorsteuerabzug („Kein Vorsteuerabzug“) im Zeitraum: {len(rechnungen)} Rechnungen, '
         f'Σ USt laut Rechnung {sum((ust(r) for r in rechnungen), _NULL)} — nicht in Kz 66.'
     ]
-    gemischt = {o.pk: ist_gemischtes_objekt(o.pk, bis) for o in objekte}
-    offen = [r for r in rechnungen if gemischt.get(r.objekt_id)]
-    if offen:
-        hinweise.append(
-            f'Aufteilung offen (Stufe 5c): {len(offen)} Rechnungen, Σ USt {sum((ust(r) for r in offen), _NULL)} '
-            '(gemischt genutzte Objekte mit steuerpflichtigen und steuerfreien Mietverträgen; der abziehbare Anteil '
-            'wird noch nicht ermittelt).'
-        )
-    return hinweise
+    return hinweise + _gemeinkosten_hinweis(rechnungen, objekte, bis, ust)
 
 
 def _hinweise(objekte, von: date, bis: date, frist: date, frist_dauer: date) -> list:

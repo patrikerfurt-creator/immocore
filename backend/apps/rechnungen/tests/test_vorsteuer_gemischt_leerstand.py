@@ -209,13 +209,13 @@ class IstGemischtesObjektTest(LeerstandBasis):
         # vor Beginn des ersten Vertrags (01.01.2027) ist gar nichts steuerpflichtig vermietet
         self.assertFalse(vorsteuer_service.ist_gemischtes_objekt(self.objekt.pk, date(2026, 12, 31)))
 
-    def test_hinweis_aufteilung_offen_greift_bei_leerstand(self):
-        """Der Hinweis der Voranmeldung (unveraendert) nutzt ``ist_gemischtes_objekt`` und sieht jetzt auch Leerstand."""
+    def test_hinweis_gemeinkosten_greift_bei_leerstand(self):
+        """Der Hinweis der Voranmeldung (5c-3: Gemeinkosten ohne Vorsteuerabzug) nutzt ``ist_gemischtes_objekt`` und sieht jetzt auch Leerstand."""
         from apps.buchhaltung.tests.ust_va_hilfen import FEB_BIS, FEB_VON
         from apps.buchhaltung.services.ust_voranmeldung_service import werte_aus
         self.neue_einheit()
         self.freigeben(datum=date(2027, 2, 10), kz='nicht')
         a = werte_aus([self.objekt], FEB_VON, FEB_BIS)
-        offen = [h for h in a.hinweise if h.startswith('Aufteilung offen (Stufe 5c)')]
+        offen = [h for h in a.hinweise if h.startswith('Gemeinkosten ohne Vorsteuerabzug in gemischt genutzten Objekten')]
         self.assertEqual(len(offen), 1)
         self.assertIn('1 Rechnungen, Σ USt 190.00', offen[0])
