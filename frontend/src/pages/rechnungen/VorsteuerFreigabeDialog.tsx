@@ -5,17 +5,27 @@ import type { Rechnung, RechnungList, VorsteuerKz } from '../../types'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { Button } from '../../components/ui/Button'
 import {
-  BuchungsvorschauBox, KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio,
+  AnteiligAnzeige, BuchungsvorschauBox, KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio,
 } from './VorsteuerBausteine'
-import { formatCent, normalisiereBetrag, pruefeFreigabeEingaben, rechnungFehler, zuCent } from './vorsteuerHilfen'
+import {
+  anteiligHinweisText, berechneAnteiligeVorsteuer, formatCent, hatVorsteuerabzug, jahrDesDatums, normalisiereBetrag,
+  pruefeFreigabeEingaben, rechnungFehler, zuCent,
+} from './vorsteuerHilfen'
+import { useAnteiligStatus } from './useAnteiligStatus'
 import { formatEuro } from '../buchhaltung/ustVoranmeldungHilfen'
 
 const inp = 'w-40 border rounded px-2 py-1 text-sm text-right'
 
 /**
  * Freigabe-Dialog für Eingangsrechnungen in ZH/SEV-Objekten MIT Umsatzsteuer (Stufe 5b-3).
- * Pflichtwahl „voll / nicht abziehbar“ (ohne Vorbelegung), USt-Betrag laut Rechnung, Buchungsvorschau (nur Anzeige),
+ * Pflichtwahl „voll / anteilig / nicht abziehbar“ (ohne Vorbelegung), USt-Betrag laut Rechnung, Buchungsvorschau (nur Anzeige),
  * Vorprüfung (nur Bedienhilfe) und Anzeige der Backend-Warnungen. Verbindlich prüft und bucht das Backend.
+ *
+ * „anteilig“ (Stufe 5c-5a, § 15 Abs. 4 UStG): nur bei Gemeinkosten (Rechnung ohne Kostenverursacher), nach Freischaltung und mit
+ * aktivem vorläufigem Vorsteuerschlüssel des Jahres. Das Buchungsdatum bietet dieser Dialog nicht an; das Backend bucht zum
+ * Rechnungsdatum (sonst heute) — das Schlüsseljahr ist daher das Jahr des Rechnungsdatums. Gesendet wird `vorsteuer_kz: 'anteilig'`
+ * und der USt-Betrag, NIE eine Quote (Quote und Schlüssel bestimmt das Backend). Ob das Objekt gemischt genutzt ist, weiß nur das
+ * Backend; dessen Ablehnung steht lesbar im Dialog.
  *
  * Split-Positionen werden schreibgeschützt angezeigt: Satz und USt je Position stammen aus der Erfassung (Stufe 1).
  */
@@ -51,6 +61,14 @@ export function VorsteuerFreigabeDialog({
 
   const splits = detail?.splits ?? []
   const istSplit = splits.length > 0
+  const anteiligStatus = useAnteiligStatus({
+    objektId: rechnung.objekt_id,
+    jahr: jahrDesDatums(detail?.rechnungsdatum ?? rechnung.rechnungsdatum),
+    hatKostenverursacher: !!(detail?.kostenverursacher ?? rechnung.kostenverursacher_id),
+  })
+  const anteiligQuote = anteiligStatus.art === 'verfuegbar' ? anteiligStatus.quote : null
+  const anteiligBlockiert = kz === 'anteilig' && anteiligStatus.art !== 'verfuegbar'
+  const mitUst = kz === 'voll' || kz === 'anteilig'
   const netto = detail?.betrag_netto ?? ''
   const brutto = detail?.betrag_brutto ?? rechnung.betrag_brutto ?? ''
   const satz = detail?.mwst_satz ?? ''
@@ -61,18 +79,25 @@ export function VorsteuerFreigabeDialog({
   }
   const einwaende = detail ? pruefeFreigabeEingaben(pruefEingabe) : []
   const fertig = warnungen !== null
+  const anteilErgebnis = kz === 'anteilig' && anteiligQuote != null
+    ? berechneAnteiligeVorsteuer({
+      ust, quote: anteiligQuote, istGutschrift: detail?.ist_gutschrift,
+      splits: istSplit ? splits.map(s => ({ satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })) : undefined,
+    })
+    : null
 
   async function freigeben() {
     if (!detail) return
     setFehler(null)
     const probleme = pruefeFreigabeEingaben(pruefEingabe)
     if (probleme.length > 0) { setFehler(probleme.join('\n')); return }
+    if (anteiligBlockiert) { setFehler(anteiligHinweisText(anteiligStatus) ?? 'Vorsteuer anteilig ist nicht möglich.'); return }
     setBusy(true)
     try {
       const antwort = await rechnungenApi.freigeben(rechnung.id, {
         ...basis,
         vorsteuer_kz: kz,
-        ...(kz === 'voll' ? { ust_betrag: normalisiereBetrag(ust) ?? ust } : {}),
+        ...(hatVorsteuerabzug(kz) ? { ust_betrag: normalisiereBetrag(ust) ?? ust } : {}),
       })
       const w = antwort?.warnungen ?? []
       if (w.length > 0) setWarnungen(w)
@@ -104,8 +129,8 @@ export function VorsteuerFreigabeDialog({
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>Abbrechen</Button>
-          <Button onClick={freigeben} disabled={busy || !detail || einwaende.length > 0}
-                  title={einwaende.length > 0 ? einwaende[0] : undefined}>
+          <Button onClick={freigeben} disabled={busy || !detail || einwaende.length > 0 || anteiligBlockiert}
+                  title={einwaende.length > 0 ? einwaende[0] : anteiligBlockiert ? anteiligHinweisText(anteiligStatus) ?? undefined : undefined}>
             {busy ? 'Gebe frei…' : 'Freigeben'}
           </Button>
         </>
@@ -121,9 +146,9 @@ export function VorsteuerFreigabeDialog({
             {detail.ist_gutschrift && <span className="ml-2 text-amber-700">Gutschrift</span>}
           </p>
 
-          <VorsteuerRadio name={`vorsteuer-kz-${rechnung.id}`} wert={kz} onChange={setKz} />
+          <VorsteuerRadio name={`vorsteuer-kz-${rechnung.id}`} wert={kz} onChange={setKz} anteilig={anteiligStatus} />
 
-          {kz === 'voll' && (
+          {mitUst && (
             <div className="space-y-2 border rounded px-3 py-2" data-testid="vorsteuer-betraege">
               <div className="flex items-center gap-3">
                 <label htmlFor="vorsteuer-ust" className="text-xs text-gray-600 w-48">USt-Betrag (laut Rechnung)</label>
@@ -150,7 +175,17 @@ export function VorsteuerFreigabeDialog({
             </div>
           )}
 
-          {kz === 'voll' && istSplit && (
+          {kz === 'anteilig' && anteiligQuote != null && (
+            <AnteiligAnzeige
+              jahr={anteiligStatus.jahr} quote={anteiligQuote}
+              eingabe={{
+                ust, istGutschrift: detail.ist_gutschrift,
+                splits: istSplit ? splits.map(s => ({ satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })) : undefined,
+              }}
+            />
+          )}
+
+          {mitUst && istSplit && (
             <table className="w-full text-xs border rounded" aria-label="Split-Positionen">
               <thead className="bg-gray-50 text-gray-600">
                 <tr>
@@ -158,6 +193,7 @@ export function VorsteuerFreigabeDialog({
                   <th className="text-right px-2 py-1">Brutto</th>
                   <th className="text-right px-2 py-1">Satz</th>
                   <th className="text-right px-2 py-1">USt</th>
+                  {kz === 'anteilig' && <th className="text-right px-2 py-1">Abziehbar</th>}
                 </tr>
               </thead>
               <tbody>
@@ -169,6 +205,11 @@ export function VorsteuerFreigabeDialog({
                     <td className="px-2 py-1 text-right tabular-nums">
                       {s.ust_betrag != null ? formatCent(zuCent(s.ust_betrag)) : <span className="text-red-600">fehlt</span>}
                     </td>
+                    {kz === 'anteilig' && (
+                      <td className="px-2 py-1 text-right tabular-nums" data-testid="vorsteuer-split-abziehbar">
+                        {anteilErgebnis?.positionen[i] ? formatCent(anteilErgebnis.positionen[i].abziehbar) : '—'}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -181,10 +222,10 @@ export function VorsteuerFreigabeDialog({
             </ul>
           )}
 
-          {kz !== '' && einwaende.length === 0 && (
+          {kz !== '' && einwaende.length === 0 && (kz !== 'anteilig' || anteiligQuote != null) && (
             <BuchungsvorschauBox
               eingabe={{
-                kz, brutto, ust, istGutschrift: detail.ist_gutschrift,
+                kz, brutto, ust, istGutschrift: detail.ist_gutschrift, quote: anteiligQuote ?? undefined,
                 splits: istSplit ? splits.map(s => ({ satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })) : undefined,
               }}
             />

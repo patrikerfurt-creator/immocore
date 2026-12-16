@@ -925,8 +925,11 @@ export type RechnungStatus =
 
 export type Ampel = 'gruen' | 'gelb' | 'rot'
 
-/** Vorsteuer-Kennzeichen einer Eingangsrechnung: '' (nicht entschieden/Altbestand), 'voll' oder 'nicht'. */
-export type VorsteuerKz = '' | 'voll' | 'nicht'
+/**
+ * Vorsteuer-Kennzeichen einer Eingangsrechnung: '' (nicht entschieden/Altbestand), 'voll', 'nicht' oder
+ * 'anteilig' (§ 15 Abs. 4 UStG, Stufe 5c: nur Gemeinkosten in gemischt genutzten Objekten, Quote aus dem Vorsteuerschlüssel).
+ */
+export type VorsteuerKz = '' | 'voll' | 'nicht' | 'anteilig'
 
 export interface AmpelFeld {
   wert: unknown
@@ -995,6 +998,10 @@ export interface RechnungList {
   vorsteuer_kz: VorsteuerKz
   /** Abziehbarer Betrag (read-only Snapshot der Freigabe; 0 bei 'nicht'/''). */
   vorsteuer_betrag: string | null
+  /** Quote in % (Dezimal-Text, read-only): bei 'anteilig' im Entwurf die Vorschau, nach der Freigabe der Snapshot; sonst null. */
+  vorsteuer_quote: string | null
+  /** Vorsteuerschlüssel (id), mit dem die Quote ermittelt wurde (read-only, nur 'anteilig'). */
+  vorsteuer_schluessel: string | null
 }
 
 export interface Freigabe {
@@ -1054,6 +1061,8 @@ export interface RechnungSplitPosition {
   ust_satz: string | null
   /** Umsatzsteuer der Position (Dezimal-Text) – bei Vorsteuer Pflicht. */
   ust_betrag: string | null
+  /** Abziehbare Vorsteuer der Position (read-only Snapshot der Freigabe bei 'voll'/'anteilig'; sonst null). */
+  vorsteuer_abziehbar?: string | null
 }
 
 export interface RechnungsMatchRegel {

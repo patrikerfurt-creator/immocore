@@ -7,6 +7,7 @@ import { rechnungenApi } from '../../api/rechnungen'
 import { objekteApi } from '../../api/objekte'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { wkzApi } from '../../api/wkz'
+import { vorsteuerSchluesselApi } from '../../api/vorsteuerSchluessel'
 import type { Rechnung, RechnungList } from '../../types'
 
 vi.mock('../../api/rechnungen', () => ({
@@ -17,6 +18,7 @@ vi.mock('../../api/buchhaltung', () => ({ buchhaltungApi: { konten: vi.fn() } })
 vi.mock('../../api/wkz', () => ({
   wkzApi: { freigabeListe: vi.fn(), vorlageFreigeben: vi.fn(), vorlageAblehnen: vi.fn() },
 }))
+vi.mock('../../api/vorsteuerSchluessel', () => ({ vorsteuerSchluesselApi: { vorschau: vi.fn() } }))
 
 const api = vi.mocked(rechnungenApi)
 const oApi = vi.mocked(objekteApi)
@@ -66,6 +68,9 @@ beforeEach(() => {
   steuerObjekte('ZH', true)
   vi.mocked(buchhaltungApi.konten).mockResolvedValue(KONTEN as never)
   vi.mocked(wkzApi.freigabeListe).mockResolvedValue([])
+  // Stufe 5c-5a: die Masken laden die Schlüssel-Vorschau (Option „anteilig“); hier ohne Freischaltung (Verhalten der Altfälle unverändert)
+  vi.mocked(vorsteuerSchluesselApi.vorschau).mockResolvedValue(
+    { anteilig_freigeschaltet: false, aktiver_schluessel: null } as never)
 })
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -83,7 +88,8 @@ describe('Rechnungsfreigabe — ZH/SEV mit Umsatzsteuer: Freigabe-Dialog', () =>
     expect(within(dlg).getByRole('radio', { name: /Kein Vorsteuerabzug/ })).not.toBeChecked()
     expect(within(dlg).getByRole('button', { name: 'Freigeben' })).toBeDisabled()
     expect(within(dlg).getByTestId('vorsteuer-vorpruefung')).toHaveTextContent(/voll abziehbar.*nicht abziehbar/)
-    expect(within(dlg).getByTestId('vorsteuer-gemischt-hinweis')).toHaveTextContent(/Stufe 5c/)
+    expect(within(dlg).getByTestId('vorsteuer-gemischt-hinweis')).toHaveTextContent(/alle Einheiten des Objekts steuerpflichtig vermietet sind.*Kein Vorsteuerabzug.*anteilig/)
+    expect(within(dlg).getByTestId('vorsteuer-gemischt-hinweis')).not.toHaveTextContent(/Stufe 5c/)
   })
 
   it('„voll“: USt vorbelegt, Buchungsvorschau (Soll 15900 netto, Soll 1576 USt, festgeschrieben), sendet vorsteuer_kz + ust_betrag', async () => {
@@ -169,13 +175,13 @@ describe('Rechnungsfreigabe — ZH/SEV mit Umsatzsteuer: Freigabe-Dialog', () =>
   })
 
   it('Backend-400 (gemischtes Objekt) bleibt im Dialog lesbar; nichts schließt', async () => {
-    api.freigeben.mockRejectedValue(axiosFehler(400, 'Das Objekt ist gemischt genutzt (auch Mietverträge ohne Umsatzsteueroption). Aufteilung erst mit Stufe 5c.'))
+    api.freigeben.mockRejectedValue(axiosFehler(400, '„Vorsteuer voll abziehbar“ ist nur für Einheiten mit steuerpflichtigem Mietvertrag zulässig. Gemeinkosten und leer stehende oder steuerfrei vermietete Einheiten: bitte „Kein Vorsteuerabzug“ wählen.'))
     const user = userEvent.setup()
     render(<RechnungsFreigabe />)
     const dlg = await oeffneDialog(user)
     await user.click(await within(dlg).findByRole('radio', { name: /Vorsteuer voll abziehbar/ }))
     await user.click(within(dlg).getByRole('button', { name: 'Freigeben' }))
-    expect(await within(dlg).findByRole('alert')).toHaveTextContent(/gemischt genutzt.*Stufe 5c/)
+    expect(await within(dlg).findByRole('alert')).toHaveTextContent(/nur für Einheiten mit steuerpflichtigem Mietvertrag zulässig.*Kein Vorsteuerabzug/)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(api.freigabeListe).toHaveBeenCalledTimes(1)
   })

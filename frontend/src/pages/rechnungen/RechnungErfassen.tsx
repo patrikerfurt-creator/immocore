@@ -9,7 +9,11 @@ import { vorgaengeApi } from '../../api/vorgaenge'
 import type { AmpelErgebnis, Einheit, Kreditor, Konto, ObjektList, Rechnung, VorgangTyp, VorsteuerKz } from '../../types'
 import { Ampelpunkt } from './Ampel'
 import { KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio } from './VorsteuerBausteine'
-import { formatCent, istVorsteuerObjekt, normalisiereBetrag, ungueltigeVorsteuerEingabe, zuCent } from './vorsteuerHilfen'
+import {
+  ANTEILIG_NACHBUCHUNG_HINWEIS, anteiligHinweisText, formatCent, formatQuote, hatVorsteuerabzug, istVorsteuerObjekt, jahrDesDatums,
+  normalisiereBetrag, rechnungFehler, ungueltigeVorsteuerEingabe, zuCent,
+} from './vorsteuerHilfen'
+import { useAnteiligStatus } from './useAnteiligStatus'
 import { istZhSev } from '../buchhaltung/ustVoranmeldungHilfen'
 
 interface FormState {
@@ -180,7 +184,13 @@ export default function RechnungErfassen() {
   }, [form.objekt_id, objekte])
   const vorsteuerAktiv = objektSteuer?.id === form.objekt_id && objektSteuer.aktiv
   // Nach der Freigabe mit Vorsteuerabzug sind Kennzeichen, USt und Splits fest (Snapshot im Backend).
-  const vorsteuerFest = !!rechnung?.op_buchung && rechnung.vorsteuer_kz === 'voll'
+  const vorsteuerFest = !!rechnung?.op_buchung && hatVorsteuerabzug(rechnung.vorsteuer_kz)
+  // „anteilig“ (Stufe 5c-5a): nur Gemeinkosten (ohne Kostenverursacher), nach Freischaltung, mit aktivem vorläufigem Schlüssel des
+  // Jahres des Rechnungsdatums (Backend: Rechnungsdatum, sonst heute). Zulässig wird es erst durch die Prüfung des Backends.
+  const anteiligStatus = useAnteiligStatus({
+    objektId: form.objekt_id, jahr: jahrDesDatums(form.rechnungsdatum), hatKostenverursacher: !!form.kostenverursacher_id,
+    aktiv: vorsteuerAktiv,
+  })
 
   // Objektabhängige Listen (Einheiten für Kostenverursacher, Aufwandskonten)
   useEffect(() => {
@@ -393,8 +403,9 @@ export default function RechnungErfassen() {
       }
       navigate('/rechnungen/inbox')
     } catch (e) {
-      const data = (e as { response?: { data?: { error?: unknown } } }).response?.data?.error
-      setFehler(typeof data === 'string' ? data : 'Speichern fehlgeschlagen — bitte Pflichtfelder prüfen.')
+      // Fehlertext des Backends (String oder Feld-Dict); ohne Antwort der allgemeine Hinweis.
+      const standard = 'Speichern fehlgeschlagen — bitte Pflichtfelder prüfen.'
+      setFehler((e as { response?: { data?: unknown } }).response?.data ? rechnungFehler(e, standard) : standard)
     } finally { setBusy(false) }
   }
 
@@ -556,8 +567,35 @@ export default function RechnungErfassen() {
           <NettoUstBruttoAnzeige netto={form.betrag_netto} ust={form.ust_betrag} brutto={form.betrag_brutto} />
           <VorsteuerRadio
             name="vorsteuer_kz" wert={form.vorsteuer_kz} disabled={vorsteuerFest}
-            onChange={kz => set('vorsteuer_kz', kz)}
+            onChange={kz => set('vorsteuer_kz', kz)} anteilig={anteiligStatus}
           />
+          {form.vorsteuer_kz === 'anteilig' && anteiligStatus.art !== 'verfuegbar' && anteiligStatus.art !== 'laedt' && (
+            <p className="text-xs text-orange-700" data-testid="vorsteuer-anteilig-nicht-moeglich">
+              „Vorsteuer anteilig“ ist gewählt, aber derzeit nicht möglich: {anteiligHinweisText(anteiligStatus)}
+            </p>
+          )}
+          {form.vorsteuer_kz === 'anteilig' && (
+            <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5" data-testid="vorsteuer-anteilig-entwurf">
+              {rechnung?.vorsteuer_kz === 'anteilig' && rechnung.vorsteuer_quote != null ? (
+                <>
+                  <div>
+                    Stand der letzten Speicherung: Quote <span className="font-semibold" data-testid="vorsteuer-anteilig-quote">{formatQuote(rechnung.vorsteuer_quote)}</span>
+                    {rechnung.vorsteuer_betrag != null && (
+                      <>, abziehbare Vorsteuer <span className="font-semibold tabular-nums" data-testid="vorsteuer-anteilig-betrag">{formatCent(zuCent(rechnung.vorsteuer_betrag))}</span></>
+                    )}
+                    {' '}(Vorschau aus dem vorläufigen Vorsteuerschlüssel).
+                  </div>
+                </>
+              ) : (
+                <div data-testid="vorsteuer-anteilig-ungespeichert">
+                  Quote und abziehbarer Betrag erscheinen nach dem Speichern (Vorschau aus dem vorläufigen Vorsteuerschlüssel).
+                </div>
+              )}
+              <div className="text-sky-800">
+                Verbindlich ist die Quote des Schlüssels im Jahr der Freigabe (Buchungsdatum). {ANTEILIG_NACHBUCHUNG_HINWEIS}
+              </div>
+            </div>
+          )}
           <p className="text-xs text-gray-400">
             Die Entscheidung kann auch erst in der Rechnungsfreigabe (Stufe 2) getroffen werden; dort ist sie Pflicht.
           </p>

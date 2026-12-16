@@ -5,16 +5,17 @@ import type { RechnungList } from '../../types'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { Button } from '../../components/ui/Button'
 import { datumDe, formatEuro } from '../buchhaltung/ustVoranmeldungHilfen'
-import { FREIGABE_STORNO_HINWEIS, rechnungFehler, vorsteuerBadgeText } from './vorsteuerHilfen'
+import { FREIGABE_STORNO_HINWEIS, FREIGABE_STORNO_HINWEIS_ANTEILIG, rechnungFehler, vorsteuerBadgeText } from './vorsteuerHilfen'
 
 /**
- * Storno der Freigabe einer unbezahlten Rechnung mit Vorsteuerabzug (Stufe 5b-3).
+ * Storno der Freigabe einer unbezahlten Rechnung mit Vorsteuerabzug ('voll' oder 'anteilig'; Stufe 5b-3/5c-5a).
  * Pflicht-Grund; zeigt nach Erfolg die Gegenbuchungen (`storno_buchungen`). Fehler 400/403/409 stehen lesbar im Dialog.
  */
 export function FreigabeStornoDialog({
   rechnung, onClose, onStorniert,
 }: {
   rechnung: Pick<RechnungList, 'id' | 'kreditor_name' | 'lieferant_name' | 'rechnungsnummer' | 'vorsteuer_kz' | 'vorsteuer_betrag' | 'ust_betrag'>
+    & Partial<Pick<RechnungList, 'vorsteuer_quote'>>
   /** Dialog schließen ohne Storno. */
   onClose: () => void
   /** Nach erfolgreichem Storno und dem Schließen des Ergebnisfensters. */
@@ -87,6 +88,9 @@ export function FreigabeStornoDialog({
         {vorsteuerBadgeText(rechnung) ? ` · ${vorsteuerBadgeText(rechnung)}` : ''}
       </p>
       <p className="text-xs text-gray-600" data-testid="storno-hinweis">{FREIGABE_STORNO_HINWEIS}</p>
+      {rechnung.vorsteuer_kz === 'anteilig' && (
+        <p className="text-xs text-gray-600" data-testid="storno-hinweis-anteilig">{FREIGABE_STORNO_HINWEIS_ANTEILIG}</p>
+      )}
       <div>
         <label htmlFor="freigabe-storno-grund" className="block text-xs font-medium text-gray-600 mb-1">
           Begründung (Pflichtfeld)

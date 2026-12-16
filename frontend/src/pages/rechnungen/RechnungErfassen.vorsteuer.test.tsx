@@ -9,6 +9,7 @@ import { objekteApi } from '../../api/objekte'
 import { buchhaltungApi } from '../../api/buchhaltung'
 import { wkzApi } from '../../api/wkz'
 import { vorgaengeApi } from '../../api/vorgaenge'
+import { vorsteuerSchluesselApi } from '../../api/vorsteuerSchluessel'
 import type { Rechnung } from '../../types'
 
 vi.mock('../../api/rechnungen', () => ({
@@ -21,6 +22,7 @@ vi.mock('../../api/objekte', () => ({ objekteApi: { list: vi.fn(), get: vi.fn(),
 vi.mock('../../api/buchhaltung', () => ({ buchhaltungApi: { konten: vi.fn() } }))
 vi.mock('../../api/wkz', () => ({ wkzApi: { vorlagenJeRechnung: vi.fn() } }))
 vi.mock('../../api/vorgaenge', () => ({ vorgaengeApi: { typenListe: vi.fn() } }))
+vi.mock('../../api/vorsteuerSchluessel', () => ({ vorsteuerSchluesselApi: { vorschau: vi.fn() } }))
 
 const api = vi.mocked(rechnungenApi)
 const oApi = vi.mocked(objekteApi)
@@ -82,6 +84,9 @@ beforeEach(() => {
   vi.mocked(buchhaltungApi.konten).mockResolvedValue(KONTEN as never)
   vi.mocked(wkzApi.vorlagenJeRechnung).mockResolvedValue([])
   vi.mocked(vorgaengeApi.typenListe).mockResolvedValue([])
+  // Stufe 5c-5a: die Masken laden die Schlüssel-Vorschau (Option „anteilig“); hier ohne Freischaltung (Verhalten der Altfälle unverändert)
+  vi.mocked(vorsteuerSchluesselApi.vorschau).mockResolvedValue(
+    { anteilig_freigeschaltet: false, aktiver_schluessel: null } as never)
 })
 
 describe('RechnungErfassen — Vorsteuerfelder je Objekttyp', () => {
@@ -97,7 +102,7 @@ describe('RechnungErfassen — Vorsteuerfelder je Objekttyp', () => {
     const nicht = screen.getByRole('radio', { name: /Kein Vorsteuerabzug/ })
     expect(voll).not.toBeChecked()
     expect(nicht).not.toBeChecked()
-    expect(screen.getByTestId('vorsteuer-gemischt-hinweis')).toHaveTextContent(/Aufteilung erst mit Stufe 5c; Gemeinkosten = nicht abziehbar/)
+    expect(screen.getByTestId('vorsteuer-gemischt-hinweis')).toHaveTextContent(/alle Einheiten des Objekts steuerpflichtig vermietet sind.*Kein Vorsteuerabzug.*anteilig/)
     expect(oApi.get).toHaveBeenCalledWith('o-zh')
   })
 

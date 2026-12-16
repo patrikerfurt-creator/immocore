@@ -173,8 +173,8 @@ export const ABSTIMMUNG_STATUS_LABEL: Record<UStAbstimmungStatus, string> = {
 }
 
 /**
- * Reiner Hinweis statt „In Ordnung“: Abstimmung 7d hat Status 'ok', ihr Text beginnt aber mit „Hinweis:“
- * (Vorsteuer evtl. nicht erfasst). Erkennung am Text-Präfix; andere Abstimmungen bleiben unberührt.
+ * Reiner Hinweis statt „In Ordnung“: die Abstimmungen 7d und 7f haben Status 'ok', ihr Text beginnt aber mit „Hinweis:“
+ * (7d: Vorsteuer evtl. nicht erfasst; 7f: Jahresausgleich der anteiligen Vorsteuer offen). Erkennung am Text-Präfix; andere Abstimmungen bleiben unberührt.
  */
 export function istHinweisAbstimmung(ab: { status: string; text: string }): boolean {
   return ab.status === 'ok' && ab.text.trimStart().startsWith('Hinweis:')
@@ -186,7 +186,7 @@ export function abstimmungStatusLabel(ab: { status: string; text: string }): str
   return ABSTIMMUNG_STATUS_LABEL[ab.status as UStAbstimmungStatus] ?? ab.status
 }
 
-/** Tailwind-Klassen je Status (grün / gelb / rot); mit `text` wird ein reiner Hinweis (7d) neutral-gelb gestrichelt dargestellt. */
+/** Tailwind-Klassen je Status (grün / gelb / rot); mit `text` wird ein reiner Hinweis (7d/7f) neutral-gelb gestrichelt dargestellt. */
 export function abstimmungKlassen(status: UStAbstimmungStatus | string, text?: string): string {
   if (text !== undefined && istHinweisAbstimmung({ status, text })) {
     return 'border-dashed border-yellow-400 bg-yellow-50 text-yellow-900'

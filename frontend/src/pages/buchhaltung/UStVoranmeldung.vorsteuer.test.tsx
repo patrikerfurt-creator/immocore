@@ -9,8 +9,9 @@ import type { UStAuswertung, UStVorschau, UStVoranmeldung as VoranmeldungDaten }
 import { useObjektStore } from '../../stores/objekt'
 
 /**
- * Stufe 5b-3, Frontend: Vorsteuer in der USt-Voranmeldung — Kz 66 (nur Steuer-Spalte), Kz 83, Abstimmung 7a–7d
- * (7d = Hinweis), neue Hinweise, Vorsteuer/Zahllast/Erstattung in der Vorschau und im Buchungssatz.
+ * Stufe 5b-3, Frontend: Vorsteuer in der USt-Voranmeldung — Kz 66 (nur Steuer-Spalte), Kz 83, Abstimmung 7a–7g
+ * (7d/7f = Hinweis, 7e/7g = Warnung bei Abweichung; Stufe 5c-5a ergänzt 7e–7g), neue Hinweise, Vorsteuer/Zahllast/Erstattung in der
+ * Vorschau und im Buchungssatz.
  */
 
 vi.mock('../../api/ustVoranmeldung', () => ({
@@ -24,8 +25,8 @@ vi.mock('../../api/ustVoranmeldung', () => ({
 const api = vi.mocked(ustVoranmeldungApi)
 const zApi = vi.mocked(ustFinanzamtZahlungApi)
 
-const HINWEIS_AUFTEILUNG = 'Aufteilung offen (Stufe 5c): 2 Rechnungen, Σ USt 57.00 € — nicht in Kz 66.'
-const HINWEIS_NICHT_ENTHALTEN = 'Vorsteuer (Kz 66) enthält nur die Vorsteuer aus Eingangsrechnungen mit Vorsteuerabzug. NICHT enthalten: Direktaufwand ohne Rechnung, WKZ, § 13b UStG und die Aufteilung in gemischt genutzten Objekten (Stufe 5c).'
+const HINWEIS_AUFTEILUNG = 'Gemeinkosten ohne Vorsteuerabzug in gemischt genutzten Objekten: 2 Rechnungen, Σ USt 57.00 — bewusst „Kein Vorsteuerabzug“ (Aufteilung nach § 15 Abs. 4 UStG nur über „Vorsteuer anteilig“, derzeit noch nicht freigeschaltet (Freischaltung erst nach Klärung mit dem Steuerberater; Flag VORSTEUER_ANTEILIG_AKTIV)).'
+const HINWEIS_NICHT_ENTHALTEN = 'Vorsteuer (Kz 66) enthält nur die Vorsteuer aus Eingangsrechnungen mit Vorsteuerabzug (Freigabe, Skonto-Korrektur, Gutschrift, Storno); bei „Vorsteuer anteilig“ (§ 15 Abs. 4 UStG) nur den nach der Quote abziehbaren Anteil. NICHT enthalten: Direktaufwand ohne Rechnung (E-Banking/Journal) und Wohnungskostenzuschüsse (WKZ) — auch in gemischt genutzten Objekten ohne anteiligen Abzug, Vorsteuer nach § 13b UStG, Einfuhrumsatzsteuer, der nicht abziehbare Anteil anteiliger Rechnungen und Rechnungen mit „Kein Vorsteuerabzug“ (auch Gemeinkosten in gemischt genutzten Objekten).'
 const HINWEIS_DEPLOY = 'Vorsteuer wird ab Einführung der Stufe 5b aus Eingangsrechnungen mit Vorsteuerabzug erfasst; für Zeiträume davor ist Kz 66 unvollständig.'
 const TEXT_7D = 'Hinweis: Vorsteuer evtl. nicht erfasst: 3 Buchungen, Σ brutto 357.00 (Ausgaben auf Aufwandskonten 50000–55999 ohne Eingangsrechnung). Sie sind nicht in Kz 66.'
 
@@ -114,7 +115,7 @@ describe('USt-Voranmeldung — Kennzahlen Kz 66 / Kz 83', () => {
   })
 })
 
-describe('USt-Voranmeldung — Abstimmung 7a–7d', () => {
+describe('USt-Voranmeldung — Abstimmung 7a–7g', () => {
   it('alle vier Zeilen erscheinen mit Status-Farben; 7d (ok + „Hinweis:“) ist ein gestrichelter gelber Hinweis statt grün', async () => {
     const user = userEvent.setup()
     rendere()
@@ -140,6 +141,72 @@ describe('USt-Voranmeldung — Abstimmung 7a–7d', () => {
     expect(within(d).queryByText('In Ordnung')).not.toBeInTheDocument()
     expect(within(d).getByText(TEXT_7D)).toBeInTheDocument()
     expect(within(d).getByText('357,00 €')).toBeInTheDocument()
+  })
+
+  it('7e (Warnung), 7f (ok + „Hinweis:“) und 7g (Warnung) der anteiligen Vorsteuer werden mit Status-Farbe, Beschriftung und Text dargestellt', async () => {
+    const TEXT_7E = '2 Rechnung(en) mit „Vorsteuer anteilig“ im Zeitraum. Quote seit der Freigabe ersetzt bei 1 Rechnung(en): Rechnung R-1: Quote bei Freigabe 40.00 %, aktiver Schlüssel 2027 jetzt 35.00 %.'
+    const TEXT_7F = 'Hinweis: Jahresausgleich für 2027 noch offen: 2027: Haus Test (2 Rechnung(en), abgezogene Vorsteuer Σ 76.00). Die Vorsteuer wurde mit der vorläufigen Quote abgezogen; die Berichtigung nach der endgültigen Quote erfolgt über den Jahresausgleich.'
+    const TEXT_7G = '1 von 1 Jahresausgleich(en) weichen ab: Ausgleich 2027 (Verbucht): Hauptbuch 10.00, Nebenbuch 12.00.'
+    api.auswertung.mockResolvedValue({
+      ...AUSWERTUNG,
+      abstimmungen: [
+        { nummer: 7, kennung: '7e', titel: 'Quote anteiliger Vorsteuer (Plausibilität)', status: 'warnung', text: TEXT_7E, betrag: null },
+        { nummer: 7, kennung: '7f', titel: 'Jahresausgleich der anteiligen Vorsteuer', status: 'ok', text: TEXT_7F, betrag: null },
+        { nummer: 7, kennung: '7g', titel: 'Vorsteuer-Jahresausgleich: Beine (Hauptbuch) gegen Nebenbuch', status: 'warnung', text: TEXT_7G, betrag: '-2.00' },
+      ],
+    })
+    const user = userEvent.setup()
+    rendere()
+    await werteAus(user)
+    await screen.findByTestId('ust-abstimmungen')
+    const sieben = screen.getAllByTestId('ust-abstimmung-7')
+    expect(sieben).toHaveLength(3)
+    const nach = (k: string) => sieben.find(e => e.getAttribute('data-kennung') === k) as HTMLElement
+
+    const e7 = nach('7e')
+    expect(e7).toHaveAttribute('data-status', 'warnung')
+    expect(e7.className).toContain('amber')
+    expect(e7).not.toHaveAttribute('data-hinweis')
+    expect(within(e7).getByText('Warnung')).toBeInTheDocument()
+    expect(within(e7).getByText(TEXT_7E)).toBeInTheDocument()
+
+    const f7 = nach('7f')
+    expect(f7).toHaveAttribute('data-status', 'ok')
+    expect(f7).toHaveAttribute('data-hinweis', 'ja')
+    expect(f7.className).toContain('yellow')
+    expect(f7.className).toContain('border-dashed')
+    expect(f7.className).not.toContain('green')
+    expect(within(f7).getByText('Hinweis')).toBeInTheDocument()
+    expect(within(f7).queryByText('In Ordnung')).not.toBeInTheDocument()
+    expect(within(f7).getByText(TEXT_7F)).toBeInTheDocument()
+
+    const g7 = nach('7g')
+    expect(g7).toHaveAttribute('data-status', 'warnung')
+    expect(g7.className).toContain('amber')
+    expect(within(g7).getByText('Warnung')).toBeInTheDocument()
+    expect(within(g7).getByText(TEXT_7G)).toBeInTheDocument()
+    expect(within(g7).getByText(/2,00.€/)).toBeInTheDocument()
+  })
+
+  it('7e/7f ohne Auffälligkeit (Status ok, kein „Hinweis:“-Präfix) sind grün', async () => {
+    api.auswertung.mockResolvedValue({
+      ...AUSWERTUNG,
+      abstimmungen: [
+        { nummer: 7, kennung: '7e', titel: 'Quote anteiliger Vorsteuer (Plausibilität)', status: 'ok', text: 'Keine Rechnungen mit „Vorsteuer anteilig“ mit Freigabe im Zeitraum.', betrag: null },
+        { nummer: 7, kennung: '7f', titel: 'Jahresausgleich der anteiligen Vorsteuer', status: 'ok', text: 'Kein Jahresausgleich der anteiligen Vorsteuer offen (oder noch nicht fällig).', betrag: null },
+      ],
+    })
+    const user = userEvent.setup()
+    rendere()
+    await werteAus(user)
+    await screen.findByTestId('ust-abstimmungen')
+    const sieben = screen.getAllByTestId('ust-abstimmung-7')
+    expect(sieben).toHaveLength(2)
+    for (const e of sieben) {
+      expect(e.className).toContain('green')
+      expect(e).not.toHaveAttribute('data-hinweis')
+      expect(within(e).getByText('In Ordnung')).toBeInTheDocument()
+    }
   })
 
   it('andere ok-Abstimmungen ohne „Hinweis:“-Präfix bleiben grün', async () => {

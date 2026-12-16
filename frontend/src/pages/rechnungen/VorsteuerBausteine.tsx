@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { Link, useInRouterContext } from 'react-router-dom'
 import type { VorsteuerKz } from '../../types'
 import {
-  GEMISCHT_HINWEIS, VORSTEUER_KZ_LABEL, buchungsvorschau, formatCent, istKleinbetrag, nettoUstBrutto,
-  normalisiereBetrag, ustVorschlagKleinbetrag,
+  ANTEILIG_NACHBUCHUNG_HINWEIS, GEMISCHT_HINWEIS, VORSTEUER_AUFTEILUNG_PFAD, VORSTEUER_KZ_LABEL, anteiligHinweisText,
+  berechneAnteiligeVorsteuer, buchungsvorschau, formatCent, formatQuote, istKleinbetrag, nettoUstBrutto,
+  normalisiereBetrag, ustVorschlagKleinbetrag, zuCent,
 } from './vorsteuerHilfen'
-import type { BuchungsvorschauEingabe } from './vorsteuerHilfen'
+import type { AnteiligEingabe, AnteiligStatus, BuchungsvorschauEingabe } from './vorsteuerHilfen'
 import { formatEuro } from '../buchhaltung/ustVoranmeldungHilfen'
 
 /** Kleine Anzeige-Bausteine der Vorsteuer-Masken (Erfassung und Freigabe). Reine Darstellung, keine Finanzlogik. */
@@ -31,23 +33,90 @@ export function NettoUstBruttoAnzeige({ netto, ust, brutto }: { netto: string; u
   )
 }
 
-/** Radio „Vorsteuerabzug: voll / nicht abziehbar“ — ohne Vorbelegung (`wert === ''`). */
+/**
+ * Erklärung, warum „anteilig“ (noch) nicht wählbar ist; bei fehlendem Schlüssel mit Link auf die Seite zur Feststellung
+ * (`/buchhaltung/vorsteuer-aufteilung`, entsteht in Stufe 5c-5b). Außerhalb eines Routers ein einfacher Link.
+ */
+export function AnteiligHinweis({ status }: { status: AnteiligStatus }) {
+  const imRouter = useInRouterContext()
+  const text = anteiligHinweisText(status)
+  if (text == null) return null
+  const farbe = status.art === 'laedt' ? 'text-gray-500' : 'text-orange-700'
+  if (status.art === 'kein_schluessel') {
+    const [vorLink] = text.split('Buchhaltung → Vorsteuer-Aufteilung')
+    const linkText = 'Buchhaltung → Vorsteuer-Aufteilung'
+    return (
+      <p className={`text-xs ${farbe}`} data-testid="vorsteuer-anteilig-hinweis" data-status={status.art}>
+        {vorLink}
+        {imRouter
+          ? <Link to={VORSTEUER_AUFTEILUNG_PFAD} className="underline text-blue-700">{linkText}</Link>
+          : <a href={VORSTEUER_AUFTEILUNG_PFAD} className="underline text-blue-700">{linkText}</a>}
+        {' feststellen.'}
+      </p>
+    )
+  }
+  return <p className={`text-xs ${farbe}`} data-testid="vorsteuer-anteilig-hinweis" data-status={status.art}>{text}</p>
+}
+
+/**
+ * Radio „Vorsteuerabzug: voll / anteilig / nicht abziehbar“ — ohne Vorbelegung (`wert === ''`). Die Option „anteilig“ erscheint,
+ * wenn `anteilig` (Bewertung aus `useAnteiligStatus`) übergeben wird; nicht wählbar mit erklärendem Text, solange sie nicht
+ * `verfuegbar` ist. Ohne `anteilig` (z. B. WEG gibt es hier nie) bleibt die Auswahl bei „voll / nicht“.
+ */
 export function VorsteuerRadio({
-  name, wert, onChange, disabled = false,
-}: { name: string; wert: VorsteuerKz; onChange: (kz: 'voll' | 'nicht') => void; disabled?: boolean }) {
+  name, wert, onChange, disabled = false, anteilig,
+}: {
+  name: string; wert: VorsteuerKz; onChange: (kz: 'voll' | 'nicht' | 'anteilig') => void; disabled?: boolean
+  anteilig?: AnteiligStatus
+}) {
+  const optionen = anteilig ? (['voll', 'anteilig', 'nicht'] as const) : (['voll', 'nicht'] as const)
   return (
     <fieldset className="space-y-1" disabled={disabled}>
       <legend className="text-xs text-gray-500 mb-1">Vorsteuerabzug *</legend>
-      {(['voll', 'nicht'] as const).map(kz => (
-        <label key={kz} className="flex items-center gap-2 text-sm text-gray-700">
-          <input
-            type="radio" name={name} value={kz} checked={wert === kz} onChange={() => onChange(kz)}
-          />
-          {VORSTEUER_KZ_LABEL[kz]}
-        </label>
-      ))}
+      {optionen.map(kz => {
+        const gesperrt = kz === 'anteilig' && anteilig?.art !== 'verfuegbar'
+        return (
+          <label key={kz} className={`flex items-center gap-2 text-sm ${gesperrt ? 'text-gray-400' : 'text-gray-700'}`}>
+            <input
+              type="radio" name={name} value={kz} checked={wert === kz} disabled={gesperrt} onChange={() => onChange(kz)}
+            />
+            {VORSTEUER_KZ_LABEL[kz]}
+          </label>
+        )
+      })}
+      {anteilig && <AnteiligHinweis status={anteilig} />}
       <p className="text-xs text-gray-500" data-testid="vorsteuer-gemischt-hinweis">{GEMISCHT_HINWEIS}</p>
     </fieldset>
+  )
+}
+
+/**
+ * Anzeige bei „anteilig“: Jahr, Quote, abziehbarer und nicht abziehbarer Betrag (berechnet wie im Backend, nur Anzeige; das Backend
+ * rechnet beim Freigeben verbindlich neu).
+ */
+export function AnteiligAnzeige({ jahr, quote, eingabe }: { jahr: number; quote: string; eingabe: Omit<AnteiligEingabe, 'quote'> }) {
+  const r = berechneAnteiligeVorsteuer({ ...eingabe, quote })
+  return (
+    <div className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 space-y-0.5" data-testid="vorsteuer-anteilig-info">
+      <div>
+        Vorläufiger Vorsteuerschlüssel <span data-testid="vorsteuer-anteilig-jahr">{jahr}</span>: Quote{' '}
+        <span className="font-semibold" data-testid="vorsteuer-anteilig-quote">{formatQuote(quote)}</span>
+      </div>
+      {r ? (
+        <>
+          <div>
+            Abziehbare Vorsteuer: <span className="font-semibold tabular-nums" data-testid="vorsteuer-anteilig-abziehbar">{formatCent(r.abziehbar)}</span>
+            {' · '}Nicht abziehbar (bleibt im Aufwand):{' '}
+            <span className="font-semibold tabular-nums" data-testid="vorsteuer-anteilig-nicht-abziehbar">{formatCent(r.nichtAbziehbar)}</span>
+          </div>
+          <div className="text-sky-800">
+            Je Position auf 0,01 abgerundet (Gutschrift aufgerundet) — nur Anzeige, beim Freigeben rechnet das System verbindlich.
+          </div>
+        </>
+      ) : (
+        <div className="text-orange-700">Abziehbarer Betrag nicht berechenbar — USt-Betrag prüfen.</div>
+      )}
+    </div>
   )
 }
 
@@ -99,6 +168,7 @@ export function BuchungsvorschauBox({ eingabe }: { eingabe: BuchungsvorschauEing
   const zeilen = buchungsvorschau(eingabe)
   if (!zeilen) return null
   const voll = eingabe.kz === 'voll'
+  const anteilig = eingabe.kz === 'anteilig'
   return (
     <div className="rounded border border-gray-200 bg-gray-50 px-3 py-2" data-testid="vorsteuer-buchungsvorschau">
       <div className="text-xs font-semibold text-gray-600 mb-1">Buchungsvorschau (nur Anzeige)</div>
@@ -114,12 +184,18 @@ export function BuchungsvorschauBox({ eingabe }: { eingabe: BuchungsvorschauEing
           ))}
         </tbody>
       </table>
-      {voll && (
+      {anteilig && (
+        <div className="text-xs text-gray-600 mt-1" data-testid="vorsteuer-buchungsvorschau-op">
+          Kreditor-OP: {formatCent(zuCent(eingabe.brutto))} (Brutto{eingabe.istGutschrift ? ', Gutschrift' : ''}).
+        </div>
+      )}
+      {(voll || anteilig) && (
         <div className="text-xs text-amber-800 mt-1">
           Die Buchungen werden festgeschrieben; Vorsteuerkennzeichen, Beträge und Splits sind danach fest.
           Korrektur nur über „Freigabe stornieren“ (unbezahlt) bzw. Gutschrift.
         </div>
       )}
+      {anteilig && <div className="text-xs text-amber-800 mt-1">{ANTEILIG_NACHBUCHUNG_HINWEIS}</div>}
     </div>
   )
 }

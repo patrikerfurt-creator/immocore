@@ -12,7 +12,7 @@ import { SplitEditor } from '../../components/rechnungen/SplitEditor'
 import { FreigabeStornoDialog } from './FreigabeStornoDialog'
 import { kannFreigabeStornieren, vorsteuerBadgeText } from './vorsteuerHilfen'
 
-/** Badge „Vorsteuer: voll (190,00 €)“ / „Vorsteuer: nicht abziehbar“ (nichts ohne Entscheidung). */
+/** Badge „Vorsteuer: voll (190,00 €)“ / „Vorsteuer: anteilig 40,00 % (76,00 €)“ / „Vorsteuer: nicht abziehbar“ (nichts ohne Entscheidung). */
 function VorsteuerBadge({ rechnung }: { rechnung: RechnungList }) {
   const text = vorsteuerBadgeText(rechnung)
   if (!text) return null
@@ -20,7 +20,8 @@ function VorsteuerBadge({ rechnung }: { rechnung: RechnungList }) {
     <span
       data-testid="vorsteuer-badge"
       className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-        rechnung.vorsteuer_kz === 'voll' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}
+        rechnung.vorsteuer_kz === 'voll' ? 'bg-emerald-100 text-emerald-800'
+          : rechnung.vorsteuer_kz === 'anteilig' ? 'bg-sky-100 text-sky-800' : 'bg-gray-100 text-gray-700'}`}
     >
       {text}
     </span>

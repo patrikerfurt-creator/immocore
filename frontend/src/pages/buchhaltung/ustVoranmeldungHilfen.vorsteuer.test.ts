@@ -5,7 +5,7 @@ import {
 
 const TEXT_7D = 'Hinweis: Vorsteuer evtl. nicht erfasst: 3 Buchungen, Σ brutto 357.00.'
 
-describe('istHinweisAbstimmung (7d: ok + „Hinweis:“)', () => {
+describe('istHinweisAbstimmung (7d/7f: ok + „Hinweis:“)', () => {
   it('erkennt den Text-Präfix nur bei Status ok', () => {
     expect(istHinweisAbstimmung({ status: 'ok', text: TEXT_7D })).toBe(true)
     expect(istHinweisAbstimmung({ status: 'ok', text: '  Hinweis: mit Leerraum davor' })).toBe(true)
