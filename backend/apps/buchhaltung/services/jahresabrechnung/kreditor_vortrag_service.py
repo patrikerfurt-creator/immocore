@@ -22,7 +22,7 @@ Sonderfall: Existiert im Altjahr keine festgeschriebene Buchung zum OP
 (Buchung fehlt oder steht noch im Entwurf), gibt es dort nichts aufzulösen.
 Dann wird ausschließlich der OP vorgetragen, ohne Buchungen.
 
-Vorsteuer ZH/SEV (Stufe 5b-1b, F8q): OPs von Rechnungen mit ``vorsteuer_kz='voll'`` werden NICHT vorgetragen — die
+Vorsteuer ZH/SEV (Stufe 5b-1b, F8q): OPs von Rechnungen mit Vorsteuerabzug (``vorsteuer_kz`` 'voll' oder 'anteilig', 5c-2) werden NICHT vorgetragen — die
 Ursprungsbuchung des OP trägt nur den Nettobetrag, die Vorsteuer liegt auf 1576. Der Vortrag ist ein Batch: diese OPs
 werden übersprungen und unter ``uebersprungen`` im Ergebnis gemeldet; die übrigen OPs laufen unverändert.
 """
@@ -33,6 +33,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import Buchung, Buchungsart, KreditorOP
+from apps.rechnungen.services.vorsteuer_service import hat_vorsteuerabzug
 from apps.konten.services import konto_im_jahr
 from apps.objekte.models import Wirtschaftsjahr
 
@@ -142,9 +143,9 @@ def vortrage_kreditor_ops(ja, op_ids: list, user) -> dict:
             'betrag': str(op.betrag_offen),
             'hinweis': HINWEIS_VORSTEUER_UEBERSPRUNGEN,
         }
-        for op in ops if op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll'
+        for op in ops if op.rechnung_id and hat_vorsteuerabzug(op.rechnung.vorsteuer_kz)
     ]
-    ops = [op for op in ops if not (op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll')]
+    ops = [op for op in ops if not (op.rechnung_id and hat_vorsteuerabzug(op.rechnung.vorsteuer_kz))]
 
     for op in ops:
         if op.status not in ('offen', 'teilbezahlt'):

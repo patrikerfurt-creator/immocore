@@ -784,9 +784,10 @@ def _abstimmung_7b_ohne_rechnung(summen: _Summen) -> UStAbstimmung:
 def _erwartete_vorsteuer(rechnung, von: date, bis: date):
     """Erwarteter Kz-66-Beitrag einer Rechnung im Zeitraum (Nebenbuch) oder ``None`` (nicht ermittelbar).
 
-    Freigabe-Zeitraum (Datum der Phase-1-Buchung = ``op_buchung``): ``vorsteuer_betrag`` (Gutschrift negativ).
-    Zahlungs-Zeitraum (Datum der Zahlungsbuchung): minus die Skonto-USt. Eine stornierte Rechnung saldiert sich im
-    Freigabe-Zeitraum auf 0 (Gegenbuchungen zum Originaldatum).
+    Freigabe-Zeitraum (Datum der Phase-1-Buchung = ``op_buchung``): ``vorsteuer_betrag`` (Gutschrift negativ; bei 'anteilig'
+    der festgehaltene abziehbare Anteil). Zahlungs-Zeitraum (Datum der Zahlungsbuchung): minus die Skonto-Korrektur (bei
+    'voll' die Skonto-USt, bei 'anteilig' die korrigierte abziehbare Vorsteuer ``skonto_vorsteuer_anteilig``). Eine
+    stornierte Rechnung saldiert sich im Freigabe-Zeitraum auf 0 (Gegenbuchungen zum Originaldatum).
     """
     from apps.rechnungen.services import vorsteuer_service
 
@@ -802,12 +803,17 @@ def _erwartete_vorsteuer(rechnung, von: date, bis: date):
             return None
         if von <= zahlung.buchungsdatum <= bis:
             try:
-                anteile = vorsteuer_service.verteile_skonto(
-                    vorsteuer_service.positionen_der_rechnung(rechnung), rechnung.skonto_betrag,
-                )
+                positionen = vorsteuer_service.positionen_der_rechnung(rechnung)
+                anteile = vorsteuer_service.verteile_skonto(positionen, rechnung.skonto_betrag)
+                if rechnung.vorsteuer_kz == vorsteuer_service.KZ_ANTEILIG:
+                    if rechnung.vorsteuer_quote is None:
+                        return None
+                    korrektur = vorsteuer_service.skonto_vorsteuer_anteilig(positionen, anteile, rechnung.vorsteuer_quote)
+                    erwartet -= sum((a.vst for a in korrektur), _NULL)
+                else:
+                    erwartet -= sum((a.ust for a in anteile), _NULL)
             except ValidationError:
                 return None
-            erwartet -= sum((a.ust for a in anteile), _NULL)
     return erwartet
 
 
@@ -819,14 +825,15 @@ def _abstimmung_7c_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> 
     """
     from django.db.models import Q
     from apps.rechnungen.models import Rechnung
+    from apps.rechnungen.services import vorsteuer_service
 
     titel = 'Vorsteuer je Rechnung (Nebenbuch) gegen Hauptbuch'
     rechnungen = (
         Rechnung.objects.filter(
             Q(pk__in=list(summen.vorsteuer_je_rechnung))
-            | Q(objekt__in=objekte, vorsteuer_kz='voll', op_buchung__buchungsdatum__gte=von,
+            | Q(objekt__in=objekte, vorsteuer_kz__in=vorsteuer_service.KZ_MIT_ABZUG, op_buchung__buchungsdatum__gte=von,
                 op_buchung__buchungsdatum__lte=bis)
-            | Q(objekt__in=objekte, vorsteuer_kz='voll', skonto_genutzt=True,
+            | Q(objekt__in=objekte, vorsteuer_kz__in=vorsteuer_service.KZ_MIT_ABZUG, skonto_genutzt=True,
                 kreditor_op__zahlung_buchung__buchungsdatum__gte=von, kreditor_op__zahlung_buchung__buchungsdatum__lte=bis)
         ).select_related('op_buchung', 'kreditor_op__zahlung_buchung').order_by('rechnungsnummer', 'id')
     )

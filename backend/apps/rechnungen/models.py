@@ -439,14 +439,18 @@ class Rechnung(models.Model):
     # --- Vorsteuer ZH/SEV (Stufe 5b-1a) -------------------------------------
     # '' = Altbestand / Objekt ohne Vorsteuer (Buchung wie bisher), 'nicht' = Objekt mit USt, aber kein
     # Vorsteuerabzug (Buchung wie bisher, brutto), 'voll' = Vorsteuer wird bei Freigabe auf 1576 gebucht.
-    # Spaeter (Stufe 5c) kommt 'anteilig' hinzu. Bei Freigabe wird das Kennzeichen als Snapshot festgehalten.
+    # 'anteilig' (Stufe 5c-2, § 15 Abs. 4 UStG): nur der Anteil ``vorsteuer_quote`` % der USt wird abgezogen; die Quote und der
+    # Vorsteuer-Schluessel, aus dem sie stammt, werden bei der Freigabe als Snapshot festgehalten (nie vom Client geliefert).
+    # Bei Freigabe wird das Kennzeichen als Snapshot festgehalten.
     VORSTEUER_KZ_KEINE = ''
     VORSTEUER_KZ_VOLL = 'voll'
     VORSTEUER_KZ_NICHT = 'nicht'
+    VORSTEUER_KZ_ANTEILIG = 'anteilig'
     VORSTEUER_KZ_CHOICES = [
         ('', 'Nicht festgelegt (Altbestand / Objekt ohne Umsatzsteuer)'),
         ('voll', 'Vorsteuer voll abziehbar'),
         ('nicht', 'Kein Vorsteuerabzug'),
+        ('anteilig', 'Vorsteuer anteilig abziehbar'),
     ]
     ust_betrag = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True,
@@ -459,7 +463,17 @@ class Rechnung(models.Model):
     )
     vorsteuer_betrag = models.DecimalField(
         max_digits=12, decimal_places=2, default=Decimal('0'),
-        help_text="Abziehbarer Vorsteuerbetrag (Snapshot): 0 bei ''/'nicht', = ust_betrag bei 'voll'.",
+        help_text="Abziehbarer Vorsteuerbetrag (Snapshot): 0 bei ''/'nicht', = ust_betrag bei 'voll', "
+                  "Summe der je Position abgerundeten Anteile bei 'anteilig'.",
+    )
+    vorsteuer_quote = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        help_text="Nur bei 'anteilig': abziehbarer Anteil in Prozent (Snapshot der Quote des Vorsteuer-Schluessels bei der "
+                  "Freigabe; wird nie vom Client geliefert).",
+    )
+    vorsteuer_schluessel = models.ForeignKey(
+        'buchhaltung.VorsteuerSchluessel', on_delete=models.PROTECT, null=True, blank=True, related_name='rechnungen',
+        help_text="Nur bei 'anteilig': der vorlaeufige Vorsteuer-Schluessel, dessen Quote bei der Freigabe festgehalten wurde.",
     )
 
     class Meta:
@@ -468,7 +482,7 @@ class Rechnung(models.Model):
         ordering = ['-erstellt_am']
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(vorsteuer_kz__in=['', 'voll', 'nicht']),
+                condition=models.Q(vorsteuer_kz__in=['', 'voll', 'nicht', 'anteilig']),
                 name='ck_rg_vorsteuer_kz_gueltig',
             ),
             models.CheckConstraint(
@@ -487,8 +501,18 @@ class Rechnung(models.Model):
                     (models.Q(vorsteuer_kz__in=['', 'nicht']) & models.Q(vorsteuer_betrag=0))
                     | (models.Q(vorsteuer_kz='voll') & models.Q(ust_betrag__isnull=False)
                        & models.Q(vorsteuer_betrag=models.F('ust_betrag')))
+                    | (models.Q(vorsteuer_kz='anteilig') & models.Q(ust_betrag__isnull=False)
+                       & models.Q(vorsteuer_quote__isnull=False) & models.Q(vorsteuer_schluessel__isnull=False)
+                       & models.Q(vorsteuer_quote__gte=0) & models.Q(vorsteuer_quote__lte=100)
+                       & models.Q(vorsteuer_betrag__gte=0) & models.Q(vorsteuer_betrag__lte=models.F('ust_betrag')))
                 ),
                 name='ck_rg_vorsteuer_betrag',
+            ),
+            # Quote und Schluessel gibt es nur beim Kennzeichen 'anteilig'.
+            models.CheckConstraint(
+                condition=models.Q(vorsteuer_kz='anteilig')
+                | (models.Q(vorsteuer_quote__isnull=True) & models.Q(vorsteuer_schluessel__isnull=True)),
+                name='ck_rg_quote_nur_anteilig',
             ),
         ]
 
@@ -576,7 +600,7 @@ class RechnungSplitPosition(models.Model):
         help_text='Bruttobetrag der Position (inkl. Umsatzsteuer); die Summe aller Positionen = betrag_brutto.',
     )
     position       = models.PositiveIntegerField(default=0, help_text='Reihenfolge (0-basiert)')
-    # Vorsteuer ZH/SEV (Stufe 5b-1a): nur bei Rechnungen mit vorsteuer_kz='voll' Pflicht.
+    # Vorsteuer ZH/SEV (Stufe 5b-1a): nur bei Rechnungen mit Vorsteuerabzug ('voll'/'anteilig') Pflicht.
     ust_satz       = models.DecimalField(
         max_digits=5, decimal_places=2, null=True, blank=True,
         help_text='Umsatzsteuersatz der Position in Prozent.',
@@ -584,6 +608,11 @@ class RechnungSplitPosition(models.Model):
     ust_betrag     = models.DecimalField(
         max_digits=12, decimal_places=2, null=True, blank=True,
         help_text='In der Position (betrag, brutto) enthaltene Umsatzsteuer; 0 <= ust_betrag <= betrag.',
+    )
+    vorsteuer_abziehbar = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text="Abziehbare Vorsteuer der Position (Snapshot bei der Freigabe): bei 'voll' = ust_betrag, bei 'anteilig' "
+                  "der abgerundete Anteil, sonst leer; 0 <= vorsteuer_abziehbar <= ust_betrag.",
     )
 
     class Meta:
@@ -596,6 +625,12 @@ class RechnungSplitPosition(models.Model):
                 condition=models.Q(ust_betrag__isnull=True)
                 | (models.Q(ust_betrag__gte=0) & models.Q(ust_betrag__lte=models.F('betrag'))),
                 name='ck_rgsplit_ust_bereich',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(vorsteuer_abziehbar__isnull=True)
+                | (models.Q(ust_betrag__isnull=False) & models.Q(vorsteuer_abziehbar__gte=0)
+                   & models.Q(vorsteuer_abziehbar__lte=models.F('ust_betrag'))),
+                name='ck_rgsplit_vorsteuer_abziehbar',
             ),
         ]
 

@@ -30,6 +30,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import Buchung, Buchungsart, KreditorOP
+from apps.rechnungen.services.vorsteuer_service import hat_vorsteuerabzug
 
 BA_AUSBUCHUNG = '056'
 BELEG_REFERENZ_PREFIX = 'KREDITOR-OP-AUSBUCHUNG'
@@ -134,8 +135,8 @@ def ausbuchen(objekt, op_nummern: list, gegenkonto, buchungsdatum, user,
     for op in ops:
         # Vorsteuer ZH/SEV (Stufe 5b-1b, F8q): Die Ausbuchung wuerde die bereits abgezogene Vorsteuer (1576) stehen
         # lassen — die Berichtigung nach § 17 Abs. 2 Nr. 1 UStG ist noch nicht gebaut. Ganze Ausbuchung abgelehnt,
-        # nichts gebucht. '' (Altbestand/WEG) und 'nicht' bleiben unveraendert.
-        if op.rechnung_id and op.rechnung.vorsteuer_kz == 'voll':
+        # nichts gebucht. '' (Altbestand/WEG) und 'nicht' bleiben unveraendert; 'anteilig' (5c-2) ist wie 'voll' gesperrt.
+        if op.rechnung_id and hat_vorsteuerabzug(op.rechnung.vorsteuer_kz):
             raise ValidationError(f'OP-{op.op_nummer}: {MSG_VORSTEUER_GESPERRT}')
         if op.status not in ('offen', 'teilbezahlt'):
             raise ValidationError(

@@ -20,6 +20,14 @@ Belegnummer geteilt, Status 'festgeschrieben':
 
 Der KreditorOP bleibt über den BRUTTO-Betrag. Gutschrift: alle Beine vertauscht. Für '' (Altbestand, WEG, Objekte ohne
 Steuer) und 'nicht' bleibt die Buchung BYTE-GLEICH wie bisher (Regel F8).
+
+Vorsteuer anteilig (Stufe 5c-2, § 15 Abs. 4 UStG): bei ``vorsteuer_kz='anteilig'`` ist die Buchung dieselbe, nur mit dem
+ABZIEHBAREN Anteil statt der vollen USt (Quote = Snapshot des aktiven vorläufigen Vorsteuerschlüssels, je Position abgerundet):
+
+  Soll 15900 (BRUTTO - Σ abziehbar) / Haben Kreditor 70xxx
+  Soll 1576  (je Satz Σ abziehbar)  / Haben Kreditor 70xxx   (steuer_kz='vorsteuer', ust_satz; entfällt bei Quote 0)
+
+Quote, Schlüssel und der abziehbare Betrag je Split (``vorsteuer_abziehbar``) werden an der Rechnung festgehalten.
 """
 from datetime import date
 from django.core.exceptions import ValidationError
@@ -132,8 +140,9 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
     freigegeben_von darf None sein (System-Auto-Buchung via Erkennungs-Pipeline).
     buchungsdatum: Nachbuchung in vergangenes WJ — defaults to today.
     vorsteuer_kz / ust_betrag (optional, Stufe 5b-1a): überschreiben die Werte am Rechnungsdatensatz (Freigabe-Dialog);
-    sonst gelten die dort erfassten Werte. In Objekten mit Umsatzsteuer (ZH/SEV) ist die ausdrückliche Wahl 'voll' oder
-    'nicht' Pflicht, sonst ValidationError. Das Kennzeichen wird bei der Freigabe als Snapshot festgehalten.
+    sonst gelten die dort erfassten Werte. In Objekten mit Umsatzsteuer (ZH/SEV) ist die ausdrückliche Wahl 'voll',
+    'anteilig' oder 'nicht' Pflicht, sonst ValidationError. Das Kennzeichen wird bei der Freigabe als Snapshot festgehalten
+    (bei 'anteilig' zusätzlich Quote, Vorsteuerschlüssel und der abziehbare Betrag je Split).
     Warnungen (z.B. USt weicht von Netto x Satz ab) stehen danach in ``rechnung.vorsteuer_warnungen``.
     """
     if rechnung.op_buchung_id:
@@ -194,8 +203,9 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
     ist_gutschrift = getattr(rechnung, 'ist_gutschrift', False)
 
     # Vorsteuer (Stufe 5b-1a): Pflichtangaben prüfen, BEVOR irgendetwas gebucht wird.
-    plan = plane_vorsteuer(rechnung, heute)
-    konto_1576 = finde_konto_vorsteuer(rechnung.objekt_id, heute) if plan.voll else None
+    plan = plane_vorsteuer(rechnung, heute, schluessel_sperren=True)      # Schluessel gesperrt lesen (H2)
+    # 1576 wird nur gebraucht, wenn es ein Bein gibt ('voll' immer; 'anteilig' nur bei abziehbarer Vorsteuer > 0, Quote 0 -> keins)
+    konto_1576 = finde_konto_vorsteuer(rechnung.objekt_id, heute) if (plan.voll or (plan.anteilig and plan.ust_je_satz)) else None
 
     # Buchungsrichtung: bei Gutschrift Soll/Haben invertiert
     if ist_gutschrift:
@@ -218,7 +228,7 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
     )
     belegnr = _naechste_belegnr(heute)
 
-    if plan.voll:
+    if plan.abzug:
         buchung = _buche_freigabe_mit_vorsteuer(
             rechnung, plan, konto_15900, kreditor_konto, konto_1576, ist_gutschrift,
             heute, buchungstext, belegnr, wj, freigegeben_von,
@@ -265,6 +275,8 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
     # Snapshot der Vorsteuer-Entscheidung (danach unveränderlich, siehe vorsteuer_service)
     rechnung.vorsteuer_kz = plan.kz
     rechnung.vorsteuer_betrag = plan.vorsteuer_betrag
+    rechnung.vorsteuer_quote = plan.quote
+    rechnung.vorsteuer_schluessel = plan.schluessel
     rechnung.vorsteuer_warnungen = plan.warnungen
 
     # GoBD: Beleg wird mit der OP-Buchung unveränderlich
@@ -273,16 +285,35 @@ def rechnung_freigeben(rechnung, aufwandskonto: Konto, freigegeben_von=None, buc
 
     rechnung.save(update_fields=[
         "aufwandskonto", "op_buchung", "status", "vorsteuer_kz", "vorsteuer_betrag", "ust_betrag",
+        "vorsteuer_quote", "vorsteuer_schluessel",
     ])
+    _halte_split_vorsteuer_fest(rechnung, plan)
 
     return rechnung
 
 
+def _halte_split_vorsteuer_fest(rechnung, plan) -> None:
+    """Snapshot des abziehbaren Betrags je Split bei der Freigabe ('voll' = USt der Position, 'anteilig' = Anteil).
+
+    Bei '' und 'nicht' bleibt ``vorsteuer_abziehbar`` leer (kein Abzug). Reihenfolge wie in ``plane_vorsteuer``/
+    ``positionen_der_rechnung`` (position, id); je Split ein Update (die Splits sind nach der Freigabe fest)."""
+    if not plan.abzug:
+        return
+    splits = list(rechnung.splits.order_by('position', 'id'))
+    if not splits:
+        return
+    if len(splits) != len(plan.vst_je_position):
+        raise ValidationError('Die Split-Positionen passen nicht zur Vorsteuerberechnung — Freigabe nicht möglich.')
+    for split, vst in zip(splits, plan.vst_je_position):
+        type(split).objects.filter(pk=split.pk).update(vorsteuer_abziehbar=vst)
+
+
 def _buche_freigabe_mit_vorsteuer(rechnung, plan, konto_15900, kreditor_konto, konto_1576, ist_gutschrift,
                                   datum, buchungstext, belegnr, wj, erstellt_von) -> Buchung:
-    """Phase 1 bei vorsteuer_kz='voll': Netto-Buchung + je Steuersatz ein 1576-Bein, gleiche Belegnummer, festgeschrieben.
+    """Phase 1 bei vorsteuer_kz='voll'/'anteilig': Netto-Buchung + je Steuersatz ein 1576-Bein, gleiche Belegnummer, festgeschrieben.
 
-    Normal:     Soll 15900 / Haben 70xxx (netto)  und  Soll 1576 / Haben 70xxx (USt, steuer_kz 'vorsteuer', ust_satz).
+    Normal:     Soll 15900 / Haben 70xxx (brutto minus abziehbare Vorsteuer; bei 'voll' = netto)  und
+                Soll 1576 / Haben 70xxx (abziehbare Vorsteuer je Satz, steuer_kz 'vorsteuer', ust_satz; bei 'voll' = USt).
     Gutschrift: alle Beine vertauscht (Haben 1576). Liegt ``datum`` in einem per USt-Voranmeldung verbuchten Zeitraum,
     wirft ``Buchung.save`` ``UStZeitraumGesperrt`` — die umschliessende Transaktion rollt dann alles zurück.
     Gibt die Netto-Buchung zurück (sie wird ``Rechnung.op_buchung`` und ``KreditorOP.buchung``).

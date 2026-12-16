@@ -19,7 +19,7 @@ from apps.rechnungen.models import Kreditor, KreditorRegel, Rechnung, Verarbeitu
 from apps.rechnungen.services.invoice_parser import (
     extract_invoice_data, get_file_hash,
 )
-from apps.rechnungen.services.vorsteuer_service import verwerfe_veralteten_ust_betrag
+from apps.rechnungen.services.vorsteuer_service import verwerfe_veralteten_ust_betrag, ziehe_vorsteuer_im_entwurf_nach
 
 ERLAUBTE_ENDUNGEN = {'.pdf', '.png', '.jpg', '.jpeg', '.tiff', '.tif'}
 PFLICHTFELDER = {
@@ -593,6 +593,8 @@ def ocr_erneut_ausfuehren(rechnung: Rechnung) -> Rechnung:
     rechnung.kundennummer            = kundennummer
     rechnung.ist_gutschrift          = parsed.get('is_credit_note', False)
     rechnung.ki_extraktion           = _herkunft(parsed)
+    # Ein Entwurf mit 'voll'/'anteilig' behaelt Betrag/Quote/Schluessel nur, wenn er zu den neuen Werten passt (sonst Kennzeichen '').
+    vorsteuer_hinweis = ziehe_vorsteuer_im_entwurf_nach(rechnung)
 
     if fehlende:
         rechnung.verarbeitungsnotiz = f'OCR wiederholt – noch unvollständig: {", ".join(fehlende)}'
@@ -627,5 +629,10 @@ def ocr_erneut_ausfuehren(rechnung: Rechnung) -> Rechnung:
         Verarbeitungslog.objects.create(
             rechnung=rechnung, aktion='E-Rechnung: USt-Betrag nicht übernommen', status=rechnung.status,
             details=ust_hinweis,
+        )
+    if vorsteuer_hinweis:
+        Verarbeitungslog.objects.create(
+            rechnung=rechnung, aktion='Vorsteuer-Kennzeichen zurückgesetzt', status=rechnung.status,
+            details=vorsteuer_hinweis,
         )
     return rechnung

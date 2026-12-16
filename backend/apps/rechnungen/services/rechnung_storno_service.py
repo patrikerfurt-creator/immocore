@@ -1,7 +1,9 @@
 """
 Storno der Freigabe einer Eingangsrechnung mit Vorsteuer (Stufe 5b-1b). FINANZWIRKSAM.
 
-Nur fuer Rechnungen mit ``vorsteuer_kz='voll'`` (ZH/SEV mit Umsatzsteuer), solange sie UNBEZAHLT sind. Fuer '' (Altbestand,
+Nur fuer Rechnungen mit Vorsteuerabzug (``vorsteuer_kz`` 'voll' oder 'anteilig', ZH/SEV mit Umsatzsteuer), solange sie UNBEZAHLT
+sind. Bei 'anteilig' (Stufe 5c-2) gilt dasselbe: die Gegenbuchungen spiegeln die BETRAEGE DER ORIGINALBUCHUNGEN (kein Neurechnen
+mit der Quote). Fuer '' (Altbestand,
 WEG, Objekte ohne Steuer) und 'nicht' gibt es bewusst KEINEN Storno-Service (Regel F8: unveraenderter Bestand); ihre
 Korrektur laeuft wie bisher.
 
@@ -31,7 +33,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from apps.rechnungen.services.vorsteuer_service import KZ_VOLL
+from apps.rechnungen.services.vorsteuer_service import hat_vorsteuerabzug
 
 BA_STORNO = '098'   # STO
 
@@ -71,7 +73,7 @@ def _pruefe_stornierbar(rechnung) -> None:
     """Zustandspruefungen in fester Reihenfolge (Konflikt, Art der Rechnung, Zahlungsstand, Status)."""
     if rechnung.status == 'storniert':
         raise RechnungStornoKonflikt('Die Rechnung ist bereits storniert.')
-    if rechnung.vorsteuer_kz != KZ_VOLL:
+    if not hat_vorsteuerabzug(rechnung.vorsteuer_kz):
         raise ValidationError(MSG_KEIN_SERVICE)
     if rechnung.status in ('bezahlt', 'teilbezahlt') or rechnung.aufwand_buchung_id:
         raise ValidationError(MSG_BEZAHLT)
@@ -80,6 +82,15 @@ def _pruefe_stornierbar(rechnung) -> None:
             f'Rechnung im Status „{rechnung.get_status_display()}“ kann nicht storniert werden '
             '(nur freigegebene, unbezahlte Rechnungen).'
         )
+
+
+def _pruefe_kein_jahresausgleich(rechnung) -> None:
+    """Hook fuer den Jahresausgleich der Vorsteuer-Quote (Stufe 5c-4): ein Storno ist gesperrt, wenn das Freigabejahr der
+    'anteilig'-Rechnung bereits einen verbuchten Jahresausgleich hat.
+
+    TODO 5c-4: pruefen und ``ValidationError`` werfen, sobald es das Modell des Jahresausgleichs gibt. In 5c-2 gibt es noch
+    keinen Jahresausgleich; die Funktion prueft deshalb bewusst nichts."""
+    return None
 
 
 def _pruefe_op(rechnung):
@@ -202,11 +213,11 @@ def _lege_gegenbuchung_an(rechnung, original, wj, konto_soll, konto_haben, ba, g
 
 @transaction.atomic
 def storniere_rechnung_freigabe(rechnung, grund, user):
-    """Storniert die Freigabe einer unbezahlten Rechnung mit Vorsteuerabzug ('voll').
+    """Storniert die Freigabe einer unbezahlten Rechnung mit Vorsteuerabzug ('voll' oder 'anteilig').
 
     Ablauf (alles in EINER Transaktion; jeder Fehler hinterlaesst nichts):
       1. Grund Pflicht; Rechnung unter Zeilensperre frisch lesen.
-      2. Zustandspruefungen (bereits storniert -> ``RechnungStornoKonflikt``; nicht 'voll' / bezahlt / falscher Status ->
+      2. Zustandspruefungen (bereits storniert -> ``RechnungStornoKonflikt``; ohne Vorsteuerabzug / bezahlt / falscher Status ->
          ``ValidationError``), Kreditor-OP unberuehrt offen, nur Phase-1-Beine vorhanden.
       3. Je Bein: Wirtschaftsjahr des ORIGINALDATUMS offen, Konten strikt in diesem Wirtschaftsjahr, Zeitraum nicht per
          Voranmeldung verbucht (sonst ``UStZeitraumGesperrt``).
@@ -219,6 +230,7 @@ def storniere_rechnung_freigabe(rechnung, grund, user):
     grund = _pruefe_grund(grund)
     frisch = _frische_rechnung(rechnung)
     _pruefe_stornierbar(frisch)
+    _pruefe_kein_jahresausgleich(frisch)
     op = _pruefe_op(frisch)
     beine = _phase1_beine(frisch)
     _pruefe_ust_zeitraum(frisch, beine)

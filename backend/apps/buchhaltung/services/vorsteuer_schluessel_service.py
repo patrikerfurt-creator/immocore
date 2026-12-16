@@ -1,8 +1,9 @@
 """
 Vorsteuer-Schluessel ZH/SEV (Stufe 5c-1, § 15 Abs. 4 UStG) — Auto-Quote, Feststellung, Versionierung. OHNE Buchungswirkung.
 
-Dieses Modul stellt je Objekt/Jahr/Art eine Vorsteuer-Quote fest (``VorsteuerSchluessel``); gebucht wird damit noch NICHTS
-(die Anbindung an Eingangsrechnungen und Buchungen folgt in 5c-2). Alle Berechnungen sind rein lesend.
+Dieses Modul stellt je Objekt/Jahr/Art eine Vorsteuer-Quote fest (``VorsteuerSchluessel``); es bucht selbst NICHTS (die
+Eingangsrechnung mit ``vorsteuer_kz='anteilig'`` haelt die Quote bei der Freigabe als Snapshot fest, Stufe 5c-2; ein Schluessel,
+auf den freigegebene Rechnungen verweisen, kann nicht mehr storniert, nur ersetzt werden). Alle Berechnungen sind rein lesend.
 
 Aufbau (eine Funktion = eine Aufgabe):
 
@@ -391,11 +392,12 @@ def berechne_flaechenquote(objekt, jahr: int, modus: str = MODUS_IST, stichtag: 
 # Abfragen und Vorschlag
 # ---------------------------------------------------------------------------
 
-def aktiver_schluessel(objekt, jahr: int, art: str = 'vorlaeufig'):
-    """Der aktive ``VorsteuerSchluessel`` zu (Objekt, Jahr, Art) oder None."""
+def aktiver_schluessel(objekt, jahr: int, art: str = 'vorlaeufig', sperren: bool = False):
+    """Der aktive ``VorsteuerSchluessel`` zu (Objekt, Jahr, Art) oder None; ``sperren=True``: ``select_for_update`` (in Transaktion)."""
     from apps.buchhaltung.models import VorsteuerSchluessel
 
-    return VorsteuerSchluessel.objects.filter(objekt=objekt, jahr=jahr, art=art, status=STATUS_AKTIV).first()
+    qs = VorsteuerSchluessel.objects.select_for_update() if sperren else VorsteuerSchluessel.objects
+    return qs.filter(objekt=objekt, jahr=jahr, art=art, status=STATUS_AKTIV).first()
 
 
 @dataclass(frozen=True)
@@ -546,14 +548,23 @@ def stelle_schluessel_fest(objekt, jahr: int, art: str, methode: str, user, quot
 # Storno
 # ---------------------------------------------------------------------------
 
-def _pruefe_keine_rechnung_verweist(schluessel) -> None:
-    """Hook: ein Schluessel, auf den eine Eingangsrechnung verweist, darf nicht storniert werden.
+MSG_RECHNUNGEN_VERWEISEN = (
+    'Der Schlüssel kann nicht storniert werden: Rechnungen verweisen darauf (Quote-Snapshot der Freigabe). '
+    'Bitte einen neuen Schlüssel feststellen — der bisherige wird dabei ersetzt, die bereits freigegebenen Rechnungen '
+    'behalten ihre Quote (ersetzen statt stornieren).'
+)
 
-    TODO 5c-2: sobald es ``Rechnung.vorsteuer_schluessel`` gibt (Migration rechnungen 0031), hier pruefen, ob eine
-    Rechnung (freigegeben, nicht storniert) auf diesen Schluessel verweist, und dann ``ValidationError`` werfen.
-    In 5c-1 gibt es dieses Feld noch NICHT; der Aufruf prueft deshalb bewusst nichts.
-    """
-    return None
+
+def _pruefe_keine_rechnung_verweist(schluessel) -> None:
+    """Ein Schluessel, auf den eine FREIGEGEBENE Eingangsrechnung verweist, darf nicht storniert werden (REST 409).
+
+    Massgeblich ist ``Rechnung.vorsteuer_schluessel`` mit gesetzter OP-Buchung (Freigabe; auch Rechnungen, deren Freigabe
+    storniert wurde, bleiben als Beleg der Quote bestehen). Entwuerfe zaehlen nicht: ihre Quote/ihr Schluessel ist nur eine
+    Vorschau, die die Freigabe neu setzt. Ersetzen bleibt immer erlaubt (alte Rechnungen behalten ihren Snapshot)."""
+    from apps.rechnungen.models import Rechnung
+
+    if Rechnung.objects.filter(vorsteuer_schluessel=schluessel, op_buchung__isnull=False).exists():
+        raise VorsteuerSchluesselKonflikt(MSG_RECHNUNGEN_VERWEISEN)
 
 
 @transaction.atomic

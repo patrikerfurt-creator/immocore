@@ -7,7 +7,9 @@ class RechnungSplitPositionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = RechnungSplitPosition
-        fields = ['id', 'aufwandskonto', 'aufwandskonto_label', 'betrag', 'position', 'ust_satz', 'ust_betrag']
+        fields = ['id', 'aufwandskonto', 'aufwandskonto_label', 'betrag', 'position', 'ust_satz', 'ust_betrag',
+                  'vorsteuer_abziehbar']
+        read_only_fields = ['vorsteuer_abziehbar']   # Snapshot der Freigabe, nie vom Client
 
     def get_aufwandskonto_label(self, obj):
         k = obj.aufwandskonto
@@ -94,7 +96,8 @@ class RechnungSerializer(serializers.ModelSerializer):
     class Meta:
         model = Rechnung
         fields = '__all__'
-        read_only_fields = ['id', 'erstellt_am', 'sha256_hash', 'vorsteuer_betrag']
+        # vorsteuer_quote/-schluessel: Snapshot der Freigabe (bei 'anteilig'), nie vom Client
+        read_only_fields = ['id', 'erstellt_am', 'sha256_hash', 'vorsteuer_betrag', 'vorsteuer_quote', 'vorsteuer_schluessel']
 
     def validate(self, attrs):
         """Vorsteuer ZH/SEV (Stufe 5b-1a): Kennzeichen/USt prüfen, ``vorsteuer_betrag`` mitführen (Snapshot-Schutz).
@@ -103,6 +106,7 @@ class RechnungSerializer(serializers.ModelSerializer):
         alle anderen Schreibzugriffe laufen unverändert.
         """
         attrs = super().validate(attrs)
+        from datetime import date
         from django.core.exceptions import ValidationError as DjangoValidationError
         from .services import vorsteuer_service as vs
 
@@ -119,8 +123,8 @@ class RechnungSerializer(serializers.ModelSerializer):
             if vs.verwerfe_veralteten_ust_betrag(neu):
                 attrs['ust_betrag'] = None
         fest = {f: attrs[f] for f in vs.FELDER_NACH_FREIGABE_FEST if f in attrs}
-        betrifft_vorsteuer = any(f in attrs for f in ('vorsteuer_kz', 'ust_betrag'))
-        if not betrifft_vorsteuer and not (inst is not None and inst.vorsteuer_kz == vs.KZ_VOLL and fest):
+        betrifft_vorsteuer = any(f in attrs for f in ('vorsteuer_kz', 'ust_betrag', 'objekt', 'rechnungsdatum', 'ist_gutschrift'))
+        if not betrifft_vorsteuer and not (inst is not None and vs.hat_vorsteuerabzug(inst.vorsteuer_kz) and fest):
             return attrs
 
         def wert(feld):
@@ -129,8 +133,12 @@ class RechnungSerializer(serializers.ModelSerializer):
         try:
             if inst is not None:
                 vs.pruefe_vorsteuer_nach_freigabe_unveraendert(inst, fest)
-            attrs['vorsteuer_betrag'] = vs.pruefe_vorsteuer_felder(
+            if inst is not None and inst.op_buchung_id and vs.hat_vorsteuerabzug(inst.vorsteuer_kz):
+                return attrs     # mit Vorsteuerabzug freigegeben: Snapshot bleibt (Aenderungen oben abgewiesen)
+            (attrs['vorsteuer_betrag'], attrs['vorsteuer_quote'],
+             attrs['vorsteuer_schluessel']) = vs.vorsteuer_felder_fuer_entwurf(
                 wert('objekt'), wert('vorsteuer_kz'), wert('ust_betrag'), wert('betrag_netto'), wert('betrag_brutto'),
+                wert('rechnungsdatum') or date.today(), bool(wert('ist_gutschrift')),
             )
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages)
@@ -269,7 +277,7 @@ class RechnungListSerializer(serializers.ModelSerializer):
             'kostenverursacher_id', 'erfasst_von_name',
             'splits',
             # --- Vorsteuer ZH/SEV (Stufe 5b-1a) ---
-            'ust_betrag', 'vorsteuer_kz', 'vorsteuer_betrag',
+            'ust_betrag', 'vorsteuer_kz', 'vorsteuer_betrag', 'vorsteuer_quote', 'vorsteuer_schluessel',
         ]
 
     def get_kreditor_name(self, obj):

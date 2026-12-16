@@ -394,7 +394,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
     def erfassen(self, request):
         """Erfassen/Aktualisieren durch die Buchhaltung + Ampel + Modus
         (entwurf | zur_freigabe | freigeben) — Spec 4.3."""
-        from datetime import datetime
+        from datetime import date, datetime
         from decimal import Decimal, InvalidOperation
         from apps.objekte.models import Objekt, Einheit
         from apps.konten.models import Konto
@@ -456,10 +456,15 @@ class RechnungViewSet(viewsets.ModelViewSet):
         try:
             vorsteuer_service.pruefe_vorsteuer_nach_freigabe_unveraendert(
                 rechnung, {f: getattr(rechnung, f) for f in vorsteuer_service.FELDER_NACH_FREIGABE_FEST})
-            rechnung.vorsteuer_betrag = vorsteuer_service.pruefe_vorsteuer_felder(
-                Objekt.objects.filter(pk=rechnung.objekt_id).first() if rechnung.objekt_id else None,
-                rechnung.vorsteuer_kz, rechnung.ust_betrag,
-                rechnung.betrag_netto, rechnung.betrag_brutto)
+            if not (rechnung.op_buchung_id and vorsteuer_service.hat_vorsteuerabzug(rechnung.vorsteuer_kz)):
+                # Entwurf: Betrag (bei 'anteilig' zusaetzlich Quote/Schluessel als Vorschau, nie vom Client) mitfuehren.
+                # Mit Vorsteuerabzug freigegeben: Snapshot bleibt unveraendert (oben geprueft).
+                (rechnung.vorsteuer_betrag, rechnung.vorsteuer_quote,
+                 rechnung.vorsteuer_schluessel) = vorsteuer_service.vorsteuer_felder_fuer_entwurf(
+                    Objekt.objects.filter(pk=rechnung.objekt_id).first() if rechnung.objekt_id else None,
+                    rechnung.vorsteuer_kz, rechnung.ust_betrag,
+                    rechnung.betrag_netto, rechnung.betrag_brutto,
+                    rechnung.rechnungsdatum or date.today(), bool(rechnung.ist_gutschrift))
         except DjangoValidationError as exc:
             return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -482,7 +487,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
             if gueltig and len(gueltig) < 2:
                 return Response({'error': 'Mindestens 2 Split-Positionen erforderlich.'},
                                 status=status.HTTP_400_BAD_REQUEST)
-            if rechnung.op_buchung_id and rechnung.vorsteuer_kz == 'voll':
+            if rechnung.op_buchung_id and vorsteuer_service.hat_vorsteuerabzug(rechnung.vorsteuer_kz):
                 return Response({'error': vorsteuer_service.MSG_SPLITS_FEST}, status=status.HTTP_400_BAD_REQUEST)
             for s in gueltig:
                 try:
@@ -983,7 +988,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
         Body: { "positionen": [{"aufwandskonto": "<uuid>", "betrag": "150.00",
                                 "ust_satz": "19.00", "ust_betrag": "23.95"}, ...] }
         Mindestens 2 Positionen, Summe muss = betrag_brutto. ``ust_satz``/``ust_betrag`` sind optional (Vorsteuer
-        ZH/SEV); ohne sie bleiben sie leer. Bei einer freigegebenen Rechnung mit Vorsteuerabzug ('voll') sind die
+        ZH/SEV); ohne sie bleiben sie leer. Bei einer freigegebenen Rechnung mit Vorsteuerabzug ('voll'/'anteilig') sind die
         Splits festgeschrieben (400).
         """
         from decimal import Decimal, InvalidOperation
@@ -1379,11 +1384,18 @@ class RechnungViewSet(viewsets.ModelViewSet):
             rechnung.leistungstext or rechnung.leistungsbeschreibung or ''
         )
 
+        # Betrag/Brutto/Objekt koennen sich geaendert haben: Vorsteuer eines 'voll'/'anteilig'-Entwurfs nachziehen (sonst IntegrityError).
+        vorsteuer_hinweis = vorsteuer_service.ziehe_vorsteuer_im_entwurf_nach(rechnung)
         rechnung.save()
         Verarbeitungslog.objects.create(
             rechnung=rechnung, aktion='Manuell erfasst', status=rechnung.status,
             details=f'Durch {request.user.get_full_name() or request.user.username}',
         )
+        if vorsteuer_hinweis:
+            Verarbeitungslog.objects.create(
+                rechnung=rechnung, aktion='Vorsteuer-Kennzeichen zurückgesetzt', status=rechnung.status,
+                details=vorsteuer_hinweis,
+            )
         return Response(RechnungSerializer(rechnung, context={'request': request}).data)
 
     # ------------------------------------------------------------------
