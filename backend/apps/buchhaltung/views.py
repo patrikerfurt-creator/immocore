@@ -239,13 +239,15 @@ class BuchungViewSet(viewsets.ModelViewSet):
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_sollstellung_service import pruefe_buchung_manuell_aenderbar
         from .services.ust_voranmeldung_sperre_service import (
-            pruefe_buchung_nicht_ust_verrechnung, pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto,
+            pruefe_buchung_nicht_ust_verrechnung, pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
         )
         try:
             pruefe_buchung_manuell_aenderbar(original)
             pruefe_buchung_nicht_ust_verrechnung(original)
-            # F9: auch die Entwurfs-Kopie ist eine manuelle Journalbuchung (Konten werden uebernommen)
-            pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto(original.objekt, original.soll_konto, original.haben_konto)
+            # F9/1780: auch die Entwurfs-Kopie ist eine manuelle Journalbuchung (Konten werden uebernommen)
+            pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(
+                original.objekt, original.soll_konto, original.haben_konto,
+            )
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         if original.status != 'storniert':

@@ -627,11 +627,12 @@ class F9ManuellVorsteuerkontoTest(_Basis):
         resp = self.client.post(self.URL, self.payload('1576', '18000', objekt=sev, wj=wj), format='json')
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_andere_konten_und_1776_1780_unberuehrt(self):
-        """Nur 1576 ist Teil von F9: 1780 (und 1776 ausserhalb verbuchter Zeitraeume) bleibt im manuellen Pfad wie bisher."""
-        for soll, haben in (('18000', '41500'), ('18000', '1780')):
-            resp = self.client.post(self.URL, self.payload(soll, haben), format='json')
-            self.assertEqual(resp.status_code, 201, resp.content)
+    def test_andere_konten_unberuehrt_1780_hat_eigene_sperre(self):
+        """F9 betrifft 1576; 1780 ist seit der 1780-Sperre ebenfalls zu (test_manuelle_buchung_1780_sperre)."""
+        resp = self.client.post(self.URL, self.payload('18000', '41500'), format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(self.URL, self.payload('18000', '1780'), format='json')
+        self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_weg_objekt_unveraendert(self):
         weg = lege_objekt('990418', typ='WEG', pflichtig=False)

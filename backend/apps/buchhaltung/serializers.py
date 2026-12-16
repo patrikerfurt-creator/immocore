@@ -99,15 +99,16 @@ class BuchungSerializer(serializers.ModelSerializer):
                 {'steuer_kz': 'Der Steuerschlüssel „vorsteuer“ wird nur von der Eingangsrechnung vergeben.'}
             )
 
-        # Stufe 5b-2 (F9): in ZH/SEV-Objekten bebucht die manuelle Journalbuchung 1576 weder im Soll noch im Haben.
+        # Stufe 5b-2 (F9) + Sperre 1780: in ZH/SEV-Objekten bebucht die manuelle Journalbuchung 1576 und 1780
+        # weder im Soll noch im Haben.
         # Geprueft wird nur, wenn Konten/Objekt gesetzt oder geaendert werden (Neuanlage, PUT, PATCH mit diesen Feldern);
         # die internen Services (Rechnung, Voranmeldung) gehen nicht ueber den Serializer.
         if self.instance is None or {'soll_konto', 'haben_konto', 'objekt'} & set(attrs):
             from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
-                pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto,
+                pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
             )
             try:
-                pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto(
+                pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(
                     attrs['objekt'] if 'objekt' in attrs else getattr(self.instance, 'objekt', None),
                     attrs['soll_konto'] if 'soll_konto' in attrs else getattr(self.instance, 'soll_konto', None),
                     attrs['haben_konto'] if 'haben_konto' in attrs else getattr(self.instance, 'haben_konto', None),

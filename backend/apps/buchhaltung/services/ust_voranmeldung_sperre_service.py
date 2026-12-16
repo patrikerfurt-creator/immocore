@@ -14,6 +14,9 @@ Zwei Aufgaben, bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Servic
                                           ZH/SEV weder im Soll noch im Haben (nur Eingangsrechnungen mit Vorsteuer).
                                           ``pruefe_buchung_nicht_ust_verrechnung`` ruft alle drei Guards (die vier Aufrufstellen
                                           in ``BuchungViewSet`` bleiben damit unveraendert).
+* ``pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten``  F9 + Sperre 1780: wie oben, zusaetzlich das
+                                          Finanzamt-Verrechnungskonto 1780 (nur ueber Voranmeldung und Finanzamt-Zahlung).
+                                          Das ist die Pruefung, die der manuelle Pfad (Serializer, neu_buchen) aufruft.
 
 Steuerrelevant ist eine Buchung, wenn ihr ``steuer_kz`` ``ust_pflichtig`` oder ``ust_frei_4_12`` ist ODER eines ihrer
 Sachkonto-Beine das Konto 1776 (Umsatzsteuer) bzw. 1576 (Vorsteuer) ist. ``nicht_steuerbar`` (Nebenforderungen ohne
@@ -29,6 +32,9 @@ from django.core.exceptions import ValidationError
 
 KONTO_UST = '1776'
 KONTO_VORSTEUER = '1576'
+# Finanzamt-Verrechnungskonto; Gegenstueck zu ust_voranmeldung_verbuchen_service.KONTO_FINANZAMT (hier bewusst ohne
+# schweren Import dupliziert, ein Test haelt beide gleich).
+KONTO_FINANZAMT = '1780'
 SPERR_KONTEN = (KONTO_UST, KONTO_VORSTEUER)
 SPERR_STEUER_KZ = ('ust_pflichtig', 'ust_frei_4_12')
 
@@ -45,6 +51,10 @@ MSG_BUCHUNG_EINGANGSRECHNUNG = (
 MSG_MANUELL_1576_GESPERRT = (
     '1576 wird nur über Eingangsrechnungen mit Vorsteuer bebucht — in Zinshaus-/SEV-Objekten nicht über die '
     'manuelle Journalbuchung.'
+)
+MSG_MANUELL_1780_GESPERRT = (
+    'Das USt-Verrechnungskonto 1780 wird nur über die USt-Voranmeldung und die Zahlung/Erstattung ans Finanzamt '
+    '(E-Banking: „USt-Zahlung/Erstattung Finanzamt“) bebucht; manuelle Buchungen sind hier nicht möglich.'
 )
 
 
@@ -155,3 +165,32 @@ def pruefe_manuelle_buchung_nicht_auf_vorsteuerkonto(objekt, soll_konto, haben_k
 
     if objekt.objekt_typ in MIETOBJEKT_TYPEN:
         raise ValidationError(MSG_MANUELL_1576_GESPERRT)
+
+
+def pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(objekt, soll_konto, haben_konto) -> None:
+    """Manuelle Journalbuchung in ZH/SEV-Objekten: weder 1576 (F9) noch 1780 im Soll oder Haben.
+
+    1780 wird nur ueber die USt-Voranmeldung (Verbuchen/Storno) und die Finanzamt-Zahlung (inkl. E-Banking) bebucht;
+    eine manuelle Buchung flosse weder in die Voranmeldungs-Auswertung noch in ``offener_betrag`` ein und verschoebe den
+    1780-Saldo gegenueber Voranmeldungen/Zahlungen. Wie bei 1576 gilt die Sperre fuer alle Mietobjekt-Typen (ZH/SEV),
+    unabhaengig von ``umsatzsteuer_pflichtig``; WEG-Objekte bleiben unberuehrt (Spec F8). Betrifft die Buchung beide
+    Konten, enthaelt der ``ValidationError`` beide Meldungen (1576 zuerst).
+
+    Die internen Services (Voranmeldung, Finanzamt-Zahlung, E-Banking, Rechnung) buchen ueber ``Buchung.objects.create``
+    und rufen diese Pruefung nicht auf.
+    """
+    if objekt is None:
+        return
+    nummern = {k.kontonummer for k in (soll_konto, haben_konto) if k is not None}
+    if not nummern & {KONTO_VORSTEUER, KONTO_FINANZAMT}:
+        return
+    from apps.buchhaltung.services.miet_sollstellung_service import MIETOBJEKT_TYPEN
+
+    if objekt.objekt_typ not in MIETOBJEKT_TYPEN:
+        return
+    meldungen = []
+    if KONTO_VORSTEUER in nummern:
+        meldungen.append(MSG_MANUELL_1576_GESPERRT)
+    if KONTO_FINANZAMT in nummern:
+        meldungen.append(MSG_MANUELL_1780_GESPERRT)
+    raise ValidationError(meldungen)
