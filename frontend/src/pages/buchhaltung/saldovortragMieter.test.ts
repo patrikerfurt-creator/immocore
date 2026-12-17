@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  aktiverSaldovortrag, istMonatserster, istSteuerfreiesMieterkonto, positionsBetrag, saldovortragAnlegbar, vortragBetrag,
+  aktiverSaldovortrag, istMonatserster, istSteuerfreiesMieterkonto, istSteuerpflichtigesMieterkonto, optionalerBetrag,
+  positionsBetrag, saldovortragAnlegbar, saldovortragDialogMoeglich, saldovortragLabel, ustSatzAnzeige, ustSatzEingabe,
+  vortragBetrag,
 } from './saldovortragMieter'
 import type { MietSollstellung } from '../../api/mietSollstellung'
 import type { PersonenkontoSaldo } from '../../types'
@@ -66,5 +68,48 @@ describe('saldovortragMieter', () => {
     const s = ss({ positionen: [{ ba_nr: '015', brutto: '900.00' }] as never })
     expect(positionsBetrag(s, '015')).toBe('900.00')
     expect(positionsBetrag(s, '016')).toBe('0.00')
+  })
+})
+
+describe('saldovortragMieter — steuerpflichtige Verträge (4f-5b)', () => {
+  it('steuerpflichtiges Mieterkonto: nur Mieter mit Vertrag und USt-Option; saldovortragAnlegbar bleibt steuerfrei-only', () => {
+    expect(istSteuerpflichtigesMieterkonto(konto({ umsatzsteuer_option: true }))).toBe(true)
+    expect(istSteuerpflichtigesMieterkonto(konto())).toBe(false)
+    expect(istSteuerpflichtigesMieterkonto(konto({ umsatzsteuer_option: null }))).toBe(false)
+    expect(istSteuerpflichtigesMieterkonto(konto({ umsatzsteuer_option: true, mietvertrag_id: null }))).toBe(false)
+    expect(istSteuerpflichtigesMieterkonto(null)).toBe(false)
+    expect(saldovortragAnlegbar(konto({ umsatzsteuer_option: true }), [])).toBe(false)
+  })
+
+  it('Dialog möglich: steuerfrei und steuerpflichtig, nur geladen und ohne aktiven Vortrag', () => {
+    expect(saldovortragDialogMoeglich(konto(), [])).toBe(true)
+    expect(saldovortragDialogMoeglich(konto({ umsatzsteuer_option: true }), [])).toBe(true)
+    expect(saldovortragDialogMoeglich(konto({ umsatzsteuer_option: true }), undefined)).toBe(false)
+    expect(saldovortragDialogMoeglich(konto({ umsatzsteuer_option: true }), [ss()])).toBe(false)
+    expect(saldovortragDialogMoeglich(konto({ debitor_typ: 'eigentuemer', mietvertrag_id: null, umsatzsteuer_option: null }), [])).toBe(false)
+  })
+
+  it('ustSatzEingabe / optionalerBetrag / ustSatzAnzeige', () => {
+    expect(ustSatzEingabe('19')).toBe('19.00')
+    expect(ustSatzEingabe('7,5')).toBe('7.50')
+    expect(ustSatzEingabe('  ')).toBe('')
+    expect(ustSatzEingabe('0')).toBeNull()
+    expect(ustSatzEingabe('100,01')).toBeNull()
+    expect(ustSatzEingabe('abc')).toBeNull()
+    expect(optionalerBetrag('')).toBe('')
+    expect(optionalerBetrag('380,10')).toBe('380.10')
+    expect(optionalerBetrag('1.076,50')).toBe('1076.50')
+    expect(optionalerBetrag('x')).toBeNull()
+    expect(ustSatzAnzeige('19.00')).toBe('19')
+    expect(ustSatzAnzeige('7.50')).toBe('7,5')
+  })
+
+  it('saldovortragLabel: „inkl. x % USt“ nur bei steuerpflichtigem Vortrag mit Satz', () => {
+    expect(saldovortragLabel({ ust_satz: '19.00', vortrag_ust_behandlung: 'bei_zahlung' })).toBe('Saldovortrag (inkl. 19 % USt)')
+    expect(saldovortragLabel({ ust_satz: '7.00', vortrag_ust_behandlung: 'bereits_versteuert' })).toBe('Saldovortrag (inkl. 7 % USt)')
+    expect(saldovortragLabel({ ust_satz: '0.00', vortrag_ust_behandlung: '' })).toBe('Saldovortrag')
+    expect(saldovortragLabel({ ust_satz: null, vortrag_ust_behandlung: 'bei_zahlung' })).toBe('Saldovortrag')
+    expect(saldovortragLabel({})).toBe('Saldovortrag')
+    expect(saldovortragLabel(undefined)).toBe('Saldovortrag')
   })
 })

@@ -113,11 +113,14 @@ describe('Saldovortrag — Sichtbarkeit der Schaltfläche im Mieterkonto', () =>
     expect(screen.getByRole('dialog', { name: 'Saldovortrag (Altbestand) übernehmen' })).toBeInTheDocument()
   })
 
-  it('steuerpflichtiger Vertrag (USt-Option): keine Schaltfläche', async () => {
+  // Seit 4f-5b bewusst geändert: steuerpflichtige Verträge bekommen die Schaltfläche; ob angelegt werden darf,
+  // entscheidet der Schalter `ust_vortrag_aktiv` im Dialog (siehe MietSaldovortrag.ust.test.tsx).
+  it('steuerpflichtiger Vertrag (USt-Option), Schalter aus: Schaltfläche öffnet Dialog mit grauem Hinweis', async () => {
+    const user = userEvent.setup()
     auszug(konto({ umsatzsteuer_option: true }))
     await waitFor(() => expect(mListe).toHaveBeenCalled())
-    await screen.findByText('Keine Buchungen vorhanden')
-    expect(screen.queryByRole('button', { name: 'Saldovortrag' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Saldovortrag' }))
+    expect(screen.getByTestId('sv-ust-gesperrt')).toBeInTheDocument()
   })
 
   it('aktiver Saldovortrag vorhanden: keine Schaltfläche, dafür die Anzeige mit Stornieren', async () => {

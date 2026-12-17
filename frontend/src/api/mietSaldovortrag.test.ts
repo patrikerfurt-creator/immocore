@@ -36,4 +36,14 @@ describe('mietSaldovortragApi', () => {
     expect(post).toHaveBeenCalledWith('/miet-saldovortraege/', body)
     expect(r).toBe('POST')
   })
+
+  it('Vorschau/Anlage reichen USt-Felder und Bestätigung unverändert durch (steuerpflichtiger Vertrag)', async () => {
+    const body = {
+      ...EINGABE, ust_satz: '19.00', ust_miete: '380.00', bestaetigung_ust: true, bestaetigung_behandlung: 'bei_zahlung' as const,
+    }
+    await mietSaldovortragApi.vorschau(body)
+    expect(post).toHaveBeenCalledWith('/miet-saldovortraege/vorschau/', body)
+    await mietSaldovortragApi.anlegen(body)
+    expect(post).toHaveBeenCalledWith('/miet-saldovortraege/', body)
+  })
 })

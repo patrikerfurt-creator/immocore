@@ -6,7 +6,7 @@ import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
 import { useObjektStore } from '../../stores/objekt'
 import { NebenforderungBadge } from './NebenforderungBadge'
-import { SaldovortragAbstimmungBox } from './MietSaldovortrag'
+import { SaldovortragAbstimmungBox, useSaldovortraegeObjekt } from './MietSaldovortrag'
 
 export const MIETER_OP_MAHNHINWEIS =
   'Das Mahnwesen für Mieter gibt es unter „Mahnwesen Mieter“, es ist aber noch hinter einem Freigabe-Schalter (Steuerberater/Anwalt); bis zur Freigabe bitte manuell mahnen.'
@@ -61,6 +61,9 @@ export function MieterOffenePosten() {
     queryFn: () => mietZahlungApi.guthabenUebersicht({ objekt: objektId!, stichtag }),
     enabled: aktiv,
   })
+
+  // USt-Angaben steuerpflichtiger Saldovorträge (Label „Saldovortrag (inkl. x % USt)“); gleiche Abfrage wie die Abstimmungsbox.
+  const saldovortraege = useSaldovortraegeObjekt(objektId, !!objektId && istMietobjekt).data
 
   if (!objektId) {
     return <div className="p-6 text-gray-500">Bitte zuerst ein Objekt in der Seitenleiste auswählen.</div>
@@ -175,7 +178,7 @@ export function MieterOffenePosten() {
                   <tr key={p.sollstellung_id} className="border-t">
                     <td className="px-3 py-2 font-mono text-xs text-blue-700">
                       {p.opos_nr}
-                      <NebenforderungBadge typ={p.typ} />
+                      <NebenforderungBadge typ={p.typ} saldovortrag={saldovortraege?.find(v => v.id === p.sollstellung_id)} />
                     </td>
                     <td className="px-3 py-2">
                       {p.mieter_name}

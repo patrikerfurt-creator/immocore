@@ -11,7 +11,7 @@ import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import { NebenforderungBadge } from './NebenforderungBadge'
 import { MieterMahnhistorie } from './MieterMahnhistorie'
-import { SaldovortragAktion, SaldovortragBox } from './MietSaldovortrag'
+import { SaldovortragAktion, SaldovortragBox, useSaldovortraegeVertrag } from './MietSaldovortrag'
 import {
   GuthabenVerrechnenDialog, RuecklastschriftDialog, RuecklastschriftGebuehrDialog, ZahlungBegruendungDialog,
   ZahlungErfassenDialog,
@@ -400,6 +400,8 @@ export function KontoauszugView({
   const [showManuell, setShowManuell] = useState(false)
   const [zahlungsDialog, setZahlungsDialog] = useState<ZahlungsDialog | null>(null)
   const mieterkonto = istMieterkonto(konto)
+  // USt-Angaben steuerpflichtiger Saldovorträge (Label „Saldovortrag (inkl. x % USt)“); gleiche Abfrage wie Aktion/Box.
+  const saldovortraege = useSaldovortraegeVertrag(konto).data
   const { data, isLoading } = useQuery({
     queryKey: ['kontoauszug', konto.id, wjId],
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
@@ -584,7 +586,7 @@ export function KontoauszugView({
                   </td>
                   <td className={`px-4 py-2.5 max-w-xs truncate ${pos.storniert ? 'text-gray-400' : 'text-gray-800'}`}>
                     <span className={pos.storniert ? 'line-through' : undefined}>{pos.buchungstext || '—'}</span>
-                    {mieterkonto && pos.typ === 'sollstellung' && <NebenforderungBadge typ={pos.sollstellungs_typ} />}
+                    {mieterkonto && pos.typ === 'sollstellung' && <NebenforderungBadge typ={pos.sollstellungs_typ} saldovortrag={saldovortraege?.find(v => v.id === pos.id)} />}
                     {mieterkonto && pos.buchungsmethode && (
                       <span
                         className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600"

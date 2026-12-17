@@ -14,6 +14,15 @@ export const SALDOVORTRAG_STORNO_ZUORDNUNG_HINWEIS =
 export const SALDOVORTRAG_STORNO_HINWEIS =
   'Der Saldovortrag wird storniert (Gegenbuchung); es wird nichts gelöscht. Danach kann er neu angelegt werden.'
 
+/** Grauer Hinweis im Dialog, solange der Schalter für steuerpflichtige Verträge aus ist (Wortlaut wie das Backend). */
+export const SALDOVORTRAG_UST_NICHT_FREIGEGEBEN =
+  'Saldovortrag für steuerpflichtige Verträge ist noch nicht freigegeben (Steuerberater-Abstimmung).'
+/** Kurzbezeichnung der USt-Behandlung eines Vortrags (Anzeige im aktiven Vortrag). */
+export const UST_BEHANDLUNG_LABEL: Record<string, string> = {
+  bei_zahlung: 'USt entsteht erst bei Zahlung (Ist-Versteuerung)',
+  bereits_versteuert: 'USt bereits angemeldet, keine USt-Buchung (Soll-Versteuerung)',
+}
+
 /** Buchungsart-Nummern der Positionen (Miete / Nebenkostenvorauszahlung). */
 export const BA_MIETE = '015'
 export const BA_NKVZ = '016'
@@ -21,6 +30,11 @@ export const BA_NKVZ = '016'
 /** Mieterkonto eines Vertrags ohne Umsatzsteuer-Option (nur dafür gibt es den Saldovortrag; steuerpflichtig folgt später). */
 export function istSteuerfreiesMieterkonto(konto: PersonenkontoSaldo | null | undefined): boolean {
   return istMieterkonto(konto) && !!konto?.mietvertrag_id && konto.umsatzsteuer_option !== true
+}
+
+/** Mieterkonto eines Vertrags MIT Umsatzsteuer-Option (Saldovortrag nur hinter dem Schalter, mit Pflichtbestätigung). */
+export function istSteuerpflichtigesMieterkonto(konto: PersonenkontoSaldo | null | undefined): boolean {
+  return istMieterkonto(konto) && !!konto?.mietvertrag_id && konto.umsatzsteuer_option === true
 }
 
 /** Storniert? (`storniert_am` bzw. abgeleiteter Status.) */
@@ -43,6 +57,17 @@ export function saldovortragAnlegbar(
   return istSteuerfreiesMieterkonto(konto) && liste !== undefined && aktiverSaldovortrag(liste) === null
 }
 
+/**
+ * Darf der Anlage-Dialog angeboten werden? Steuerfreie Verträge wie `saldovortragAnlegbar`; steuerpflichtige Verträge
+ * immer (ohne aktiven Vortrag) — ob angelegt werden darf, zeigt der Dialog anhand des Schalters.
+ */
+export function saldovortragDialogMoeglich(
+  konto: PersonenkontoSaldo | null | undefined, liste: MietSollstellung[] | undefined,
+): boolean {
+  return (istSteuerfreiesMieterkonto(konto) || istSteuerpflichtigesMieterkonto(konto))
+    && liste !== undefined && aktiverSaldovortrag(liste) === null
+}
+
 /** ISO-Datum "JJJJ-MM-TT" ist ein Monatserster. */
 export function istMonatserster(iso: string): boolean {
   return /^\d{4}-\d{2}-01$/.test(iso)
@@ -63,4 +88,37 @@ export function vortragBetrag(eingabe: string): string | null {
 /** Betrag der Position einer Buchungsart (brutto = netto, steuerfrei) oder "0.00". */
 export function positionsBetrag(s: MietSollstellung, baNr: string): string {
   return s.positionen.find(p => p.ba_nr === baNr)?.brutto ?? '0.00'
+}
+
+/**
+ * Optionaler Betrag (USt abweichend): leer -> '' (nicht senden); "1.428,50" / "76.5" -> "1428.50"; ungültig -> null.
+ * Anders als `vortragBetrag` wird "leer" NICHT zu "0.00".
+ */
+export function optionalerBetrag(eingabe: string): string | null {
+  return eingabe.trim() ? vortragBetrag(eingabe) : ''
+}
+
+/** Steuersatz in % aus Eingabe ("19", "7,5") -> "19.00"; leer -> ''; ungültig oder nicht in (0, 100] -> null. */
+export function ustSatzEingabe(eingabe: string): string | null {
+  if (!eingabe.trim()) return ''
+  const satz = vortragBetrag(eingabe)
+  if (satz === null || Number(satz) <= 0 || Number(satz) > 100) return null
+  return satz
+}
+
+/** Satz für die Anzeige: "19.00" -> "19", "7.50" -> "7,5". */
+export function ustSatzAnzeige(satz: string | number | null | undefined): string {
+  return Number(satz ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 2 })
+}
+
+/**
+ * Anzeigename eines Saldovortrags: "Saldovortrag" bzw. bei steuerpflichtigem Vortrag "Saldovortrag (inkl. 19 % USt)".
+ * Steuerpflichtig = `vortrag_ust_behandlung` gesetzt und Satz vorhanden (sonst unverändert).
+ */
+export function saldovortragLabel(
+  vortrag: { ust_satz?: string | null; vortrag_ust_behandlung?: string | null } | null | undefined,
+  basis = 'Saldovortrag',
+): string {
+  if (!vortrag?.vortrag_ust_behandlung || vortrag.ust_satz === null || vortrag.ust_satz === undefined) return basis
+  return `${basis} (inkl. ${ustSatzAnzeige(vortrag.ust_satz)} % USt)`
 }

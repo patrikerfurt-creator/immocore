@@ -1,3 +1,5 @@
+import { saldovortragLabel } from './saldovortragMieter'
+
 /**
  * Kennzeichnung von Nebenforderungen (Stufe 4d) und Saldovorträgen (Stufe 4f-4) im Mieter-Kontoauszug und in der
  * Mieter-OP-Liste. Normale Mieten ('miete') und unbekannte/fehlende Typen werden nicht gekennzeichnet.
@@ -22,7 +24,13 @@ export function istNebenforderungstyp(typ: string | null | undefined): boolean {
   return !!typ && typ in NEBENFORDERUNG_LABEL
 }
 
-export function NebenforderungBadge({ typ }: { typ: string | null | undefined }) {
+/** USt-Angaben eines Saldovortrags (Stufe 4f-5); fehlen sie, bleibt das Label „Saldovortrag“. */
+export interface SaldovortragUstAngabe {
+  ust_satz?: string | null
+  vortrag_ust_behandlung?: string | null
+}
+
+export function NebenforderungBadge({ typ, saldovortrag }: { typ: string | null | undefined; saldovortrag?: SaldovortragUstAngabe | null }) {
   if (typ === 'saldovortrag') {
     return (
       <span
@@ -30,7 +38,7 @@ export function NebenforderungBadge({ typ }: { typ: string | null | undefined })
         className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-200 text-slate-700 no-underline"
         title="Saldovortrag (Altbestand aus dem Altsystem): nicht mahnbar, nicht verzinst, kein Lastschrifteinzug"
       >
-        {SALDOVORTRAG_LABEL}
+        {saldovortragLabel(saldovortrag, SALDOVORTRAG_LABEL)}
       </span>
     )
   }

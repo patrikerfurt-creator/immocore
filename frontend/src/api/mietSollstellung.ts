@@ -145,6 +145,10 @@ export interface MietSollstellung {
   beleg_hinweis?: string | null
   /** Stufe 4f-4: Altsystem-Beleg/-Stand eines Saldovortrags (typ 'saldovortrag'). */
   vortrag_referenz?: string | null
+  /** Stufe 4f-5: USt-Behandlung eines Saldovortrags ('' = steuerfrei, 'bei_zahlung', 'bereits_versteuert'). */
+  vortrag_ust_behandlung?: '' | 'bei_zahlung' | 'bereits_versteuert' | null
+  /** Zeitpunkt der Pflichtbestätigung (ISO) bei steuerpflichtigem Saldovortrag. */
+  vortrag_ust_bestaetigt_am?: string | null
 }
 
 export interface MietLaufFilter {
