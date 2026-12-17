@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { AxiosError } from 'axios'
@@ -254,5 +254,111 @@ describe('Freigabe-Dialog — Backend lehnt ab: Text bleibt lesbar im Dialog', (
     expect(alert).toHaveTextContent(text)
     expect(alert.className).toContain('whitespace-pre-line')
     expect(screen.getByRole('dialog')).toBeInTheDocument()       // nichts schließt
+  })
+})
+
+describe('Freigabe-Dialog — optionales Buchungsdatum (Stufe 5c-6b)', () => {
+  const letztesJahr = () => schluesselApi.vorschau.mock.calls[schluesselApi.vorschau.mock.calls.length - 1][0].jahr
+
+  function setzeDatum(dlg: HTMLElement, wert: string) {
+    fireEvent.change(within(dlg).getByLabelText('Buchungsdatum (optional)'), { target: { value: wert } })
+  }
+
+  it('Feld ist leer, mit Erklärung; ohne Eingabe enthält der Request kein buchungsdatum (voll, nicht, anteilig)', async () => {
+    for (const [name, erwartet] of [
+      [/Vorsteuer voll abziehbar/, { vorsteuer_kz: 'voll', ust_betrag: '190.00' }],
+      [/Kein Vorsteuerabzug/, { vorsteuer_kz: 'nicht' }],
+      [/Vorsteuer anteilig/, { vorsteuer_kz: 'anteilig', ust_betrag: '190.00' }],
+    ] as const) {
+      vi.clearAllMocks()
+      api.get.mockResolvedValue(detail())
+      api.freigeben.mockResolvedValue({ id: 'r1' } as never)
+      schluesselApi.vorschau.mockResolvedValue(vorschau())
+      const { dlg, user } = await oeffne()
+      expect(within(dlg).getByLabelText('Buchungsdatum (optional)')).toHaveValue('')
+      expect(within(dlg).getByTestId('vorsteuer-buchungsdatum-hinweis')).toHaveTextContent(
+        'Standard: Rechnungsdatum. Liegt für dessen Jahr bereits ein verbuchter Jahresausgleich vor (Vorsteuer-Aufteilung), ein Datum ab 1.1. des Folgejahres wählen.')
+      const radio = within(dlg).getByRole('radio', { name })
+      await waitFor(() => expect(radio).toBeEnabled())
+      await user.click(radio)
+      await user.click(within(dlg).getByRole('button', { name: 'Freigeben' }))
+      await waitFor(() => expect(api.freigeben).toHaveBeenCalledTimes(1))
+      expect(api.freigeben).toHaveBeenCalledWith('r1', erwartet)
+      expect('buchungsdatum' in (api.freigeben.mock.calls[0][1] as object)).toBe(false)
+      document.body.innerHTML = ''
+    }
+  })
+
+  it.each([
+    ['voll', /Vorsteuer voll abziehbar/, { vorsteuer_kz: 'voll', ust_betrag: '190.00', buchungsdatum: '2028-01-01' }],
+    ['nicht', /Kein Vorsteuerabzug/, { vorsteuer_kz: 'nicht', buchungsdatum: '2028-01-01' }],
+    ['anteilig', /Vorsteuer anteilig/, { vorsteuer_kz: 'anteilig', ust_betrag: '190.00', buchungsdatum: '2028-01-01' }],
+  ])('mit Datum wird buchungsdatum (YYYY-MM-DD) gesendet: %s', async (_n, name, erwartet) => {
+    schluesselApi.vorschau.mockImplementation(async p => vorschau({ jahr: p.jahr }))
+    const { dlg, user } = await oeffne()
+    setzeDatum(dlg, '2028-01-01')
+    const radio = within(dlg).getByRole('radio', { name })
+    await waitFor(() => expect(radio).toBeEnabled())
+    await user.click(radio)
+    await user.click(within(dlg).getByRole('button', { name: 'Freigeben' }))
+    await waitFor(() => expect(api.freigeben).toHaveBeenCalledWith('r1', erwartet))
+  })
+
+  it('Jahr des Schlüsselstatus folgt dem Datum: Buchungsdatum, sonst Rechnungsdatum, sonst laufendes Jahr', async () => {
+    const { dlg } = await oeffne()                                     // Rechnungsdatum 2027-02-10
+    await waitFor(() => expect(schluesselApi.vorschau).toHaveBeenLastCalledWith({ objekt: 'o-zh', jahr: 2027, art: 'vorlaeufig' }))
+    setzeDatum(dlg, '2028-01-01')
+    await waitFor(() => expect(schluesselApi.vorschau).toHaveBeenLastCalledWith({ objekt: 'o-zh', jahr: 2028, art: 'vorlaeufig' }))
+    setzeDatum(dlg, '')                                                // zurück auf das Rechnungsdatum
+    await waitFor(() => expect(schluesselApi.vorschau).toHaveBeenLastCalledWith({ objekt: 'o-zh', jahr: 2027, art: 'vorlaeufig' }))
+  })
+
+  it('ohne Rechnungsdatum gilt das gewählte Buchungsdatum, sonst das laufende Jahr', async () => {
+    api.get.mockResolvedValue(detail({ rechnungsdatum: null }))
+    const { dlg } = await oeffne({ zeile: listenZeile({ rechnungsdatum: null }) })
+    await waitFor(() => expect(schluesselApi.vorschau).toHaveBeenCalled())
+    expect(letztesJahr()).toBe(new Date().getFullYear())
+    setzeDatum(dlg, '2030-05-04')
+    await waitFor(() => expect(letztesJahr()).toBe(2030))
+  })
+
+  it('Schlüssel des Buchungsjahres fehlt: der Hinweis nennt das Buchungsjahr', async () => {
+    schluesselApi.vorschau.mockImplementation(async p => vorschau(p.jahr === 2028 ? { aktiver_schluessel: null } : {}))
+    const { dlg } = await oeffne()
+    setzeDatum(dlg, '2028-01-01')
+    expect(await within(dlg).findByTestId('vorsteuer-anteilig-hinweis')).toHaveTextContent(/Für 2028 ist noch kein vorläufiger Vorsteuerschlüssel/)
+  })
+
+  it('Backend-Fehler „Jahresausgleich verbucht“: Fehlertext unverändert, dazu Hinweis auf das Feld', async () => {
+    const text = 'Die Freigabe einer Rechnung mit „Vorsteuer anteilig“ ist nicht möglich: Für 2027 ist ein Vorsteuer-Jahresausgleich verbucht und das Buchungsdatum 10.02.2027 liegt in diesem Jahr.'
+    api.freigeben.mockRejectedValue(axiosFehler(400, text))
+    const { dlg, user } = await oeffne()
+    const radio = within(dlg).getByRole('radio', { name: /Vorsteuer anteilig/ })
+    await waitFor(() => expect(radio).toBeEnabled())
+    await user.click(radio)
+    await user.click(within(dlg).getByRole('button', { name: 'Freigeben' }))
+    expect(await within(dlg).findByRole('alert')).toHaveTextContent(text)
+    expect(within(dlg).getByTestId('vorsteuer-ausgleich-hinweis')).toHaveTextContent(/Buchungsdatum.*ab 1\.1\. des Folgejahres/)
+  })
+
+  it('andere Backend-Fehler zeigen den Zusatzhinweis nicht', async () => {
+    api.freigeben.mockRejectedValue(axiosFehler(400, 'Ein anderer Fehler.'))
+    const { dlg, user } = await oeffne()
+    await user.click(within(dlg).getByRole('radio', { name: /Kein Vorsteuerabzug/ }))
+    await user.click(within(dlg).getByRole('button', { name: 'Freigeben' }))
+    expect(await within(dlg).findByRole('alert')).toHaveTextContent('Ein anderer Fehler.')
+    expect(within(dlg).queryByTestId('vorsteuer-ausgleich-hinweis')).not.toBeInTheDocument()
+  })
+
+  it('Gutschrift: gleiche abziehbare Beträge wie die gleich hohe Rechnung (abgerundet), 7 Cent USt bei 50 % -> 0,03', async () => {
+    api.get.mockResolvedValue(detail({ ist_gutschrift: true, betrag_brutto: '1.00', betrag_netto: '0.93', ust_betrag: '0.07' }))
+    schluesselApi.vorschau.mockResolvedValue(vorschau({ aktiver_schluessel: { id: 's1', quote: '50.00' } as never }))
+    const { dlg, user } = await oeffne({ zeile: listenZeile({ betrag_brutto: '1.00' }) })
+    const radio = within(dlg).getByRole('radio', { name: /Vorsteuer anteilig/ })
+    await waitFor(() => expect(radio).toBeEnabled())
+    await user.click(radio)
+    expect(within(dlg).getByTestId('vorsteuer-anteilig-abziehbar')).toHaveTextContent('0,03 €')
+    expect(within(dlg).getByTestId('vorsteuer-anteilig-nicht-abziehbar')).toHaveTextContent('0,04 €')
+    expect(within(dlg).getByTestId('vorsteuer-anteilig-info')).toHaveTextContent(/abgerundet \(auch bei Gutschrift\)/)
   })
 })

@@ -7,6 +7,9 @@ import { useObjektStore } from '../../stores/objekt'
 import { Button } from '../../components/ui/Button'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import { SAVO_MIETER_HINWEIS, istMieterkonto } from './mieterkonto'
+import { MANUELL_GESPERRT_HINWEIS, istManuellGesperrt, ohneGesperrteKonten } from './kontoSperren'
+import { istZhSev } from './ustVoranmeldungHilfen'
+import { apiFehler } from '../../api/fehler'
 import type {
   Konto, Buchungsart, PersonenkontoSaldo, Kreditor, KreditorOP, Wirtschaftsjahr,
 } from '../../types'
@@ -141,6 +144,7 @@ function KontoDropdown({
 // ── Hauptkomponente ──────────────────────────────────────────────────────────
 export function Dialogbuchhaltung() {
   const objektId = useObjektStore(s => s.selectedId)
+  const istMietobjekt = istZhSev(useObjektStore(s => s.selectedTyp))
   const qc = useQueryClient()
   const [modus, setModus] = useState<'sachkonto' | 'personenkonto' | 'kreditor'>('sachkonto')
   const [form, setForm] = useState<FormState>(EMPTY)
@@ -160,6 +164,8 @@ export function Dialogbuchhaltung() {
   const [ausbuchungGegenkontoId, setAusbuchungGegenkontoId] = useState('')
   const [ausbuchungOpNummern, setAusbuchungOpNummern] = useState<number[]>([])
   const [ausbuchungMeldung, setAusbuchungMeldung] = useState<string | null>(null)
+  // Beim Bearbeiten übernommenes, inzwischen gesperrtes Konto (1576/1780 in ZH/SEV): wird nicht angeboten, die Wahl bleibt leer.
+  const [gesperrtHinweis, setGesperrtHinweis] = useState<string | null>(null)
 
   const { data: offeneStapel } = useQuery({
     queryKey: ['buchungsstapel', objektId, 'offen'],
@@ -391,6 +397,7 @@ export function Dialogbuchhaltung() {
     onSuccess: () => {
       invalidateAll()
       setEditingId(null)
+      setGesperrtHinweis(null)
       setForm(EMPTY)
       setSuccess(true)
       setTimeout(() => setSuccess(false), 3000)
@@ -463,6 +470,13 @@ export function Dialogbuchhaltung() {
 
   function handleEditClick(buchungId: string) {
     buchhaltungApi.getBuchung(buchungId).then((b) => {
+      const gesperrt = (id: string | null | undefined) =>
+        !!id && (konten ?? []).some((k: Konto) => k.id === id && istManuellGesperrt(k.kontonummer, istMietobjekt))
+      const sollGesperrt = gesperrt(b.soll_konto)
+      const habenGesperrt = gesperrt(b.haben_konto)
+      setGesperrtHinweis(sollGesperrt || habenGesperrt
+        ? `${sollGesperrt ? 'Soll' : 'Haben'}-Konto ist gesperrt: ${MANUELL_GESPERRT_HINWEIS} Bitte ein anderes Konto wählen.`
+        : null)
       setEditingId(buchungId)
       setForm({
         buchungsart: b.buchungsart ?? '',
@@ -471,11 +485,11 @@ export function Dialogbuchhaltung() {
         buchungstext: b.buchungstext ?? '',
         betrag: String(b.betrag ?? ''),
         soll_typ: 'sachkonto',
-        soll_konto: b.soll_konto ?? '',
+        soll_konto: sollGesperrt ? '' : b.soll_konto ?? '',
         soll_personenkonto: '',
         soll_kreditor: '',
         haben_typ: 'sachkonto',
-        haben_konto: b.haben_konto ?? '',
+        haben_konto: habenGesperrt ? '' : b.haben_konto ?? '',
         haben_personenkonto: '',
         haben_kreditor: '',
       })
@@ -483,6 +497,7 @@ export function Dialogbuchhaltung() {
   }
 
   function handleEditAbbrechen() {
+    setGesperrtHinweis(null)
     setEditingId(null)
     setForm(EMPTY)
   }
@@ -523,8 +538,10 @@ export function Dialogbuchhaltung() {
   // Buchbar ist alles ausser Summierungskonten (50299 etc.) — deckt sich mit der
   // Backend-Regel in ebanking_buchungs_service.verbuche(). ARGE-Unterkonten wie
   // 50320 Gas/Oel/Waerme gehoeren dazu.
-  const aktiveKonten = (konten ?? []).filter(
-    (k: Konto) => k.aktiv && k.kontoart !== 'summierung'
+  // In ZH/SEV sind 1576/1780 für die freie Kontowahl gesperrt (nur Rechnungsfreigabe/Voranmeldung/Finanzamt-Zahlung): nicht anbieten.
+  const aktiveKonten = ohneGesperrteKonten(
+    (konten ?? []).filter((k: Konto) => k.aktiv && k.kontoart !== 'summierung'),
+    istMietobjekt,
   )
   const aktivePersonenkonten = personenkonten ?? []
   const aktiveKreditoren = kreditoren ?? []
@@ -1090,6 +1107,14 @@ export function Dialogbuchhaltung() {
         </div>
 
         {!istSachkontoSavo && !istKreditorAusbuchung && (<>
+        {istMietobjekt && (
+          <p className="mb-3 text-xs text-gray-500" data-testid="konto-gesperrt-hinweis">{MANUELL_GESPERRT_HINWEIS}</p>
+        )}
+        {gesperrtHinweis && (
+          <p role="alert" className="mb-3 text-xs text-orange-700 bg-orange-50 border border-orange-200 rounded px-3 py-2" data-testid="konto-gesperrt-edit">
+            {gesperrtHinweis}
+          </p>
+        )}
         {/* Zeile 2: Soll / Betrag / Haben — T-Konten-Layout */}
         <div className="grid grid-cols-[1fr_auto_1fr] gap-3 items-start mb-5">
 
@@ -1485,7 +1510,11 @@ export function Dialogbuchhaltung() {
 
         {(buchenMut.isError || aktualisierenMut.isError) && (
           <div className="mb-4 text-sm text-red-600 bg-red-50 rounded-lg px-4 py-2 border border-red-200">
-            Fehler beim Speichern der Buchung.
+            {(() => {
+              const err = buchenMut.error ?? aktualisierenMut.error
+              const mitText = !!(err as { response?: { data?: unknown } } | null)?.response?.data
+              return mitText ? apiFehler(err, 'Fehler beim Speichern der Buchung.') : 'Fehler beim Speichern der Buchung.'
+            })()}
           </div>
         )}
 

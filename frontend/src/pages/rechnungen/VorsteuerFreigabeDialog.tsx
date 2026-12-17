@@ -5,11 +5,11 @@ import type { Rechnung, RechnungList, VorsteuerKz } from '../../types'
 import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { Button } from '../../components/ui/Button'
 import {
-  AnteiligAnzeige, BuchungsvorschauBox, KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio,
+  AnteiligAnzeige, BuchungsdatumFeld, BuchungsvorschauBox, KleinbetragVorschlag, NettoUstBruttoAnzeige, VorsteuerRadio,
 } from './VorsteuerBausteine'
 import {
-  anteiligHinweisText, berechneAnteiligeVorsteuer, formatCent, hatVorsteuerabzug, jahrDesDatums, normalisiereBetrag,
-  pruefeFreigabeEingaben, rechnungFehler, zuCent,
+  AUSGLEICH_BUCHUNGSDATUM_HINWEIS, anteiligHinweisText, berechneAnteiligeVorsteuer, buchungsdatumFuerJahr, formatCent,
+  hatVorsteuerabzug, istAusgleichSperre, istIsoDatum, jahrDesDatums, normalisiereBetrag, pruefeFreigabeEingaben, rechnungFehler, zuCent,
 } from './vorsteuerHilfen'
 import { useAnteiligStatus } from './useAnteiligStatus'
 import { formatEuro } from '../buchhaltung/ustVoranmeldungHilfen'
@@ -22,8 +22,9 @@ const inp = 'w-40 border rounded px-2 py-1 text-sm text-right'
  * Vorprüfung (nur Bedienhilfe) und Anzeige der Backend-Warnungen. Verbindlich prüft und bucht das Backend.
  *
  * „anteilig“ (Stufe 5c-5a, § 15 Abs. 4 UStG): nur bei Gemeinkosten (Rechnung ohne Kostenverursacher), nach Freischaltung und mit
- * aktivem vorläufigem Vorsteuerschlüssel des Jahres. Das Buchungsdatum bietet dieser Dialog nicht an; das Backend bucht zum
- * Rechnungsdatum (sonst heute) — das Schlüsseljahr ist daher das Jahr des Rechnungsdatums. Gesendet wird `vorsteuer_kz: 'anteilig'`
+ * aktivem vorläufigem Vorsteuerschlüssel des Jahres. Das Buchungsdatum ist optional wählbar (Standard leer: das Backend bucht zum
+ * Rechnungsdatum, sonst heute); das Schlüsseljahr richtet sich wie im Backend nach Buchungsdatum, sonst Rechnungsdatum, sonst dem
+ * laufenden Jahr. Ohne Eingabe wird KEIN `buchungsdatum` gesendet (Request wie zuvor). Gesendet wird `vorsteuer_kz: 'anteilig'`
  * und der USt-Betrag, NIE eine Quote (Quote und Schlüssel bestimmt das Backend). Ob das Objekt gemischt genutzt ist, weiß nur das
  * Backend; dessen Ablehnung steht lesbar im Dialog.
  *
@@ -45,6 +46,7 @@ export function VorsteuerFreigabeDialog({
   const [busy, setBusy] = useState(false)
   const [fehler, setFehler] = useState<string | null>(null)
   const [warnungen, setWarnungen] = useState<string[] | null>(null)
+  const [buchungsdatum, setBuchungsdatum] = useState('')
 
   useEffect(() => {
     let abgebrochen = false
@@ -63,7 +65,7 @@ export function VorsteuerFreigabeDialog({
   const istSplit = splits.length > 0
   const anteiligStatus = useAnteiligStatus({
     objektId: rechnung.objekt_id,
-    jahr: jahrDesDatums(detail?.rechnungsdatum ?? rechnung.rechnungsdatum),
+    jahr: jahrDesDatums(buchungsdatumFuerJahr(buchungsdatum, detail?.rechnungsdatum ?? rechnung.rechnungsdatum)),
     hatKostenverursacher: !!(detail?.kostenverursacher ?? rechnung.kostenverursacher_id),
   })
   const anteiligQuote = anteiligStatus.art === 'verfuegbar' ? anteiligStatus.quote : null
@@ -77,11 +79,13 @@ export function VorsteuerFreigabeDialog({
     kz, netto, brutto, ust, satz,
     splits: splits.map(s => ({ betrag: s.betrag, satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })),
   }
-  const einwaende = detail ? pruefeFreigabeEingaben(pruefEingabe) : []
+  const datumEinwand = buchungsdatum !== '' && !istIsoDatum(buchungsdatum)
+    ? ['Das Buchungsdatum ist ungültig (Format TT.MM.JJJJ, Jahr vierstellig) — korrigieren oder leeren.'] : []
+  const einwaende = detail ? [...pruefeFreigabeEingaben(pruefEingabe), ...datumEinwand] : []
   const fertig = warnungen !== null
   const anteilErgebnis = kz === 'anteilig' && anteiligQuote != null
     ? berechneAnteiligeVorsteuer({
-      ust, quote: anteiligQuote, istGutschrift: detail?.ist_gutschrift,
+      ust, quote: anteiligQuote,
       splits: istSplit ? splits.map(s => ({ satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })) : undefined,
     })
     : null
@@ -89,7 +93,7 @@ export function VorsteuerFreigabeDialog({
   async function freigeben() {
     if (!detail) return
     setFehler(null)
-    const probleme = pruefeFreigabeEingaben(pruefEingabe)
+    const probleme = [...pruefeFreigabeEingaben(pruefEingabe), ...datumEinwand]
     if (probleme.length > 0) { setFehler(probleme.join('\n')); return }
     if (anteiligBlockiert) { setFehler(anteiligHinweisText(anteiligStatus) ?? 'Vorsteuer anteilig ist nicht möglich.'); return }
     setBusy(true)
@@ -97,6 +101,7 @@ export function VorsteuerFreigabeDialog({
       const antwort = await rechnungenApi.freigeben(rechnung.id, {
         ...basis,
         vorsteuer_kz: kz,
+        ...(istIsoDatum(buchungsdatum) ? { buchungsdatum } : {}),
         ...(hatVorsteuerabzug(kz) ? { ust_betrag: normalisiereBetrag(ust) ?? ust } : {}),
       })
       const w = antwort?.warnungen ?? []
@@ -148,6 +153,8 @@ export function VorsteuerFreigabeDialog({
 
           <VorsteuerRadio name={`vorsteuer-kz-${rechnung.id}`} wert={kz} onChange={setKz} anteilig={anteiligStatus} />
 
+          <BuchungsdatumFeld wert={buchungsdatum} onChange={setBuchungsdatum} disabled={busy} />
+
           {mitUst && (
             <div className="space-y-2 border rounded px-3 py-2" data-testid="vorsteuer-betraege">
               <div className="flex items-center gap-3">
@@ -179,7 +186,7 @@ export function VorsteuerFreigabeDialog({
             <AnteiligAnzeige
               jahr={anteiligStatus.jahr} quote={anteiligQuote}
               eingabe={{
-                ust, istGutschrift: detail.ist_gutschrift,
+                ust,
                 splits: istSplit ? splits.map(s => ({ satz: s.ust_satz ?? '', ust: s.ust_betrag ?? '' })) : undefined,
               }}
             />
@@ -233,6 +240,9 @@ export function VorsteuerFreigabeDialog({
         </>
       )}
       {fehler && <FehlerText text={fehler} />}
+      {fehler && istAusgleichSperre(fehler) && (
+        <p className="text-xs text-amber-800" data-testid="vorsteuer-ausgleich-hinweis">{AUSGLEICH_BUCHUNGSDATUM_HINWEIS}</p>
+      )}
     </DialogRahmen>
   )
 }

@@ -6,6 +6,7 @@ import { objekteApi } from '../../api/objekte'
 import { wirtschaftsjahreApi } from '../../api/wirtschaftsjahre'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
+import { apiFehler } from '../../api/fehler'
 import type { Wirtschaftsjahr } from '../../types'
 
 const EUR = (v: number | string) =>
@@ -71,7 +72,9 @@ export function Buchungsjournal() {
       qc.invalidateQueries({ queryKey: ['buchungen'] })
       setStatusFilter('entwurf')
     },
-    onError: () => alert('Neu buchen fehlgeschlagen.'),
+    // Backend-Text (z. B. Sperre 1576/1780 in ZH/SEV) lesbar mitgeben
+    onError: (e) => alert((e as { response?: { data?: unknown } })?.response?.data
+      ? `Neu buchen fehlgeschlagen: ${apiFehler(e)}` : 'Neu buchen fehlgeschlagen.'),
   })
 
   const wjId = aktivesWj?.id

@@ -1,36 +1,37 @@
 import { describe, it, expect } from 'vitest'
 import {
   GEMISCHT_HINWEIS, abziehbareVorsteuerCent, anteiligHinweisText, berechneAnteiligeVorsteuer, bewerteAnteiligOption,
-  buchungsvorschau, formatQuote, hatVorsteuerabzug, jahrDesDatums, kannFreigabeStornieren, pruefeFreigabeEingaben,
+  buchungsdatumFuerJahr, buchungsvorschau, formatQuote, istAusgleichSperre, istIsoDatum, hatVorsteuerabzug, jahrDesDatums, kannFreigabeStornieren, pruefeFreigabeEingaben,
   vorsteuerBadgeText,
 } from './vorsteuerHilfen'
 import type { SchluesselVorschau } from '../../api/vorsteuerSchluessel'
 
 /** Stufe 5c-5a: Anzeige-Berechnung „anteilig“, Verfügbarkeit der Option, Buchungsvorschau, Badge, Storno-Bedingung. */
 
-describe('abziehbareVorsteuerCent (ROUND_DOWN, Gutschrift ROUND_UP)', () => {
+describe('abziehbareVorsteuerCent (ROUND_DOWN, auch bei Gutschrift)', () => {
   it('Beispiel 190,00 € USt bei 40 % = 76,00 €', () => {
     expect(abziehbareVorsteuerCent(19000, 4000)).toBe(7600)
   })
 
-  it('rundet je Position ab (zugunsten des Fiskus); Gutschrift auf', () => {
+  it('rundet je Position ab (zugunsten des Fiskus)', () => {
     expect(abziehbareVorsteuerCent(7, 5000)).toBe(3)            // 3,5 Cent -> 3
-    expect(abziehbareVorsteuerCent(7, 5000, true)).toBe(4)      // 3,5 Cent -> 4
     expect(abziehbareVorsteuerCent(1, 4000)).toBe(0)            // 0,4 Cent -> 0
-    expect(abziehbareVorsteuerCent(1, 4000, true)).toBe(1)      // 0,4 Cent -> 1, nie mehr als die USt
-    expect(abziehbareVorsteuerCent(1, 10000, true)).toBe(1)
+    expect(abziehbareVorsteuerCent(1, 10000)).toBe(1)           // nie mehr als die USt
+  })
+
+  it('Vorzeichen der USt ändert die Rundung nicht (Gutschrift = Betrag der Rechnung)', () => {
+    expect(abziehbareVorsteuerCent(-7, 5000)).toBe(3)
+    expect(abziehbareVorsteuerCent(-1, 4000)).toBe(0)
   })
 
   it('Quote 0 und 100 %', () => {
     expect(abziehbareVorsteuerCent(19000, 0)).toBe(0)
-    expect(abziehbareVorsteuerCent(19000, 0, true)).toBe(0)
     expect(abziehbareVorsteuerCent(19000, 10000)).toBe(19000)
-    expect(abziehbareVorsteuerCent(19001, 10000, true)).toBe(19001)
+    expect(abziehbareVorsteuerCent(19001, 10000)).toBe(19001)
   })
 
   it('exakt bei krummen Quoten (33,33 %): kein Gleitkomma-Rest', () => {
     expect(abziehbareVorsteuerCent(1900, 3333)).toBe(633)       // 633,27
-    expect(abziehbareVorsteuerCent(1900, 3333, true)).toBe(634)
     expect(abziehbareVorsteuerCent(10000, 5700)).toBe(5700)     // genau 57,00 €, nicht 56,99
     expect(abziehbareVorsteuerCent(29, 3500)).toBe(10)          // 10,15
   })
@@ -67,14 +68,23 @@ describe('berechneAnteiligeVorsteuer', () => {
     expect(berechneAnteiligeVorsteuer({ ust: '190.00', quote: '100.00' })).toMatchObject({ abziehbar: 19000, nichtAbziehbar: 0 })
   })
 
-  it('Gutschrift rundet auf (ROUND_UP) je Position', () => {
+  it('Rechnung und gleich hohe Gutschrift ergeben gleiche abziehbare Beträge (beide ROUND_DOWN, je Position)', () => {
     const splits = [{ satz: '19', ust: '0.07' }, { satz: '19', ust: '0.07' }]
-    expect(berechneAnteiligeVorsteuer({ ust: '0.14', quote: '50', splits, istGutschrift: true })!.abziehbar).toBe(8)   // 4 + 4
+    const rechnung = berechneAnteiligeVorsteuer({ ust: '0.14', quote: '50', splits })!
+    const gutschrift = berechneAnteiligeVorsteuer({ ust: '0.14', quote: '50', splits })!   // Gutschrift: gleiche Beträge, nur andere Buchungsrichtung
+    expect(gutschrift.abziehbar).toBe(rechnung.abziehbar)
+    expect(gutschrift.abziehbar).toBe(6)                        // 3 + 3, nicht 4 + 4
+    const vr = buchungsvorschau({ kz: 'anteilig', brutto: '1.00', ust: '0.07', quote: '50' })!
+    const vg = buchungsvorschau({ kz: 'anteilig', brutto: '1.00', ust: '0.07', quote: '50', istGutschrift: true })!
+    expect(vg.map(z => z.betrag)).toEqual(vr.map(z => z.betrag))   // gleiche Beträge in der Vorschau
+    expect(vr[1]).toMatchObject({ soll: '1576 Vorsteuer' })
+    expect(vg[1]).toMatchObject({ haben: '1576 Vorsteuer' })
+    expect(vr[1].betrag).toMatch(/^0,03\s€$/)
+    expect(vg[1].betrag).toMatch(/^0,03\s€$/)
   })
 
-  it('USt 0,01 bei 40 %: 0,00 abziehbar (Normalfall), 0,01 bei Gutschrift', () => {
+  it('USt 0,01 bei 40 %: 0,00 abziehbar, auch bei Gutschrift', () => {
     expect(berechneAnteiligeVorsteuer({ ust: '0.01', quote: '40.00' })).toMatchObject({ abziehbar: 0, nichtAbziehbar: 1 })
-    expect(berechneAnteiligeVorsteuer({ ust: '0.01', quote: '40.00', istGutschrift: true })).toMatchObject({ abziehbar: 1, nichtAbziehbar: 0 })
   })
 
   it('ungültige Quote oder USt -> null (keine Anzeige, kein Raten)', () => {
@@ -99,6 +109,23 @@ describe('formatQuote / jahrDesDatums / hatVorsteuerabzug', () => {
     expect(jahrDesDatums('', new Date('2031-03-01'))).toBe(2031)
     expect(jahrDesDatums(null, new Date('2031-03-01'))).toBe(2031)
     expect(jahrDesDatums('kaputt', new Date('2031-03-01'))).toBe(2031)
+  })
+
+  it('buchungsdatumFuerJahr: Buchungsdatum, sonst Rechnungsdatum, sonst null (dann laufendes Jahr)', () => {
+    expect(buchungsdatumFuerJahr('2028-01-01', '2027-12-15')).toBe('2028-01-01')
+    expect(buchungsdatumFuerJahr('', '2027-12-15')).toBe('2027-12-15')
+    expect(buchungsdatumFuerJahr(null, '2027-12-15T00:00:00')).toBe('2027-12-15T00:00:00')
+    expect(buchungsdatumFuerJahr('20281-01-01', '2027-12-15')).toBe('2027-12-15')      // unvollständig/unlesbar = nicht gesetzt
+    expect(buchungsdatumFuerJahr('', null)).toBeNull()
+    expect(jahrDesDatums(buchungsdatumFuerJahr('', null), new Date('2031-03-01'))).toBe(2031)
+  })
+
+  it('istIsoDatum und istAusgleichSperre', () => {
+    expect(istIsoDatum('2028-01-01')).toBe(true)
+    expect(istIsoDatum('')).toBe(false)
+    expect(istIsoDatum('2028-1-1')).toBe(false)
+    expect(istAusgleichSperre('… ist ein Vorsteuer-Jahresausgleich verbucht und das Buchungsdatum …')).toBe(true)
+    expect(istAusgleichSperre('Freigabe fehlgeschlagen.')).toBe(false)
   })
 
   it('Vorsteuerabzug bei voll und anteilig', () => {

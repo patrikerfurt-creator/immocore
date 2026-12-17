@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import type { VorsteuerKz } from '../../types'
 import {
-  ANTEILIG_NACHBUCHUNG_HINWEIS, GEMISCHT_HINWEIS, VORSTEUER_AUFTEILUNG_PFAD, VORSTEUER_KZ_LABEL, anteiligHinweisText,
+  ANTEILIG_NACHBUCHUNG_HINWEIS, BUCHUNGSDATUM_HINWEIS, GEMISCHT_HINWEIS, VORSTEUER_AUFTEILUNG_PFAD, VORSTEUER_KZ_LABEL, anteiligHinweisText,
   berechneAnteiligeVorsteuer, buchungsvorschau, formatCent, formatQuote, istKleinbetrag, nettoUstBrutto,
   normalisiereBetrag, ustVorschlagKleinbetrag, zuCent,
 } from './vorsteuerHilfen'
@@ -10,6 +10,30 @@ import type { AnteiligEingabe, AnteiligStatus, BuchungsvorschauEingabe } from '.
 import { formatEuro } from '../buchhaltung/ustVoranmeldungHilfen'
 
 /** Kleine Anzeige-Bausteine der Vorsteuer-Masken (Erfassung und Freigabe). Reine Darstellung, keine Finanzlogik. */
+
+/**
+ * Optionales Buchungsdatum der Freigabe (Standard leer = das Backend bucht zum Rechnungsdatum). Gilt für alle Kennzeichen; es
+ * bestimmt nur die Buchungsperiode (und bei „anteilig“ das Jahr des Vorsteuerschlüssels).
+ */
+export function BuchungsdatumFeld({ wert, onChange, disabled }: { wert: string; onChange: (v: string) => void; disabled?: boolean }) {
+  return (
+    <div className="space-y-1" data-testid="vorsteuer-buchungsdatum-feld">
+      <div className="flex items-center gap-3">
+        <label htmlFor="vorsteuer-buchungsdatum" className="text-xs text-gray-600 w-48">Buchungsdatum (optional)</label>
+        <input
+          id="vorsteuer-buchungsdatum" type="date" className="border rounded px-2 py-1 text-sm" value={wert} disabled={disabled}
+          onChange={e => onChange(e.target.value)}
+        />
+        {wert !== '' && (
+          <button type="button" className="text-xs text-blue-700 hover:underline" onClick={() => onChange('')} disabled={disabled}>
+            Zurücksetzen
+          </button>
+        )}
+      </div>
+      <p className="text-xs text-gray-500" data-testid="vorsteuer-buchungsdatum-hinweis">{BUCHUNGSDATUM_HINWEIS}</p>
+    </div>
+  )
+}
 
 /** Zeile „Netto + USt = Brutto“ mit Konsistenzanzeige (brutto − netto = USt; nur Anzeige). */
 export function NettoUstBruttoAnzeige({ netto, ust, brutto }: { netto: string; ust: string; brutto: string }) {
@@ -110,7 +134,7 @@ export function AnteiligAnzeige({ jahr, quote, eingabe }: { jahr: number; quote:
             <span className="font-semibold tabular-nums" data-testid="vorsteuer-anteilig-nicht-abziehbar">{formatCent(r.nichtAbziehbar)}</span>
           </div>
           <div className="text-sky-800">
-            Je Position auf 0,01 abgerundet (Gutschrift aufgerundet) — nur Anzeige, beim Freigeben rechnet das System verbindlich.
+            Je Position auf 0,01 abgerundet (auch bei Gutschrift) — nur Anzeige, beim Freigeben rechnet das System verbindlich.
           </div>
         </>
       ) : (

@@ -11,7 +11,7 @@ import { formatEuro, istZhSev } from '../buchhaltung/ustVoranmeldungHilfen'
  *  - Vorprüfungen der Eingaben (nur Bedienhilfe, spart einen Roundtrip),
  *  - die klar markierte Kleinbetrags-Vorschlagsfunktion `ustVorschlagKleinbetrag`,
  *  - die Anzeige des abziehbaren/nicht abziehbaren Betrags bei „anteilig“ (`berechneAnteiligeVorsteuer`, Stufe 5c-5a; nur Anzeige,
- *    das Backend rechnet verbindlich neu — gleiche Rundung: je Position ROUND_DOWN, Gutschrift ROUND_UP),
+ *    das Backend rechnet verbindlich neu — gleiche Rundung: je Position ROUND_DOWN, auch bei Gutschrift — symmetrisch zur Rechnung),
  *  - die Anzeige der Buchungssätze aus den Formularwerten (`buchungsvorschau`).
  * Alles rechnet in ganzzahligen Cent (keine Gleitkommarechnung); Beträge werden als Dezimal-Text gesendet.
  */
@@ -44,6 +44,13 @@ export const FREIGABE_STORNO_HINWEIS_ANTEILIG =
   'Bei „Vorsteuer anteilig“ werden die Gegenbuchungen mit den Originalbeträgen der Freigabe gebucht (Quote und Beträge bleiben '
   + 'wie freigegeben). Ist für das Jahr der Freigabe bereits ein Vorsteuer-Jahresausgleich verbucht, ist das Storno gesperrt '
   + '(zuerst den Ausgleich stornieren).'
+
+export const BUCHUNGSDATUM_HINWEIS =
+  'Standard: Rechnungsdatum. Liegt für dessen Jahr bereits ein verbuchter Jahresausgleich vor (Vorsteuer-Aufteilung), '
+  + 'ein Datum ab 1.1. des Folgejahres wählen.'
+
+export const AUSGLEICH_BUCHUNGSDATUM_HINWEIS =
+  'Tipp: Im Feld „Buchungsdatum“ ein Datum ab 1.1. des Folgejahres wählen — oder den Jahresausgleich zuerst stornieren.'
 
 export const ZEITRAUM_GESPERRT_HINWEIS =
   'Hinweis: Zuerst die USt-Voranmeldung dieses Zeitraums stornieren oder berichtigen (Buchhaltung → USt-Voranmeldung), '
@@ -133,15 +140,16 @@ export function formatQuote(quote: string | null | undefined): string {
 
 /**
  * Abziehbare Vorsteuer EINER Position in Cent: `ust × quote / 100`, gerundet auf 0,01 wie das Backend
- * (`berechne_abziehbare_vorsteuer`): normale Rechnung ROUND_DOWN, Gutschrift/Minderung ROUND_UP; nie mehr als die USt.
+ * (`berechne_abziehbare_vorsteuer`): immer ROUND_DOWN (abrunden), für Rechnung UND Gutschrift gleich (symmetrisch: eine Rechnung
+ * und eine gleich hohe Gutschrift ergeben denselben abziehbaren Betrag); nie mehr als die USt. Das Vorzeichen (Gutschrift) wirkt
+ * nur auf die Buchungsrichtung, nicht auf die Rundung; eine Skonto-Korrektur gibt es im Frontend nicht.
  * `quoteHundertstel` = Quote in Hundertstel-Prozent (4000 = 40,00 %). Ganzzahlig: ust_cent × quoteH / 10000.
  */
-export function abziehbareVorsteuerCent(ustCent: number, quoteHundertstel: number, aufrunden = false): number {
+export function abziehbareVorsteuerCent(ustCent: number, quoteHundertstel: number): number {
   const ust = Math.abs(ustCent)
   const produkt = ust * quoteHundertstel
-  const rest = produkt % 10000
-  const unten = (produkt - rest) / 10000
-  return Math.min(aufrunden && rest > 0 ? unten + 1 : unten, ust)
+  const unten = (produkt - (produkt % 10000)) / 10000
+  return Math.min(unten, ust)
 }
 
 export interface AnteiligEingabe {
@@ -151,7 +159,6 @@ export interface AnteiligEingabe {
   quote: string
   /** Mit Splits wird je Split gerechnet (Satz und USt je Position), sonst gesamt. */
   splits?: { satz?: string; ust: string }[]
-  istGutschrift?: boolean
 }
 
 export interface AnteiligPosition {
@@ -179,7 +186,6 @@ export interface AnteiligErgebnis {
 export function berechneAnteiligeVorsteuer(e: AnteiligEingabe): AnteiligErgebnis | null {
   const quote = zuCent(e.quote)
   if (quote == null || quote < 0 || quote > 10000) return null
-  const aufrunden = !!e.istGutschrift
   const eingaben: { satz: number | null; ust: number | null }[] =
     e.splits && e.splits.length > 0
       ? e.splits.map(s => ({ satz: s.satz != null && s.satz !== '' ? zuCent(s.satz) : null, ust: zuCent(s.ust) }))
@@ -187,7 +193,7 @@ export function berechneAnteiligeVorsteuer(e: AnteiligEingabe): AnteiligErgebnis
   const positionen: AnteiligPosition[] = []
   for (const p of eingaben) {
     if (p.ust == null || p.ust < 0) return null
-    const abziehbar = abziehbareVorsteuerCent(p.ust, quote, aufrunden)
+    const abziehbar = abziehbareVorsteuerCent(p.ust, quote)
     positionen.push({ satz: p.satz, ust: p.ust, abziehbar, nichtAbziehbar: p.ust - abziehbar })
   }
   const ustGesamt = positionen.reduce((a, p) => a + p.ust, 0)
@@ -207,10 +213,29 @@ export type AnteiligStatus =
   | { art: 'kostenverursacher'; jahr: number }
   | { art: 'fehler'; jahr: number; text: string }
 
-/** Jahr des (voraussichtlichen) Buchungsdatums: Datum „YYYY-MM-DD“ (Rechnungsdatum), sonst das laufende Jahr — wie das Backend. */
+/** Jahr des (voraussichtlichen) Buchungsdatums: Datum „YYYY-MM-DD“ (Buchungs- bzw. Rechnungsdatum), sonst das laufende Jahr — wie das Backend. */
 export function jahrDesDatums(datum: string | null | undefined, heute: Date = new Date()): number {
   const m = /^(\d{4})-\d{2}-\d{2}/.exec(datum ?? '')
   return m ? Number(m[1]) : heute.getFullYear()
+}
+
+const ISO_DATUM = /^\d{4}-\d{2}-\d{2}$/
+
+/** True bei einem vollständigen Datum „YYYY-MM-DD“ (Format des Backends für `buchungsdatum`). */
+export function istIsoDatum(datum: string | null | undefined): boolean {
+  return ISO_DATUM.test(datum ?? '')
+}
+
+/**
+ * Datum, das über die Buchungsperiode der Freigabe entscheidet — wie das Backend: gewähltes Buchungsdatum, sonst Rechnungsdatum,
+ * sonst `null` (dann gilt heute, siehe `jahrDesDatums`). Unvollständige oder unlesbare Eingaben zählen als nicht gesetzt.
+ */
+export function buchungsdatumFuerJahr(
+  buchungsdatum: string | null | undefined, rechnungsdatum: string | null | undefined,
+): string | null {
+  if (istIsoDatum(buchungsdatum)) return buchungsdatum!
+  if (/^\d{4}-\d{2}-\d{2}/.test(rechnungsdatum ?? '')) return rechnungsdatum!
+  return null
 }
 
 /**
@@ -379,7 +404,7 @@ function buchungsvorschauAnteilig(
   zeile: (soll: string, haben: string, cent: number, text: string) => BuchungsZeile,
 ): BuchungsZeile[] | null {
   const r = berechneAnteiligeVorsteuer({
-    ust: e.ust, quote: e.quote ?? '', istGutschrift: e.istGutschrift,
+    ust: e.ust, quote: e.quote ?? '',
     splits: e.splits && e.splits.length > 0 ? e.splits.map(s => ({ satz: s.satz, ust: s.ust })) : undefined,
   })
   if (r == null || r.ustGesamt > brutto) return null
@@ -515,6 +540,11 @@ export function kannFreigabeStornieren(r: Pick<RechnungList, 'status' | 'vorsteu
 // ---------------------------------------------------------------------------
 // Fehlertexte
 // ---------------------------------------------------------------------------
+
+/** True, wenn der Backend-Fehlertext die Sperre durch einen verbuchten Vorsteuer-Jahresausgleich meldet. */
+export function istAusgleichSperre(text: string | null | undefined): boolean {
+  return /Jahresausgleich\s+verbucht/i.test(text ?? '')
+}
 
 /**
  * Lesbarer Fehlertext einer Rechnungs-API-Antwort. Das Backend liefert `{error: "<Text>"}`; `erfassen` kann `error` auch als
