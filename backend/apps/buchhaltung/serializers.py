@@ -814,7 +814,7 @@ class MietSollstellungSerializer(serializers.ModelSerializer):
             'status', 'storniert_am', 'storniert_von_name', 'storniert_grund',
             'lauf_id', 'erstellt_am', 'positionen',
             'mahnung_id', 'bezug_zahlung_id', 'gebuehr_kontoumsatz_id', 'grund_code', 'beleg_hinweis',
-            'vortrag_referenz',
+            'vortrag_referenz', 'vortrag_ust_behandlung', 'vortrag_ust_bestaetigt_am',
         ]
         read_only_fields = fields
 
@@ -832,6 +832,21 @@ class MietSaldovortragEingabeSerializer(serializers.Serializer):
         max_digits=12, decimal_places=2, min_value=Decimal('0'), required=False, default=Decimal('0'))
     referenz = serializers.CharField(max_length=60, required=False, allow_blank=True, default='')
     text = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    # Steuerpflichtige Vertraege (Stufe 4f-5a): betrag_miete/betrag_nk sind dann BRUTTO. Alles optional; ob die Angaben
+    # zulaessig bzw. Pflicht sind, entscheidet der Service.
+    # Hinweise fuer die UI: Bei einem STEUERFREIEN Vertrag fuehrt jede USt-Angabe (auch ust_satz=0) zu 400; ein leerer
+    # String in einem Decimal-Feld ist ein DRF-Feldfehler (nicht "nicht angegeben" - dann das Feld weglassen oder null
+    # senden). Bei steuerpflichtigem Vertrag ist die Bestaetigung Pflicht: bestaetigung_ust=true UND
+    # bestaetigung_behandlung = die in der Vorschau gelieferte bestaetigung_behandlung_erwartet.
+    ust_satz = serializers.DecimalField(
+        max_digits=5, decimal_places=2, required=False, allow_null=True, default=None)
+    ust_miete = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True, default=None)
+    ust_nk = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True, default=None)
+    bestaetigung_ust = serializers.BooleanField(required=False, default=False)
+    bestaetigung_behandlung = serializers.ChoiceField(
+        choices=['bei_zahlung', 'bereits_versteuert'], required=False, allow_null=True, default=None)
 
 
 class MietSollstellungslaufSerializer(serializers.ModelSerializer):

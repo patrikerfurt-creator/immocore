@@ -227,6 +227,14 @@ MIET_MAHNWESEN_AKTIV = os.environ.get(
     'MIET_MAHNWESEN_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Saldovortrag Mieter fuer STEUERPFLICHTIGE Vertraege (USt-Option, Stufe 4f-5): Solange False, lehnen Vorschau und Anlage
+# eines Saldovortrags fuer Vertraege mit USt-Option mit einer klaren Meldung ab (steuerfreie Vertraege unberuehrt).
+# Einschalten erst nach Steuerberater-Abstimmung (SB1/SB2, S7) und je Instanz separat. Gleiche Konvention wie
+# MIET_MAHNWESEN_AKTIV: nur per Umgebungsvariable schaltbar, Default AUS.
+MIET_SALDOVORTRAG_UST_AKTIV = os.environ.get(
+    'MIET_SALDOVORTRAG_UST_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:

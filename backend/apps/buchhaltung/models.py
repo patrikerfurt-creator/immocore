@@ -1944,6 +1944,11 @@ class MietSollstellung(models.Model):
         ('soll', 'Soll-Versteuerung (Sachbuchung bei Sollstellung)'),
         ('ist',  'Ist-Versteuerung bzw. ohne Sachbuchung (nur Nebenbuch)'),
     ]
+    VORTRAG_UST_BEHANDLUNG_CHOICES = [
+        ('',                   'Kein steuerpflichtiger Saldovortrag'),
+        ('bei_zahlung',        'USt entsteht erst bei Zahlung (Ist-Objekt)'),
+        ('bereits_versteuert', 'USt bereits im Altsystem angemeldet (Soll-Objekt)'),
+    ]
 
     id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     objekt        = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_sollstellungen')
@@ -1978,6 +1983,16 @@ class MietSollstellung(models.Model):
     # Saldovortrag (Stufe 4f-4a): Referenz auf den Altsystem-Beleg/-Stand (frei, optional).
     vortrag_referenz = models.CharField(
         max_length=60, blank=True, help_text='Nur Saldovortrag: Referenz auf Altsystem-Beleg bzw. -Stand.',
+    )
+    # Saldovortrag steuerpflichtiger Vertraege (Stufe 4f-5a): wann/ob die USt des Altbestands entsteht.
+    # '' = steuerfreier Vortrag bzw. keine Saldovortrag-Zeile; 'bei_zahlung' (Ist-Objekt), 'bereits_versteuert' (Soll-Objekt).
+    vortrag_ust_behandlung = models.CharField(
+        max_length=20, blank=True, default='', choices=VORTRAG_UST_BEHANDLUNG_CHOICES,
+        help_text='Nur Saldovortrag mit USt-Option: bei_zahlung (Ist) bzw. bereits_versteuert (Soll).',
+    )
+    vortrag_ust_bestaetigt_am = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Nur steuerpflichtiger Saldovortrag: Zeitpunkt der Pflichtbestätigung (= Anlage).',
     )
     periode       = models.DateField(help_text='Monatserster.')
     leistung_von  = models.DateField()
@@ -2053,19 +2068,31 @@ class MietSollstellung(models.Model):
                 ),
                 name='ck_miet_ss_typ_bezug_zahlung',
             ),
+            # Nebenforderungen ohne USt und ohne Lauf; seit 4f-5a darf der Saldovortrag (steuerpflichtiger Vertrag) USt tragen.
             models.CheckConstraint(
-                condition=Q(typ='miete') | (Q(summe_ust=0) & Q(lauf__isnull=True)),
+                condition=Q(typ='miete') | (Q(lauf__isnull=True) & (Q(summe_ust=0) | Q(typ='saldovortrag'))),
                 name='ck_miet_ss_nebenford_ohne_ust_lauf',
             ),
-            # Saldovortrag (4f-4a): hoechstens ein aktiver je Vertrag; nur steuerfrei (4f-5 lockert), nie aus einem Lauf.
+            # Saldovortrag (4f-4a/4f-5a): hoechstens ein aktiver je Vertrag, nie aus einem Lauf.
             models.UniqueConstraint(
                 fields=['mietvertrag'],
                 condition=Q(typ='saldovortrag', storniert_am__isnull=True),
                 name='uniq_miet_ss_saldovortrag_aktiv',
             ),
+            # Steuerfrei ('' ), Ist-Objekt (bei_zahlung) oder Soll-Objekt (bereits_versteuert); andere Typen ohne Behandlung.
             models.CheckConstraint(
-                condition=~Q(typ='saldovortrag') | Q(umsatzsteuer_option=False, summe_ust=0, lauf__isnull=True),
-                name='ck_miet_ss_saldovortrag_steuerfrei',
+                condition=(
+                    (~Q(typ='saldovortrag') & Q(vortrag_ust_behandlung=''))
+                    | (
+                        Q(typ='saldovortrag', lauf__isnull=True)
+                        & (
+                            Q(umsatzsteuer_option=False, summe_ust=0, vortrag_ust_behandlung='')
+                            | Q(umsatzsteuer_option=True, buchungsmethode='ist', vortrag_ust_behandlung='bei_zahlung')
+                            | Q(umsatzsteuer_option=True, buchungsmethode='soll', vortrag_ust_behandlung='bereits_versteuert')
+                        )
+                    )
+                ),
+                name='ck_miet_ss_saldovortrag_ust',
             ),
             models.UniqueConstraint(
                 fields=['mahnung', 'typ'],

@@ -2390,7 +2390,8 @@ class MietSaldovortragViewSet(viewsets.ReadOnlyModelViewSet):
     """Saldovortraege der Mieter (ZH/SEV, Stufe 4f-4a): Liste mit Abstimmung, Vorschau, Anlage.
 
     Storno ueber den vorhandenen Endpunkt ``miet-sollstellungen/<id>/stornieren/`` (Grund Pflicht).
-    Nur steuerfreie Vertraege; kein Guthaben-Vortrag, kein CSV-Import.
+    Steuerfreie Vertraege immer; steuerpflichtige Vertraege (Stufe 4f-5a) nur bei eingeschaltetem Schalter
+    ``MIET_SALDOVORTRAG_UST_AKTIV`` (Listenfeld ``ust_vortrag_aktiv``). Kein Guthaben-Vortrag, kein CSV-Import.
     """
     serializer_class   = MietSollstellungSerializer
     permission_classes = [IsAuthenticated]
@@ -2411,7 +2412,7 @@ class MietSaldovortragViewSet(viewsets.ReadOnlyModelViewSet):
     def list(self, request, *args, **kwargs):
         """Liste (unpaginiert) + Abstimmung der aktiven Vortraege. Query: objekt, mietvertrag, status."""
         from apps.objekte.models import Objekt
-        from .services.miet_saldovortrag_service import abstimmung_miet_saldovortraege
+        from .services.miet_saldovortrag_service import abstimmung_miet_saldovortraege, ust_vortrag_aktiv
         objekt = None
         if v := request.query_params.get('objekt'):
             objekt = Objekt.objects.filter(pk=_miet_uuid(v, 'objekt')).first()
@@ -2420,10 +2421,11 @@ class MietSaldovortragViewSet(viewsets.ReadOnlyModelViewSet):
         return Response({
             'abstimmung': _dezimal_als_text(abstimmung_miet_saldovortraege(objekt)),
             'saldovortraege': self.get_serializer(self.get_queryset(), many=True).data,
+            'ust_vortrag_aktiv': ust_vortrag_aktiv(),
         })
 
     def _eingabe(self, request):
-        """Validierte Eingabe -> (Mietvertrag, Stichtag, Betrag Miete, Betrag NK, Referenz, Text)."""
+        """Validierte Eingabe -> (Mietvertrag, Stichtag, Betrag Miete, Betrag NK, Referenz, Text, USt-Angaben)."""
         from rest_framework.exceptions import ValidationError as DRFValidationError
         from apps.personen.models import Mietvertrag
         from .serializers import MietSaldovortragEingabeSerializer
@@ -2433,27 +2435,36 @@ class MietSaldovortragViewSet(viewsets.ReadOnlyModelViewSet):
         mv = Mietvertrag.objects.select_related('einheit__objekt', 'mieter').filter(pk=d['mietvertrag']).first()
         if mv is None:
             raise DRFValidationError({'error': 'Mietvertrag nicht gefunden.'})
-        return mv, d['stichtag'], d['betrag_miete'], d['betrag_nk'], d['referenz'], d['text']
+        ust = {
+            'ust_satz': d['ust_satz'], 'ust_miete': d['ust_miete'], 'ust_nk': d['ust_nk'],
+            'bestaetigung_ust': d['bestaetigung_ust'], 'bestaetigung_behandlung': d['bestaetigung_behandlung'],
+        }
+        return mv, d['stichtag'], d['betrag_miete'], d['betrag_nk'], d['referenz'], d['text'], ust
 
     @action(detail=False, methods=['post'], url_path='vorschau')
     def vorschau(self, request):
-        """Vorschau ohne Schreiben. Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, text?}."""
+        """Vorschau ohne Schreiben. Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, text?, ust_satz?, ust_miete?, ust_nk?}."""
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_saldovortrag_service import plane_miet_saldovortrag
-        mv, stichtag, miete, nk, _referenz, text = self._eingabe(request)
+        mv, stichtag, miete, nk, _referenz, text, ust = self._eingabe(request)
         try:
-            plan = plane_miet_saldovortrag(mv, stichtag, miete, nk)
+            plan = plane_miet_saldovortrag(
+                mv, stichtag, miete, nk, ust_satz=ust['ust_satz'], ust_miete=ust['ust_miete'], ust_nk=ust['ust_nk'],
+            )
         except DjVE as e:
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(_dezimal_als_text(plan.als_dict(text)))
 
     def create(self, request, *args, **kwargs):
-        """Saldovortrag anlegen (201). Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, referenz?, text?}."""
+        """Saldovortrag anlegen (201). Body: {mietvertrag, stichtag, betrag_miete, betrag_nk?, referenz?, text?,
+        ust_satz?, ust_miete?, ust_nk?, bestaetigung_ust? + bestaetigung_behandlung? (beide Pflicht bei steuerpflichtigem Vertrag)}."""
         from django.core.exceptions import ValidationError as DjVE
         from .services.miet_saldovortrag_service import lege_miet_saldovortrag_an
-        mv, stichtag, miete, nk, referenz, text = self._eingabe(request)
+        mv, stichtag, miete, nk, referenz, text, ust = self._eingabe(request)
         try:
-            ss = lege_miet_saldovortrag_an(mv, stichtag, miete, nk, request.user, referenz=referenz, text=text)
+            ss = lege_miet_saldovortrag_an(
+                mv, stichtag, miete, nk, request.user, referenz=referenz, text=text, **ust,
+            )
         except DjVE as e:
             return Response({'error': _miet_fehlertext(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(

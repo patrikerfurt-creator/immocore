@@ -154,7 +154,7 @@ class Objekt(models.Model):
                 for feld in geaendert:
                     fehler.setdefault(feld, meldung)
             elif geaendert and self._hat_aktiven_miet_saldovortrag():
-                # Saldovortrag Mieter (Stufe 4f-4a): Buchungsmethode und Steuerfreiheit sind eingefroren.
+                # Saldovortrag Mieter (Stufe 4f-4a/4f-5a): Buchungsmethode und Steuerbehandlung des Vortrags sind eingefroren.
                 meldung = (
                     'Steuerpflicht und Versteuerungsart können nicht mehr geändert werden, '
                     'weil in diesem Objekt ein Mieter-Saldovortrag existiert. Zum Ändern '

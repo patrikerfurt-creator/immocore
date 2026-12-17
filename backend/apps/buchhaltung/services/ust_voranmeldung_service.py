@@ -135,6 +135,9 @@ OFFENE_FRAGEN_STEUERBERATER = (
     'S4: Entsteht die Ist-USt einer Lastschrift zum Fälligkeitsdatum oder zur Gutschrift (J10)?',
     'S5: Sind Nebenforderungen (Mahngebühr, Verzugszinsen, Rücklastschriftgebühr) nicht steuerbar (M15)?',
     'S6: Gehören steuerfreie Umsätze von Objekten „ohne Steuer“ desselben Unternehmers in Kz 48?',
+    'S7: Gehört die Umsatzsteuer auf den Altbestand eines Saldovortrags steuerpflichtiger Verträge (Ist-Objekt: erst bei '
+    'Zahlung, im Zahlungsmonat, anteilig, mit dem Satz zum Leistungszeitpunkt; Soll-Objekt: bereits angemeldet, keine '
+    'erneute USt) wie gebucht in Kz 81/86 bzw. 35/36 — und ist die Zeile „davon Saldovortrag“ korrekt?',
     'J2: Entsteht Umsatzsteuer schon auf Vorauszahlungen/Guthaben (Ist) bzw. auf Zahlungen vor Leistungsbeginn (Soll)?',
 )
 
@@ -366,6 +369,8 @@ class _Summen:
     z_haupt: Decimal = _NULL                            # USt-Bewegung der Buchungen mit miet_zahlung
     z_gegen: dict = field(default_factory=dict)         # original_id -> Betrag (Gegenbuchungen, mit Vorzeichen)
     kz48: list = field(default_factory=list)            # (Basis-Id, Betrag) steuerfreie Erloesbeine
+    pflichtig_netto: list = field(default_factory=list) # (Basis-Id, Satz, Betrag) Erloesbeine 'ust_pflichtig' aus Mietzahlungen
+    pflichtig_ust: list = field(default_factory=list)   # (Basis-Id, Satz, Betrag) USt-Beine 'ust_pflichtig' aus Mietzahlungen
 
 
 def _addiere(mapping: dict, schluessel, betrag: Decimal) -> None:
@@ -414,6 +419,13 @@ def _beine(b) -> list:
     return beine
 
 
+def _aus_mietzahlung(b) -> bool:
+    """Buchung (bzw. das Original einer Gegenbuchung) gehoert zu einer Mietzahlung (Ist-Methode)."""
+    if b.miet_zahlung_id is not None:
+        return True
+    return b.storno_von_id is not None and b.storno_von.miet_zahlung_id is not None
+
+
 def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
     """Ein Durchlauf ueber alle Buchungen des Zeitraums (ohne Entwuerfe); sammelt alle Summen."""
     s = _Summen()
@@ -453,6 +465,8 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
             if kz == STEUER_KZ_PFLICHTIG:
                 _addiere(s.ust, satz, bewegung)
                 s.ust_n[satz] = s.ust_n.get(satz, 0) + 1
+                if _aus_mietzahlung(b):
+                    s.pflichtig_ust.append((b.storno_von_id or b.id, satz, bewegung))
             else:
                 s.ust_ohne_schluessel += bewegung
                 s.ust_ohne_schluessel_n += 1
@@ -480,36 +494,67 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
             _addiere(s.bmg, gruppe, bewegung)
             if kz == STEUER_KZ_FREI:
                 s.kz48.append((b.storno_von_id or b.id, bewegung))
+            elif kz == STEUER_KZ_PFLICHTIG and _aus_mietzahlung(b):
+                s.pflichtig_netto.append((b.storno_von_id or b.id, satz, bewegung))
         elif not kz and any(k.kontonummer.startswith('4') for _v, k in beine):
             s.erloes_ohne_schluessel += bewegung
             s.erloes_ohne_schluessel_n += 1
     return s
 
 
-def _saldovortrag_anteil(summen: _Summen) -> Decimal:
-    """Teil der steuerfreien Erloese (Kz 48), der aus der Zahlung eines Saldovortrags stammt (Ist-Methode).
+@dataclass(frozen=True)
+class _SaldovortragAnteil:
+    """Anteil der Zahlungsbuchungen von Saldovortraegen: steuerfrei (Kz 48) und je Satz (Kz 81/86/35/36)."""
+    kz48: Decimal = _NULL
+    je_satz: dict = field(default_factory=dict)     # satz -> (Bemessungsgrundlage, USt); nur Saetze mit Vortragsbuchungen
 
-    Die Zuordnung laeuft ueber ``MietZahlungZuordnung.buchung_netto`` -> ``sollstellung.typ``; eine
-    Gegenbuchung zaehlt ueber ihr Original (``storno_von``) mit.
+
+def _saldovortrag_anteil(summen: _Summen) -> _SaldovortragAnteil:
+    """Anteil der Erloese/USt aus der Zahlung eines Saldovortrags (Ist-Methode).
+
+    Steuerfrei (Kz 48): ``MietZahlungZuordnung.buchung_netto`` -> ``sollstellung.typ`` 'saldovortrag'.
+    Steuerpflichtig (Stufe 4f-5a, Vortrag mit USt-Option, ``bei_zahlung``): dieselbe Zuordnung ueber
+    ``buchung_netto`` (Bemessungsgrundlage) und ``buchung_ust`` (Steuer) der Beine mit Schluessel ``ust_pflichtig``,
+    je Satz. Eine Gegenbuchung zaehlt ueber ihr Original (``storno_von``) mit. Soll-Vortraege
+    (``bereits_versteuert``) haben nie ein Erloes-/USt-Bein und kommen hier nie vor.
     """
     from apps.buchhaltung.models import MietZahlungZuordnung
 
-    if not summen.kz48:
-        return _NULL
-    basis_ids = {basis for basis, _betrag in summen.kz48}
-    sv_ids = set(
-        MietZahlungZuordnung.objects.filter(buchung_netto_id__in=basis_ids, sollstellung__typ=ss_service.TYP_SALDOVORTRAG)
-        .values_list('buchung_netto_id', flat=True)
-    )
-    return sum((betrag for basis, betrag in summen.kz48 if basis in sv_ids), _NULL)
+    def vortrag_ids(basis_ids, feld) -> set:
+        if not basis_ids:
+            return set()
+        return set(
+            MietZahlungZuordnung.objects.filter(
+                **{f'{feld}__in': basis_ids}, sollstellung__typ=ss_service.TYP_SALDOVORTRAG,
+            ).values_list(feld, flat=True)
+        )
+
+    sv_frei = vortrag_ids({basis for basis, _betrag in summen.kz48}, 'buchung_netto_id')
+    kz48 = sum((betrag for basis, betrag in summen.kz48 if basis in sv_frei), _NULL)
+    sv_netto = vortrag_ids({basis for basis, _s, _betrag in summen.pflichtig_netto}, 'buchung_netto_id')
+    sv_ust = vortrag_ids({basis for basis, _s, _betrag in summen.pflichtig_ust}, 'buchung_ust_id')
+    je_satz: dict = {}
+    for basis, satz, betrag in summen.pflichtig_netto:
+        if basis in sv_netto:
+            alt = je_satz.get(satz, (_NULL, _NULL))
+            je_satz[satz] = (alt[0] + betrag, alt[1])
+    for basis, satz, betrag in summen.pflichtig_ust:
+        if basis in sv_ust:
+            alt = je_satz.get(satz, (_NULL, _NULL))
+            je_satz[satz] = (alt[0], alt[1] + betrag)
+    return _SaldovortragAnteil(kz48=kz48, je_satz=je_satz)
 
 
 # ---------------------------------------------------------------------------
 # Zeilen (Kennzahlen)
 # ---------------------------------------------------------------------------
 
-def _zeilen_bemessung(summen: _Summen) -> list:
-    """Kz 81 / 86 (immer) und 35/36 (je abweichendem Satz) aus den Gruppen 'ust_pflichtig'."""
+def _zeilen_bemessung(summen: _Summen, davon_je_satz: Optional[dict] = None) -> list:
+    """Kz 81 / 86 (immer) und 35/36 (je abweichendem Satz) aus den Gruppen 'ust_pflichtig'.
+
+    ``davon_je_satz`` (Stufe 4f-5a): ``{satz: (Bemessungsgrundlage, USt)}`` aus Zahlungen von Saldovortraegen; je Satz
+    mit Vortragsbuchungen folgt der Kennzahl-Zeile eine Zeile ``art='davon'`` (S7). Die Kennzahlwerte aendern sich nicht.
+    """
     saetze = {satz for (kz, satz) in summen.bmg if kz == STEUER_KZ_PFLICHTIG} | set(summen.ust)
     saetze |= {D('19'), D('7')}
     zeilen = []
@@ -531,6 +576,16 @@ def _zeilen_bemessung(summen: _Summen) -> list:
                 f'und USt-Konto; Haben minus Soll im Zeitraum. Bemessungsgrundlage auf volle Euro abgerundet.'
             ),
         ))
+        if davon_je_satz and satz in davon_je_satz:
+            davon_bmg, davon_ust = davon_je_satz[satz]
+            zeilen.append(UStZeile(
+                kz=kz, bezeichnung='davon Saldovortrag (Altbestand, im Zahlungsmonat; offene Frage S7)', art='davon',
+                bemessungsgrundlage=_volle_euro(davon_bmg), bemessungsgrundlage_exakt=davon_bmg, steuer=davon_ust,
+                steuer_elster=None, ust_satz=satz,
+                quelle='Zahlungsbuchungen, die über MietZahlungZuordnung.buchung_netto/buchung_ust einer Sollstellung '
+                       'typ „saldovortrag“ (steuerpflichtiger Vertrag, Ist-Methode) zugeordnet sind. Soll-Methode '
+                       '(bereits versteuert): nie in den Kennzahlen.',
+            ))
     return zeilen
 
 
@@ -600,8 +655,37 @@ def _zeilen_rest(summen: _Summen) -> list:
 # Abstimmungen
 # ---------------------------------------------------------------------------
 
+def _vortrag_override_grenze(summen: _Summen, satz: Decimal) -> Decimal:
+    """Erklaerbare Differenz (Abstimmung 1) durch abweichend angegebene USt von Saldovortrag-Positionen (4f-5a).
+
+    Summe ueber die Positionen der ``bei_zahlung``-Vortraege mit USt-Beinen dieses Satzes im Zeitraum (Original
+    der Gegenbuchungen eingeschlossen) von ``|Positions-USt - Rechenwert| x (1 + Satz/100)``: die abweichende USt
+    verschiebt zugleich die Bemessungsgrundlage um denselben Betrag (netto = brutto - USt). 0, wenn kein Override.
+    """
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    basis_ids = {basis for basis, s_, _betrag in summen.pflichtig_ust if s_ == satz}
+    if not basis_ids:
+        return _NULL
+    positionen = {
+        z.position_id: z.position for z in MietZahlungZuordnung.objects.filter(
+            buchung_ust_id__in=basis_ids, sollstellung__typ=ss_service.TYP_SALDOVORTRAG,
+            sollstellung__vortrag_ust_behandlung='bei_zahlung',
+        ).select_related('position')
+    }
+    grenze = _NULL
+    for pos in positionen.values():
+        rechenwert = _auf_cent(pos.brutto * satz / (_HUNDERT + satz))
+        grenze += abs(pos.ust_betrag - rechenwert) * (_HUNDERT + satz) / _HUNDERT
+    return grenze
+
+
 def _abstimmung_saetze(summen: _Summen) -> list:
-    """(1) gebuchte USt je Satz gegen Bemessungsgrundlage x Satz (Rundungsdifferenz)."""
+    """(1) gebuchte USt je Satz gegen Bemessungsgrundlage x Satz (Rundungsdifferenz).
+
+    Ueber der Rundungstoleranz: FEHLER, ausser die Differenz ist durch abweichend angegebene Vortrags-USt (Override,
+    4f-5a) erklaerbar (``_vortrag_override_grenze``) - dann WARNUNG "abweichende Vortrags-USt (Override)".
+    """
     titel = 'Umsatzsteuer je Satz gegen Bemessungsgrundlage × Satz'
     ergebnis = []
     saetze = {satz for (kz, satz) in summen.bmg if kz == STEUER_KZ_PFLICHTIG} | set(summen.ust)
@@ -635,6 +719,12 @@ def _abstimmung_saetze(summen: _Summen) -> list:
             status = STATUS_FEHLER
             text = (f'Abweichung {differenz} über der Rundungstoleranz: gebuchte USt {gebucht}, '
                     f'Bemessungsgrundlage {bmg} × {_satz_text(satz)} = {erwartet}.')
+            grenze = _vortrag_override_grenze(summen, satz)
+            if abs(differenz) <= grenze + toleranz:
+                status = STATUS_WARNUNG
+                text = (f'Abweichende Vortrags-USt (Override): Differenz {differenz} durch die abweichend angegebene USt '
+                        f'von Saldovortrag-Positionen erklärt (höchstens {grenze + toleranz}); gebuchte USt {gebucht}, '
+                        f'Bemessungsgrundlage {bmg} × {_satz_text(satz)} = {erwartet}.')
         ergebnis.append(UStAbstimmung(1, kennung, titel, status, text + zusatz, differenz))
     if not ergebnis:
         ergebnis.append(UStAbstimmung(1, '1', titel, STATUS_OK, 'Keine Umsatzsteuer im Zeitraum.', _NULL))
@@ -691,11 +781,12 @@ def _abstimmung_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> lis
     ergebnis = []
 
     # Soll: Originalbuchungen tragen das Datum leistung_von der Sollstellung; Stornos sind Gegenbuchungen.
+    # Saldovortraege 'bereits_versteuert' (4f-5a) tragen eine Positions-USt ohne 1776-Buchung (im Altsystem angemeldet).
     soll_nb = sum((
         p.ust_betrag for p in MietSollstellungPosition.objects.filter(
             sollstellung__objekt__in=objekte, sollstellung__buchungsmethode='soll',
             sollstellung__leistung_von__gte=von, sollstellung__leistung_von__lte=bis,
-        ).only('ust_betrag')
+        ).exclude(sollstellung__vortrag_ust_behandlung='bereits_versteuert').only('ust_betrag')
     ), _NULL)
     soll_erwartet = soll_nb + summen.ss_gegen
     soll_diff = summen.ss_haupt - soll_erwartet
@@ -1160,7 +1251,7 @@ def _j2_vorauszahlung_zeilen(objekt, stichtag: date) -> list:
     zuordnungen = MietZahlungZuordnung.objects.filter(
         zahlung__objekt=objekt, sollstellung__buchungsmethode='soll', sollstellung__umsatzsteuer_option=True,
         sollstellung__leistung_von__gt=stichtag, ust_teil__gt=0,
-    ).select_related('zahlung__mietvertrag__mieter', 'sollstellung')
+    ).exclude(sollstellung__vortrag_ust_behandlung='bereits_versteuert').select_related('zahlung__mietvertrag__mieter', 'sollstellung')
     je_vertrag: dict = {}
     for zu in zuordnungen:
         if _wirksam(zu) > stichtag:
@@ -1427,7 +1518,8 @@ def _berechne(objekte, von: date, bis: date, mit_nachmeldungen: bool = True) -> 
     )
     summen = _klassifiziere(buchungen, ust_konten)
 
-    zeilen = _zeilen_bemessung(summen) + _zeilen_steuerfrei(summen, _saldovortrag_anteil(summen)) + _zeilen_rest(summen)
+    anteil = _saldovortrag_anteil(summen)
+    zeilen = _zeilen_bemessung(summen, anteil.je_satz) + _zeilen_steuerfrei(summen, anteil.kz48) + _zeilen_rest(summen)
     abstimmungen = (
         _abstimmung_saetze(summen) + [_abstimmung_schluessel(summen)] + _abstimmung_herkunft(summen)
         + _abstimmung_nebenbuch(objekte, von, bis, summen) + [_abstimmung_entwuerfe(objekte, von, bis, ust_konten)]

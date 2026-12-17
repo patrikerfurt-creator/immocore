@@ -280,11 +280,13 @@ class GutschriftRundungTest(AusgleichBasis):
 
     def test_nullbilanz_original_und_gutschrift_gleicher_hoehe(self):
         """Rechnung und Gutschrift gleicher Hoehe gleichen sich im Ausgleich exakt aus (vorher blieb 0,01 Rundungsrest)."""
-        self.anteilig(netto='100.00', ust='19.10')
-        self.anteilig(netto='100.00', ust='19.10', gutschrift=True)
+        r_re = self.anteilig(netto='100.00', ust='19.10')
+        r_gs = self.anteilig(netto='100.00', ust='19.10', gutschrift=True)
         self.endgueltig('45.00')
         b = self.berechne()
-        re, gs = b.positionen
+        # Reihenfolge der Positionen folgt str(pk) der Rechnungen (UUID, zufaellig): nach Rechnung zuordnen, nicht per Index
+        self.assertEqual(len(b.positionen), 2)
+        (re,), (gs,) = self.pos(b, rechnung=r_re), self.pos(b, rechnung=r_gs)
         self.assertEqual((re.differenz, gs.differenz), (D('0.95'), D('-0.95')))
         self.assertEqual(b.summe_differenz, D('0.00'))
         self.assertEqual(self.buendel(b), {('50100', S19): D('0.00')})

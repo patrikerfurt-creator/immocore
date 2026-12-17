@@ -310,12 +310,22 @@ def _getilgt_je_position(position_ids) -> dict:
 # Zielmenge der Tilgung
 # ---------------------------------------------------------------------------
 
+def _vortrag_vor_stichtag(ss, datum: date) -> bool:
+    """True bei einem STEUERPFLICHTIGEN Saldovortrag (4f-5a), dessen Stichtag nach ``datum`` liegt (Zahlung/Verrechnung
+    davor ist fachlich nicht tilgbar: die USt des Altbestands haengt am Zahlungsmonat). Steuerfreie Vortraege: nie."""
+    return bool(ss.vortrag_ust_behandlung) and ss.faellig_am > datum
+
+
 def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
     """Sperrt Sollstellungen + Positionen und liefert [(Sollstellung, [Positionen])] in Tilgungsreihenfolge.
 
     Ohne ``sollstellungs_ids``: alle nicht stornierten Sollstellungen mit Rest > 0. Mit expliziter
     Auswahl (Bestimmung des Mieters, § 366 Abs. 1 BGB): nur diese; fremde, stornierte oder bereits
     ausgeglichene Sollstellungen sind ein Fehler.
+
+    Steuerpflichtiger Saldovortrag (4f-5a) mit Stichtag NACH ``stichtag`` (Zahlungs-/Verrechnungsdatum): bei
+    automatischer Zielmenge nicht enthalten (der Betrag bleibt fuer die uebrigen Posten bzw. wird Guthaben), bei
+    expliziter Auswahl ein Fehler. Steuerfreie Vortraege sind davon nicht betroffen.
     """
     from apps.buchhaltung.models import MietSollstellung
 
@@ -335,8 +345,16 @@ def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
         for ss in sollstellungen:
             if ss.ist_betrag >= ss.summe_brutto:
                 raise SollstellungNichtZuordenbar(f'Sollstellung {ss.opos_nr} ist bereits vollständig bezahlt.')
+            if _vortrag_vor_stichtag(ss, stichtag):
+                raise SollstellungNichtZuordenbar(
+                    f'Der Saldovortrag {ss.opos_nr} (Stichtag {ss.faellig_am:%d.%m.%Y}) kann nicht mit einer Zahlung '
+                    f'bzw. Verrechnung vom {stichtag:%d.%m.%Y} beglichen werden: bei steuerpflichtigen Saldovorträgen '
+                    'muss das Datum am oder nach dem Stichtag liegen.'
+                )
     else:
-        sollstellungen = [ss for ss in sollstellungen if ss.ist_betrag < ss.summe_brutto]
+        sollstellungen = [
+            ss for ss in sollstellungen if ss.ist_betrag < ss.summe_brutto and not _vortrag_vor_stichtag(ss, stichtag)
+        ]
 
     positionen = _sperre_positionen(sollstellungen)
     sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
@@ -389,13 +407,18 @@ def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decima
         kz, satz = STEUER_KZ_NICHT_STEUERBAR, None
         text = f'Zahlung {ss_service.nebenforderung_text(ss.typ, ss.faellig_am, vertragsnr)}'
     elif ss_service.ist_saldovortrag(ss):
-        # Saldovortrag (4f-4a): immer steuerfrei (Constraint); Text mit Stichtag statt Periode.
-        if ust_teil > 0:
-            raise ValidationError(
-                f'Inkonsistenter Saldovortrag {ss.opos_nr}: ein USt-Anteil ist nicht zulässig.'
-            )
-        kz, satz = 'ust_frei_4_12', None
+        # Saldovortrag: Text mit Stichtag statt Periode. Steuerpflichtiger Vortrag (4f-5a, Ist-Methode, 'bei_zahlung'):
+        # die USt entsteht erst jetzt, im Zahlungsmonat, mit dem Satz der Position (wie eine laufende Miete).
+        # Steuerfreier Vortrag (4f-4a): immer steuerfrei (Constraint), nie ein USt-Anteil.
         text = f'Zahlung Saldovortrag {ss.faellig_am:%d.%m.%Y} {vertragsnr}'.strip()
+        if ss.umsatzsteuer_option:
+            kz, satz = 'ust_pflichtig', pos.ust_satz
+        else:
+            if ust_teil > 0:
+                raise ValidationError(
+                    f'Inkonsistenter Saldovortrag {ss.opos_nr}: ein USt-Anteil ist nicht zulässig.'
+                )
+            kz, satz = 'ust_frei_4_12', None
     elif ss.umsatzsteuer_option:
         kz, satz = 'ust_pflichtig', pos.ust_satz
         text = f'Zahlung {ss_service.ba_text(pos.ba.nr)} {ss.periode:%m/%Y} {vertragsnr}'
@@ -1140,6 +1163,7 @@ def tilgungsvorschau(mietvertrag_id, betrag, stichtag, referenzierte_opos_nrs=()
         sollstellungen = MietSollstellung.objects.filter(mietvertrag_id=mietvertrag_id, storniert_am__isnull=True)
     sollstellungen = [
         ss for ss in sollstellungen if ss.storniert_am is None and ss.ist_betrag < ss.summe_brutto
+        and not _vortrag_vor_stichtag(ss, stichtag)       # steuerpflichtiger Saldovortrag nach dem Stichtag (4f-5a)
     ]
     sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
 

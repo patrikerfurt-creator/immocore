@@ -1,5 +1,8 @@
 """Stufe 4f-4a: Saldovortrag Mieter (steuerfreie Vertraege) — Service, Folgestellen, Sperren.
 
+4f-5a: der Test auf den steuerpflichtigen Vertrag erwartet jetzt die Meldung des Schalters (Standard AUS); die
+steuerpflichtigen Vortraege testen ``test_miet_saldovortrag_ust_*``.
+
 Zahlenbasis: Vertrag 1000 + 200 (steuerfrei), Stichtag 01.02.2027, Vortrag Miete 300 / NK 100 (= 400).
 Ist-Objekt (ohne Steuer): keine Hauptbuchbuchung; Soll-Objekt (pflichtig + Sollversteuerung): je Position
 "Personenkonto an 90080" (BA 99). Design 4f-4, Tests T1-T7 (T0 siehe test_weg_saldovortrag_charakterisierung).
@@ -247,7 +250,7 @@ class SaldovortragPruefungenTest(SvIstBasis):
         self.objekt.umsatzsteuer_pflichtig = True
         self.objekt.save(update_fields=['umsatzsteuer_pflichtig'])
         self.abgewiesen(mv, STICHTAG, D('10'), D('0'), self.user,
-                        meldung='Steuerpflichtige Verträge: Saldovortrag folgt mit 4f-5')
+                        meldung='Saldovortrag für steuerpflichtige Verträge ist noch nicht freigegeben')
 
     def test_stichtag_kein_monatserster(self):
         self.abgewiesen(self.fmv, date(2027, 2, 15), D('10'), D('0'), self.user, meldung='Monatserster')

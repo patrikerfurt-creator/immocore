@@ -10,6 +10,7 @@ from apps.buchhaltung.tests.miet_saldovortrag_hilfen import D, SvIstBasis, SvSol
 from apps.konten.views import MIETERKONTO_NICHT_BEBUCHBAR
 
 URL = '/api/v1/miet-saldovortraege/'
+_ABST_4F4 = ('anzahl', 'summe_miete', 'summe_nk', 'summe_gesamt', 'summe_buchungen_90080', 'abweichung')
 STORNO = '/api/v1/miet-sollstellungen/{}/stornieren/'
 
 
@@ -106,10 +107,16 @@ class SaldovortragApiIstTest(ApiMixin, SvIstBasis):
         resp = self.client.get(URL, {'objekt': str(self.objekt.pk)})
         self.assertEqual(resp.status_code, 200, resp.content)
         d = resp.json()
-        self.assertEqual(d['abstimmung'], {
+        # 4f-5a erweitert die Abstimmung um USt-Felder; die 4f-4a-Felder bleiben unveraendert.
+        self.assertEqual({k: v for k, v in d['abstimmung'].items() if k in _ABST_4F4}, {
             'anzahl': 1, 'summe_miete': '300.00', 'summe_nk': '100.00', 'summe_gesamt': '400.00',
             'summe_buchungen_90080': None, 'abweichung': None,
         })
+        self.assertEqual({k: v for k, v in d['abstimmung'].items() if k not in _ABST_4F4}, {
+            'summe_netto': '400.00', 'summe_ust': '0.00', 'ust_je_satz': [],
+            'summe_ust_bereits_versteuert': '0.00', 'ust_offen_ist': '0.00',
+        })
+        self.assertIs(d['ust_vortrag_aktiv'], False)
         self.assertEqual([v['typ'] for v in d['saldovortraege']], ['saldovortrag'])
 
     def test_liste_filter_und_storno(self):
@@ -188,7 +195,7 @@ class SaldovortragApiSollTest(ApiMixin, SvSollBasis):
         self.assertEqual((buchungen.count(), {b.buchungsart.nr for b in buchungen}, {b.steuer_kz for b in buchungen}),
                          (2, {'99'}, {''}))
         liste = self.client.get(URL, {'objekt': str(self.objekt.pk)}).json()
-        self.assertEqual(liste['abstimmung'], {
+        self.assertEqual({k: v for k, v in liste['abstimmung'].items() if k in _ABST_4F4}, {
             'anzahl': 1, 'summe_miete': '300.00', 'summe_nk': '100.00', 'summe_gesamt': '400.00',
             'summe_buchungen_90080': '400.00', 'abweichung': '0.00',
         })
@@ -206,7 +213,7 @@ class SaldovortragApiSollTest(ApiMixin, SvSollBasis):
     def test_steuerpflichtiger_vertrag_400(self):
         resp = self.anlegen(mv=self.mv)       # self.mv: Vertrag mit USt-Option
         self.assertEqual(resp.status_code, 400)
-        self.assertIn('Steuerpflichtige Verträge: Saldovortrag folgt mit 4f-5', resp.json()['error'])
+        self.assertIn('Saldovortrag für steuerpflichtige Verträge ist noch nicht freigegeben', resp.json()['error'])
         self.assertEqual(MietSollstellung.objects.count(), 0)
         resp = self.client.post(f'{URL}vorschau/', self.body(mv=self.mv), format='json')
         self.assertEqual(resp.status_code, 400)
