@@ -453,6 +453,22 @@ class InvarianteTest(BuchenBasis):
         self.pruefe_invariante('-119.00', 'nach Zahlung')
         self.pruefe_konten_null_nach_zahlung()
 
+    def test_G2_rechnung_und_gutschrift_gleicher_hoehe_nullbilanz(self):
+        """Stufe 5c-6a: Gutschrift rundet wie die Rechnung -> Original + Gutschrift (USt 19,10, 40 % -> 45 %) gleichen sich aus."""
+        r = self.anteilig(netto='100.00', ust='19.10')
+        g = self.anteilig(netto='100.00', ust='19.10', gutschrift=True)
+        self.assertEqual(self.soll_saldo('1576'), D('0.00'))                       # 7,64 - 7,64
+        self.endgueltig('45.00')
+        a = self.ausgleich_verbuchen()
+        self.assertEqual(self.beine(a), [])                                        # Nullausgleich: kein 1576-Bein
+        self.assertEqual(self.soll_saldo('1576'), D('0.00'))                       # Nullbilanz auch nach dem Ausgleich
+        self.pruefe_invariante('0.00', 'nach Ausgleich')
+        self.bezahlen(r)
+        self.bezahlen(g)
+        self.pruefe_invariante('0.00', 'nach Zahlungen')
+        self.pruefe_konten_null_nach_zahlung()
+        self.assertEqual(self.soll_saldo('1576'), D('0.00'))
+
     def test_quote_0_vorlaeufig_dann_45(self):
         self.schluessel_feststellen('0.00')
         r = self.anteilig()
@@ -479,5 +495,5 @@ class InvarianteTest(BuchenBasis):
             self.bezahlen(r)
         self.pruefe_invariante('2118.20', 'nach Zahlungen')
         self.pruefe_konten_null_nach_zahlung()
-        # 1576 gesamt je Position nach Endquote 35 %: 190 -> 66,50; 167,20 -> 58,52; Gutschrift 19 -> -6,65 (ROUND_UP)
+        # 1576 gesamt je Position nach Endquote 35 %: 190 -> 66,50; 167,20 -> 58,52; Gutschrift 19 -> -6,65 (ROUND_DOWN wie die Rechnung, 5c-6a)
         self.assertEqual(self.soll_saldo('1576'), D('66.50') + D('58.52') - D('6.65'))

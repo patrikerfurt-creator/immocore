@@ -30,6 +30,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import Buchung, Buchungsart, KreditorOP
+from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
+    pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
+)
 from apps.rechnungen.services.vorsteuer_service import hat_vorsteuerabzug
 
 BA_AUSBUCHUNG = '056'
@@ -64,6 +67,8 @@ def _belegnr(buchungsdatum: date) -> str:
 
 
 def _pruefe_gegenkonto(gegenkonto, objekt):
+    # Stufe 5c-6a: in ZH/SEV-Objekten nie 1576/1780 als Gegenkonto (wie die manuelle Journalbuchung)
+    pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(objekt, gegenkonto, None)
     if gegenkonto is None:
         raise ValidationError('Kein Gegenkonto gewählt.')
     if not gegenkonto.aktiv:

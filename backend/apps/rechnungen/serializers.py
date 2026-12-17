@@ -138,7 +138,7 @@ class RechnungSerializer(serializers.ModelSerializer):
             (attrs['vorsteuer_betrag'], attrs['vorsteuer_quote'],
              attrs['vorsteuer_schluessel']) = vs.vorsteuer_felder_fuer_entwurf(
                 wert('objekt'), wert('vorsteuer_kz'), wert('ust_betrag'), wert('betrag_netto'), wert('betrag_brutto'),
-                wert('rechnungsdatum') or date.today(), bool(wert('ist_gutschrift')),
+                wert('rechnungsdatum') or date.today(),
             )
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages)

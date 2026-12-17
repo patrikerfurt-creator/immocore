@@ -103,7 +103,7 @@ class BeispieleTest(AusgleichBasis):
         self.anteilig(netto='100.00', ust='19.00', gutschrift=True)
         self.endgueltig('45.00')
         p = self.berechne().positionen[0]
-        # Gutschrift ROUND_UP: Soll -UP(8,55) = -8,55, Ist -UP(7,60) = -7,60
+        # Gutschrift ROUND_DOWN (wie die Rechnung, 5c-6a): Soll -DOWN(8,55) = -8,55, Ist -DOWN(7,60) = -7,60
         self.assertEqual((p.basis_ust, p.vst_gebucht, p.vst_soll, p.differenz), (D('19.00'), D('-7.60'), D('-8.55'), D('-0.95')))
 
     def test_buendel_summieren_je_konto_und_satz(self):
@@ -246,19 +246,19 @@ class GleicheQuoteTest(AusgleichBasis):
 
 
 class GutschriftRundungTest(AusgleichBasis):
-    """Die Gutschrift-Rundung (ROUND_UP) steckt in der Buchungsfunktion; wird sie umgeschaltet, folgen Soll und Ist gemeinsam."""
+    """Stufe 5c-6a: die Gutschrift rundet symmetrisch wie die Rechnung (ROUND_DOWN auf den Absolutbetrag). Die Rundung steckt in
+    der Buchungsfunktion; wird sie umgeschaltet, folgen Soll und Ist gemeinsam (alter Modus ROUND_UP nur per Patch)."""
 
     ORIGINAL = staticmethod(vorsteuer_service.berechne_abziehbare_vorsteuer)
 
-    def _patch(self, aufrunden):
-        """Erzwingt ``aufrunden`` in der Buchungsfunktion (unabhaengig davon, was der Aufrufer verlangt)."""
+    def _patch_gutschrift_aufrunden(self):
+        """Simuliert den frueheren Modus: ROUND_UP fuer die Gutschrift (Aufrufer mit ``aufrunden=True``) in der Buchungsfunktion."""
         original = self.ORIGINAL
 
-        def erzwungen(ust, quote, aufrunden=None, **kw):
-            return original(ust, quote, aufrunden=erzwinge)
+        def alt(ust, quote, aufrunden=False, **kw):
+            return original(ust, quote, aufrunden=True)
 
-        erzwinge = aufrunden
-        patcher = mock.patch.object(vorsteuer_service, 'berechne_abziehbare_vorsteuer', erzwungen)
+        patcher = mock.patch.object(vorsteuer_service, 'berechne_abziehbare_vorsteuer', alt)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -268,31 +268,56 @@ class GutschriftRundungTest(AusgleichBasis):
         self.endgueltig('45.00')
         return self.berechne().positionen[0]
 
-    def test_aufrunden_an_standard(self):
+    def test_standard_abrunden_wie_rechnung(self):
         p = self._gutschrift()
-        self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.64'), D('-8.60'), D('-0.96')))
-
-    def test_aufrunden_aus_gebucht_und_soll_folgen_gemeinsam(self):
-        self._patch(aufrunden=False)
-        p = self._gutschrift()                                            # gebucht UND berechnet unter derselben Funktion
         self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.64'), D('-8.59'), D('-0.95')))
 
-    def test_aufrunden_aus_gleiche_quote_ist_null(self):
-        self._patch(aufrunden=False)
-        self.anteilig(netto='100.00', ust='19.02', gutschrift=True)       # 40 %: 7,608 -> 7,60 statt 7,61
+    def test_gleiche_quote_ist_null_auch_mit_rundungsrest(self):
+        self.anteilig(netto='100.00', ust='19.02', gutschrift=True)       # 40 %: 7,608 -> 7,60 (DOWN, wie die Rechnung)
         self.endgueltig('40.00')
         p = self.berechne().positionen[0]
         self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.60'), D('-7.60'), D('0.00')))
 
+    def test_nullbilanz_original_und_gutschrift_gleicher_hoehe(self):
+        """Rechnung und Gutschrift gleicher Hoehe gleichen sich im Ausgleich exakt aus (vorher blieb 0,01 Rundungsrest)."""
+        self.anteilig(netto='100.00', ust='19.10')
+        self.anteilig(netto='100.00', ust='19.10', gutschrift=True)
+        self.endgueltig('45.00')
+        b = self.berechne()
+        re, gs = b.positionen
+        self.assertEqual((re.differenz, gs.differenz), (D('0.95'), D('-0.95')))
+        self.assertEqual(b.summe_differenz, D('0.00'))
+        self.assertEqual(self.buendel(b), {('50100', S19): D('0.00')})
+        self.assertEqual(self.hauptbuch_1576(), D('0.00'))                # 1576-Beine von Rechnung und Gutschrift saldieren exakt 0
+        self.assertEqual(b.hauptbuch_abweichungen, ())
+
+    def test_nullbilanz_bei_vielen_rundungsresten(self):
+        """Je Betrag Rechnung + Gutschrift gleicher Hoehe: Ist, Soll und Differenz saldieren je Paar exakt auf 0."""
+        usts = ('19.02', '0.19', '63.33', '190.01', '0.01')
+        for ust in usts:
+            self.anteilig(netto='333.33', ust=ust)
+            self.anteilig(netto='333.33', ust=ust, gutschrift=True)
+        self.endgueltig('45.00')
+        b = self.berechne()
+        self.assertEqual(len(b.positionen), 2 * len(usts))
+        self.assertEqual((b.summe_vst_gebucht, b.summe_vst_soll, b.summe_differenz), (D('0.00'), D('0.00'), D('0.00')))
+        self.assertEqual(self.hauptbuch_1576(), D('0.00'))
+        self.assertEqual(b.hauptbuch_abweichungen, ())
+
+    def test_alter_modus_aufrunden_gebucht_und_soll_folgen_gemeinsam(self):
+        self._patch_gutschrift_aufrunden()
+        p = self._gutschrift()                                            # gebucht UND berechnet unter derselben Funktion
+        self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.64'), D('-8.60'), D('-0.96')))
+
     def test_umgeschaltet_nach_der_buchung_soll_folgt_der_funktion_nicht_dem_snapshot(self):
-        """Gutschrift mit UP gebucht (7,61), danach Rundung ausgeschaltet: Soll rechnet mit der neuen Funktion (7,60); die
-        Rundungsaenderung zeigt sich als Differenz +0,01 (Ist bleibt der Snapshot)."""
+        """Gutschrift mit DOWN gebucht (7,60), danach auf UP umgeschaltet: Soll rechnet mit der neuen Funktion (7,61); die
+        Rundungsaenderung zeigt sich als Differenz -0,01 (Ist bleibt der Snapshot)."""
         self.anteilig(netto='100.00', ust='19.02', gutschrift=True)
         self.endgueltig('40.00')
         self.assertEqual(self.berechne().positionen[0].differenz, D('0.00'))
-        self._patch(aufrunden=False)
+        self._patch_gutschrift_aufrunden()
         p = self.berechne().positionen[0]
-        self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.61'), D('-7.60'), D('0.01')))
+        self.assertEqual((p.vst_gebucht, p.vst_soll, p.differenz), (D('-7.60'), D('-7.61'), D('-0.01')))
 
 
 class AusschlussTest(AusgleichBasis):

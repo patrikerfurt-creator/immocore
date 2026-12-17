@@ -138,6 +138,15 @@ def _uuid(wert, name: str) -> Optional[UUID]:
         raise ValidationError(f'{name}: keine gültige ID.')
 
 
+def _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto) -> None:
+    """Stufe 5c-6a: das uebergebene Bank-Sachkonto darf in ZH/SEV-Objekten nie 1576/1780 sein (wie die Journalbuchung)."""
+    from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
+        pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
+    )
+
+    pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(objekt, bank_sachkonto, None)
+
+
 def _heute() -> date:
     """Heutiges Datum ueber den Sollstellungs-Service (Tests verschieben es dort zentral)."""
     return ss_service._heute()
@@ -555,6 +564,7 @@ def erfasse_miet_zahlung(
         raise ValidationError('Für die Zahlung ist ein Bank-Sachkonto erforderlich.')
     if bank_sachkonto.wirtschaftsjahr_id is None or bank_sachkonto.wirtschaftsjahr.objekt_id != objekt.pk:
         raise ValidationError('Das Bank-Sachkonto gehört nicht zum Objekt des Mieterkontos.')
+    _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto)
     bank = _konto_strikt(wj, bank_sachkonto.kontonummer, bank_sachkonto.kontoname or 'Bank')
 
     # 3./4. Sperre: Sollstellungen, Positionen
@@ -834,6 +844,7 @@ def ruecklastschrift_miet_zahlung(zahlung, user, grund: str, ruecklastschrift_da
         raise ValidationError('Für die Rücklastschrift ist ein Bank-Sachkonto erforderlich.')
     if bank_sachkonto.wirtschaftsjahr_id is None or bank_sachkonto.wirtschaftsjahr.objekt_id != z.objekt_id:
         raise ValidationError('Das Bank-Sachkonto gehört nicht zum Objekt der Zahlung.')
+    _pruefe_bank_nicht_ust_verrechnungskonto(z.objekt, bank_sachkonto)
     if bank_sachkonto.kontonummer == KONTO_LASTSCHRIFT:
         raise ValidationError(f'Die Rücklastschrift wird gegen die Bank gebucht, nicht gegen {KONTO_LASTSCHRIFT}.')
     if ku is not None:

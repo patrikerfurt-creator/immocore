@@ -464,7 +464,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
                     Objekt.objects.filter(pk=rechnung.objekt_id).first() if rechnung.objekt_id else None,
                     rechnung.vorsteuer_kz, rechnung.ust_betrag,
                     rechnung.betrag_netto, rechnung.betrag_brutto,
-                    rechnung.rechnungsdatum or date.today(), bool(rechnung.ist_gutschrift))
+                    rechnung.rechnungsdatum or date.today())
         except DjangoValidationError as exc:
             return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -928,6 +928,9 @@ class RechnungViewSet(viewsets.ModelViewSet):
         from datetime import date, datetime
         from apps.konten.models import Konto
         from .services.rechnung_zahlung_service import bank_abgang_buchen
+        from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
+            pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
+        )
         from django.core.exceptions import ValidationError as DjangoValidationError
 
         rechnung = self.get_object()
@@ -967,6 +970,12 @@ class RechnungViewSet(viewsets.ModelViewSet):
             buchungsdatum = datetime.strptime(buchungsdatum_str, '%Y-%m-%d').date() if buchungsdatum_str else date.today()
         except ValueError:
             buchungsdatum = date.today()
+
+        # Stufe 5c-6a: das frei waehlbare Bankkonto darf in ZH/SEV-Objekten nie 1576/1780 sein
+        try:
+            pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(rechnung.objekt, bankkonto, None)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             buchung = bank_abgang_buchen(rechnung, bankkonto, buchungsdatum, request.user)

@@ -16,7 +16,7 @@ auf Modulebene).
 * ``verteile_skonto``                 Skonto auf Positionen verteilen und in Netto-/USt-Anteil trennen (F5).
 * ``skonto_vorsteuer_anteilig``       Skonto-Korrektur der Vorsteuer bei 'anteilig' (§ 17 UStG, Quote-Snapshot, ROUND_UP).
 * ``hat_vorsteuerabzug``              True bei 'voll' und 'anteilig' (zentrale Abfrage statt ``== KZ_VOLL``).
-* ``berechne_abziehbare_vorsteuer``   abziehbarer Anteil der USt einer Position (ROUND_DOWN; Gutschrift ROUND_UP).
+* ``berechne_abziehbare_vorsteuer``   abziehbarer Anteil der USt einer Position (ROUND_DOWN, auch bei Gutschrift; Skonto-Korrektur ROUND_UP).
 * ``finde_konto_vorsteuer``           Konto 1576 strikt im Wirtschaftsjahr des Buchungsdatums, sonst harter Fehler.
 * ``pruefe_vorsteuer_nach_freigabe_unveraendert``  Snapshot-Schutz nach der Freigabe.
 * ``ist_vorsteuer_freigegeben`` / ``pruefe_splits_aenderbar``  Snapshot-Schutz der Split-Positionen ('voll' + freigegeben).
@@ -103,9 +103,12 @@ def hat_vorsteuerabzug(kz) -> bool:
 def berechne_abziehbare_vorsteuer(ust: Decimal, quote: Decimal, aufrunden: bool = False) -> Decimal:
     """Abziehbarer Anteil der USt einer Position: ``ust x quote / 100`` auf 0,01 (Rundung zugunsten des Fiskus).
 
-    Normale Rechnung: ROUND_DOWN (abziehbar wird nie zu hoch; der Restcent bleibt im Aufwand). ``aufrunden=True`` (ROUND_UP)
-    gilt fuer Minderungen: Gutschrift und Skonto-Korrektur — die Minderung der Vorsteuer faellt konservativ eher hoeher aus
-    (Annahme 5c-2, mit dem Steuerberater zu klaeren, Frage A7). Nie mehr als ``ust`` (Quote <= 100, ``ust`` auf Cent genau).
+    Rechnung UND Gutschrift: ROUND_DOWN auf den Absolutbetrag (abziehbar wird nie zu hoch; der Restcent bleibt im Aufwand).
+    Eine Gutschrift gibt damit exakt dieselbe Vorsteuer zurueck, die eine gleich hohe Rechnung gebucht hat (die 1576-Beine
+    von Rechnung und Gutschrift saldieren sich auf genau 0; Nutzerentscheidung Stufe 5c-6a, vorher ROUND_UP). ``ust`` ist
+    daher stets der Absolutbetrag (Gutschriften tragen ihr Vorzeichen ueber ``ist_gutschrift``, nicht ueber den Betrag).
+    ``aufrunden=True`` (ROUND_UP) gilt nur noch fuer die Skonto-Korrektur (``skonto_vorsteuer_anteilig``; Annahme 5c-2, mit dem
+    Steuerberater zu klaeren, Frage A7). Nie mehr als ``ust`` (Quote <= 100, ``ust`` auf Cent genau).
     """
     rundung = ROUND_UP if aufrunden else ROUND_DOWN
     return min((ust * quote / Decimal('100')).quantize(_CENT, rounding=rundung), ust)
@@ -191,13 +194,12 @@ def positionen_der_rechnung(rechnung, quote: Optional[Decimal] = None) -> list:
     """
     splits = list(rechnung.splits.select_related('aufwandskonto').order_by('position', 'id'))
     anteilig = rechnung.vorsteuer_kz == KZ_ANTEILIG
-    gutschrift = bool(getattr(rechnung, 'ist_gutschrift', False))
 
     def _vst(ust, snapshot):
         if not anteilig:
             return None
         if quote is not None:
-            return berechne_abziehbare_vorsteuer(ust, quote, aufrunden=gutschrift)
+            return berechne_abziehbare_vorsteuer(ust, quote)
         if snapshot is None:
             raise ValidationError('Der Vorsteuer-Anteil der Rechnung ist nicht festgehalten — bitte die Rechnung prüfen.')
         return snapshot
@@ -312,7 +314,7 @@ def skonto_vorsteuer_anteilig(positionen, anteile, quote: Decimal) -> list:
 # Pflichtangaben
 # ---------------------------------------------------------------------------
 
-def pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto, quote=None, gutschrift=False) -> Decimal:
+def pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto, quote=None) -> Decimal:
     """Prueft die Erfassungsfelder (reine Werte) und liefert den abziehbaren Vorsteuerbetrag (Snapshot-Wert).
 
     * Kennzeichen muss gueltig sein; 'voll'/'anteilig' nur bei Objekten mit Vorsteuerlogik (ist das Objekt bekannt).
@@ -344,7 +346,7 @@ def pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto, quote=None, g
             raise ValidationError(MSG_ANTEILIG_UST_PFLICHT)
         if quote is None:
             raise ValidationError('Für „Vorsteuer anteilig“ fehlt die Quote des Vorsteuerschlüssels.')
-        return berechne_abziehbare_vorsteuer(ust_betrag, quote, aufrunden=gutschrift)
+        return berechne_abziehbare_vorsteuer(ust_betrag, quote)
     return _NULL
 
 
@@ -488,7 +490,7 @@ def plane_vorsteuer(rechnung, stichtag, schluessel_sperren: bool = False) -> Vor
       wenn das Feature freigeschaltet ist, die Rechnung KEINEN Kostenverursacher hat (Gemeinkosten), das Objekt am Stichtag
       gemischt genutzt ist und fuer das Jahr des Stichtags (= Buchungsjahr der Freigabe) ein aktiver vorlaeufiger
       ``VorsteuerSchluessel`` existiert. Dessen Quote ist der Snapshot (``plan.quote``/``plan.schluessel``); abziehbar je
-      Position ``berechne_abziehbare_vorsteuer`` (ROUND_DOWN, Gutschrift ROUND_UP), Summe = ``plan.vorsteuer_betrag``.
+      Position ``berechne_abziehbare_vorsteuer`` (ROUND_DOWN, auch bei Gutschrift), Summe = ``plan.vorsteuer_betrag``.
     """
     kz = rechnung.vorsteuer_kz or KZ_KEINE
     aktiv = vorsteuer_aktiv(rechnung.objekt)
@@ -649,7 +651,7 @@ def pruefe_vorsteuer_nach_freigabe_unveraendert(rechnung, neue_werte: dict) -> N
             )
 
 
-def vorsteuer_felder_fuer_entwurf(objekt, kz, ust_betrag, netto, brutto, datum, gutschrift=False):
+def vorsteuer_felder_fuer_entwurf(objekt, kz, ust_betrag, netto, brutto, datum):
     """Pruefung der Erfassungsfelder einer (noch nicht freigegebenen) Rechnung -> ``(vorsteuer_betrag, quote, schluessel)``.
 
     Wie ``pruefe_vorsteuer_felder``; bei 'anteilig' wird zusaetzlich das Feature geprueft und die Quote des aktiven
@@ -668,7 +670,7 @@ def vorsteuer_felder_fuer_entwurf(objekt, kz, ust_betrag, netto, brutto, datum, 
     if not vorsteuer_aktiv(objekt):
         raise ValidationError(MSG_NUR_USTOBJEKT)
     schluessel = finde_vorlaeufigen_schluessel(objekt, datum.year)
-    betrag = pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto, quote=schluessel.quote, gutschrift=gutschrift)
+    betrag = pruefe_vorsteuer_felder(objekt, kz, ust_betrag, netto, brutto, quote=schluessel.quote)
     return betrag, schluessel.quote, schluessel
 
 
@@ -693,7 +695,7 @@ def ziehe_vorsteuer_im_entwurf_nach(rechnung) -> str:
         (rechnung.vorsteuer_betrag, rechnung.vorsteuer_quote,
          rechnung.vorsteuer_schluessel) = vorsteuer_felder_fuer_entwurf(
             rechnung.objekt if rechnung.objekt_id else None, rechnung.vorsteuer_kz, rechnung.ust_betrag,
-            rechnung.betrag_netto, rechnung.betrag_brutto, datum or date.today(), bool(rechnung.ist_gutschrift),
+            rechnung.betrag_netto, rechnung.betrag_brutto, datum or date.today(),
         )
         return ''
     except ValidationError as exc:

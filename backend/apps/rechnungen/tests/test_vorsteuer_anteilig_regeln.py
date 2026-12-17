@@ -943,13 +943,14 @@ class H4VorschauWirdNeuBerechnetTest(AnteiligBasis):
         r.refresh_from_db()
         self.assertEqual((r.vorsteuer_quote, r.vorsteuer_schluessel_id, r.vorsteuer_betrag), (D('25.00'), neu.id, D('47.50')))
 
-    def test_gutschrift_flag_rundet_die_vorschau_neu(self):
+    def test_gutschrift_flag_aendert_die_vorschau_nicht(self):
+        """Stufe 5c-6a: Gutschrift rundet symmetrisch (ROUND_DOWN) — das Flag aendert den Vorschau-Betrag nicht mehr (7,608 -> 7,60)."""
         r = self._entwurf(netto='100.10', ust='19.02')
         self.assertEqual(r.vorsteuer_betrag, D('7.60'))
         resp = self.api.patch(f'/api/v1/rechnungen/{r.id}/', {'ist_gutschrift': True}, format='json')
         self.assertEqual(resp.status_code, 200, resp.content)
         r.refresh_from_db()
-        self.assertEqual(r.vorsteuer_betrag, D('7.61'))                          # Gutschrift ROUND_UP
+        self.assertEqual(r.vorsteuer_betrag, D('7.60'))                          # Gutschrift ROUND_DOWN wie die Rechnung
         resp = self.api.patch(f'/api/v1/rechnungen/{r.id}/', {'ist_gutschrift': False}, format='json')
         r.refresh_from_db()
         self.assertEqual(r.vorsteuer_betrag, D('7.60'))

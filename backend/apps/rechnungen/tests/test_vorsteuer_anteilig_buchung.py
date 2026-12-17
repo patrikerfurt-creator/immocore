@@ -122,18 +122,19 @@ class FreigabeAnteiligTest(AnteiligBasis):
         self.assertEqual((self.saldo('70001'), self.saldo('15900'), self.saldo('1576')),
                          (D('1190.00'), D('-1114.00'), D('-76.00')))
 
-    def test_gutschrift_beine_vertauscht_und_roundup(self):
-        """Gutschrift: Minderung ROUND_UP. USt 19,02 x 40 % = 7,608 -> Rechnung 7,60 (DOWN), Gutschrift 7,61 (UP)."""
+    def test_gutschrift_beine_vertauscht_und_rounddown(self):
+        """Gutschrift rundet SYMMETRISCH wie die Rechnung (Stufe 5c-6a, ROUND_DOWN auf den Absolutbetrag):
+        USt 19,02 x 40 % = 7,608 -> Rechnung 7,60 und Gutschrift 7,60 (vorher Gutschrift 7,61)."""
         r = self.anteilig(netto='100.10', ust='19.02', gutschrift=True)
         text = 'GS RE-001 / Test GmbH'
         self.assertEqual(snapshot(), [
-            R('70001', '15900', '111.51', FEST, P1, ER_BELEG, text),
-            vst_bein('70001', '1576', '7.61', '19.00', f'{text} (Vorsteuer 19 %)'),
+            R('70001', '15900', '111.52', FEST, P1, ER_BELEG, text),
+            vst_bein('70001', '1576', '7.60', '19.00', f'{text} (Vorsteuer 19 %)'),
         ])
-        self.assertEqual((r.vorsteuer_betrag, r.vorsteuer_quote), (D('7.61'), D('40.00')))
+        self.assertEqual((r.vorsteuer_betrag, r.vorsteuer_quote), (D('7.60'), D('40.00')))
         op = self.op(r)
         self.assertEqual((op.betrag_ursprung, op.betrag_offen), (D('-119.12'), D('-119.12')))
-        self.assertEqual(self.saldo('1576'), D('7.61'))         # Haben 1576 mindert die abziehbare Vorsteuer
+        self.assertEqual(self.saldo('1576'), D('7.60'))         # Haben 1576 mindert die abziehbare Vorsteuer
 
     def test_normale_rechnung_gleiche_zahlen_roundown(self):
         r = self.anteilig(netto='100.10', ust='19.02')
@@ -322,11 +323,11 @@ class BezahlenAnteiligTest(AnteiligBasis):
         r = self.anteilig(netto='100.10', ust='19.02', gutschrift=True)
         self.bezahlen(r)
         self.assertEqual([(z[0], z[1], z[2], z[5]) for z in snapshot()[2:]], [
-            ('15900', '50100', '111.51', KR_BELEG), ('13600', '70001', '119.12', KR_BELEG),
+            ('15900', '50100', '111.52', KR_BELEG), ('13600', '70001', '119.12', KR_BELEG),
         ])
         self.konten_null()
-        self.assertEqual(self.zustand(r)[0][:3], ('bezahlt', 'anteilig', D('7.61')))
-        # Aufwand sinkt um 111,51, Vorsteuer um 7,61 -> Erstattung 119,12 (negativ in der Invariante)
+        self.assertEqual(self.zustand(r)[0][:3], ('bezahlt', 'anteilig', D('7.60')))
+        # Aufwand sinkt um 111,52, Vorsteuer um 7,60 -> Erstattung 119,12 (negativ in der Invariante)
         self.invariante(r, '-119.12')
 
     def test_skonto_cap_und_grenzen_im_service(self):
@@ -349,7 +350,7 @@ class BezahlenAnteiligTest(AnteiligBasis):
         f = vorsteuer_service.berechne_abziehbare_vorsteuer
         self.assertEqual(f(D('190.00'), D('40.00')), D('76.00'))
         self.assertEqual(f(D('19.02'), D('40.00')), D('7.60'))
-        self.assertEqual(f(D('19.02'), D('40.00'), aufrunden=True), D('7.61'))
+        self.assertEqual(f(D('19.02'), D('40.00'), aufrunden=True), D('7.61'))         # nur Skonto-Korrektur rundet auf
         self.assertEqual(f(D('0.01'), D('99.99')), D('0.00'))
         self.assertEqual(f(D('0.01'), D('99.99'), aufrunden=True), D('0.01'))
         self.assertEqual(f(D('190.00'), D('100.00'), aufrunden=True), D('190.00'))     # nie mehr als die USt
@@ -439,27 +440,81 @@ class SkontoDeckelungTest(AnteiligBasis):
         self.assertEqual((k.vst, k.aufwand), (D('0.00'), D('0.51')))
 
 
+class GutschriftSymmetrischRundenTest(AnteiligBasis):
+    """Stufe 5c-6a: Gutschrift und Rechnung gleicher Hoehe runden identisch (ROUND_DOWN auf den Absolutbetrag)."""
+
+    def test_beispiel_1_19_quote_45_abgerundet(self):
+        """Gutschrift 1,19 (USt 0,19) bei 45 %: 0,19 x 0,45 = 0,0855 -> 0,08 (vorher 0,09 aufgerundet)."""
+        self.schluessel_feststellen('45.00')
+        r = self.anteilig(netto='1.00', ust='0.19', gutschrift=True)
+        self.assertEqual(r.vorsteuer_betrag, D('0.08'))
+        self.assertEqual([(z[0], z[1], z[2]) for z in snapshot()], [('70001', '15900', '1.11'), ('70001', '1576', '0.08')])
+
+    def test_1576_von_rechnung_und_gutschrift_gleicher_hoehe_saldiert_exakt_null(self):
+        faelle = [('45.00', {'netto': '1.00', 'ust': '0.19'}), ('40.00', {'netto': '100.10', 'ust': '19.02'}),
+                  ('33.33', {'netto': '100.00', 'ust': '19.00'}), ('12.34', {'netto': '333.33', 'ust': '63.33'}),
+                  ('77.77', {'netto': '0.05', 'ust': '0.01'})]
+        for quote, kw in faelle:
+            with self.subTest(quote=quote, **kw):
+                self.schluessel_feststellen(quote)
+                n = Buchung.objects.count()
+                re = self.anteilig(**kw)
+                gs = self.anteilig(gutschrift=True, **kw)
+                self.assertEqual(re.vorsteuer_betrag, gs.vorsteuer_betrag)
+                self.assertEqual(Buchung.objects.count(), n + (4 if re.vorsteuer_betrag else 2))
+                saldo = D('0')
+                for b in Buchung.objects.filter(eingangsrechnung__in=[re, gs]).select_related('soll_konto', 'haben_konto'):
+                    saldo += (b.betrag if b.soll_konto.kontonummer == '1576' else D('0'))
+                    saldo -= (b.betrag if b.haben_konto.kontonummer == '1576' else D('0'))
+                self.assertEqual(saldo, D('0.00'))
+
+    def test_splits_rechnung_und_gutschrift_je_position_gleich(self):
+        re = self.anteilig(splits=SPLITS_RESTCENT(self), kz='nicht')
+        gs = self.anteilig(splits=SPLITS_RESTCENT(self), kz='nicht', gutschrift=True)
+        self.assertEqual([s.vorsteuer_abziehbar for s in re.splits.order_by('position')],
+                         [s.vorsteuer_abziehbar for s in gs.splits.order_by('position')])
+        self.assertEqual(re.vorsteuer_betrag, gs.vorsteuer_betrag)
+
+    def test_invariante_je_gutschrift_aufwand_plus_1576_gleich_brutto(self):
+        """Aufwand + 1576 + Kreditor-Saldo = Brutto: nach der Zahlung -brutto, 15900/Kreditor 0 (inkl. Rundungsfaelle)."""
+        for quote, kw in (('45.00', {'netto': '1.00', 'ust': '0.19'}), ('40.00', {'netto': '100.10', 'ust': '19.02'})):
+            with self.subTest(quote=quote, **kw):
+                self.schluessel_feststellen(quote)
+                r = self.anteilig(gutschrift=True, **kw)
+                self.bezahlen(r)
+                aufwand, vst = self.invariante(r, -r.betrag_brutto)
+                self.assertEqual(vst, -r.vorsteuer_betrag)
+
+    def test_skonto_korrektur_bleibt_roundup(self):
+        """Die Skonto-Korrektur rundet weiterhin AUF (nur die Gutschrift wurde auf ROUND_DOWN umgestellt)."""
+        pos = [vorsteuer_service.Position(0, None, D('119.00'), D('19.00'), D('19.00'), False, D('7.60'))]
+        anteil = vorsteuer_service.SkontoAnteil(0, D('19.00'), D('10.00'), D('1.61'))
+        k, = vorsteuer_service.skonto_vorsteuer_anteilig(pos, [anteil], D('40.00'))
+        self.assertEqual(k.vst, D('0.65'))                                           # 1,61 x 40 % = 0,644 -> 0,65
+
+
 class GutschriftMitSplitsAnteiligTest(AnteiligBasis):
-    """Gutschrift 50,00 + 50,00 (19 %/7 %), Quote 40 %: je Split ROUND_UP: 3,192 -> 3,20 und 1,308 -> 1,31, Summe 4,51."""
+    """Gutschrift 50,00 + 50,00 (19 %/7 %), Quote 40 %: je Split ROUND_DOWN wie die Rechnung (Stufe 5c-6a): 3,192 -> 3,19 und
+    1,308 -> 1,30, Summe 4,49 (vorher ROUND_UP 3,20/1,31/4,51)."""
 
     def test_phase_1_und_2(self):
         r = self.anteilig(splits=SPLITS_RESTCENT(self), kz='nicht', gutschrift=True)
         self.assertEqual([(z[0], z[1], z[2], z[6], z[7]) for z in snapshot()], [
-            ('70001', '15900', '95.49', '', None),
-            ('70001', '1576', '3.20', VST, D('19.00')),
-            ('70001', '1576', '1.31', VST, D('7.00')),
+            ('70001', '15900', '95.51', '', None),
+            ('70001', '1576', '3.19', VST, D('19.00')),
+            ('70001', '1576', '1.30', VST, D('7.00')),
         ])
-        self.assertEqual((r.vorsteuer_betrag, r.vorsteuer_quote), (D('4.51'), D('40.00')))
-        self.assertEqual([s.vorsteuer_abziehbar for s in r.splits.order_by('position')], [D('3.20'), D('1.31')])
+        self.assertEqual((r.vorsteuer_betrag, r.vorsteuer_quote), (D('4.49'), D('40.00')))
+        self.assertEqual([s.vorsteuer_abziehbar for s in r.splits.order_by('position')], [D('3.19'), D('1.30')])
         self.assertEqual(sum(s.vorsteuer_abziehbar for s in r.splits.all()), r.vorsteuer_betrag)
         self.assertEqual(self.op(r).betrag_ursprung, D('-100.00'))
         self.bezahlen(r)
         self.assertEqual(sorted((z[0], z[1], z[2]) for z in snapshot()[3:]), sorted([
-            ('15900', '50100', '46.80'), ('15900', '50200', '48.69'), ('13600', '70001', '100.00'),
+            ('15900', '50100', '46.81'), ('15900', '50200', '48.70'), ('13600', '70001', '100.00'),
         ]))
         self.konten_null()
         self.invariante(r, '-100.00')
-        self.assertEqual(self.saldo('1576'), D('4.51'))
+        self.assertEqual(self.saldo('1576'), D('4.49'))
 
     def test_gutschrift_splits_mit_zahlung_kein_negativer_aufwand(self):
         r = self.anteilig(splits=SPLITS_19_7(self), kz='nicht', gutschrift=True)

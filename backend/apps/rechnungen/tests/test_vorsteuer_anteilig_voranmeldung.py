@@ -81,10 +81,10 @@ class Kz66AnteiligTest(VoranmeldungAnteiligBasis):
         self.assert_7_ok(mar)
         self.assertIn('1 Rechnung', self.abst(mar, '7c').text)
 
-    def test_gutschrift_negative_vorsteuer_roundup(self):
+    def test_gutschrift_negative_vorsteuer_rounddown(self):
         self.anteilig(datum=FEB_10, netto='100.10', ust='19.02', gutschrift=True)
         a = self.aus()
-        self.assertEqual(self.kz(a, '66').steuer, D('-7.61'))
+        self.assertEqual(self.kz(a, '66').steuer, D('-7.60'))      # symmetrisch zur Rechnung (5c-6a)
         self.assert_7_ok(a)
 
     def test_splits_mit_restcents(self):
@@ -217,7 +217,7 @@ class NachbesserungenAnteiligTest(VoranmeldungAnteiligBasis):
         from apps.rechnungen.tests.test_vorsteuer_anteilig_buchung import SPLITS_RESTCENT
         r = self.anteilig(splits=SPLITS_RESTCENT(self), kz='nicht', gutschrift=True, datum=FEB_10)
         a = self.aus()
-        self.assertEqual(self.kz(a, '66').steuer, D('-4.51'))
+        self.assertEqual(self.kz(a, '66').steuer, D('-4.49'))
         self.assert_7_ok(a)
         rechnung_bezahlen(r, MAR_05, self.user)
         self.assert_7_ok(self.aus(MAR_VON, MAR_BIS))
