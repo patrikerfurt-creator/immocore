@@ -598,6 +598,8 @@ class Kontoumsatz(models.Model):
         ('miet_iban',          'Mieter: IBAN/Betrag'),
         ('miet_mehrdeutig',    'Mieter: mehrdeutig'),
         ('miet_ls_einzel',     'Mieter: Einzelgutschrift einer Lastschrift (13650)'),
+        # Mietkaution (Stufe 4f-8b): Stichwort "Kaution" + Mieter-IBAN/Vertragsnr. - NUR Vorschlag, nie vorausgewaehlt, nie gelernt
+        ('miet_kaution',       'Mieter: Kaution (Stichwort + IBAN/Vertragsnummer)'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
@@ -3457,7 +3459,8 @@ class MietKautionBewegung(models.Model):
     """Bewegung im Kautions-Nebenbuch (Bestand = Summe ``betrag`` ueber alle Bewegungen, nie negativ).
 
     ``betrag`` traegt das Vorzeichen der Bestandswirkung: eingang/eroeffnung/zins positiv, verrechnung/rueckzahlung negativ,
-    storno das Gegenteil des stornierten Originals. In Stufe 4f-8a haben nur eingang, eroeffnung und storno einen Service-Pfad.
+    storno das Gegenteil des stornierten Originals. Service-Pfade: eingang/eroeffnung/storno (4f-8a), zins/rueckzahlung/verrechnung (4f-8b).
+    Mehrere Zinsbewegungen koennen am selben Kontoumsatz haengen (Sammelverteilung eines Zins-Kontoumsatzes auf mehrere Kautionen).
     """
     TYP_CHOICES = [
         ('eingang',      'Eingang (Zahlung des Mieters)'),
@@ -3479,7 +3482,13 @@ class MietKautionBewegung(models.Model):
     ohne_kontoumsatz_grund = models.TextField(blank=True, help_text='Pflicht bei einem Eingang ohne Kontoumsatz.')
     miet_zahlung = models.ForeignKey(
         MietZahlung, on_delete=models.PROTECT, null=True, blank=True, related_name='kaution_bewegungen',
-        help_text='Nur Verrechnung/Einbehalt (Stufe 4f-8b).',
+        help_text='Nur Verrechnung/Einbehalt (Stufe 4f-8b): die MietZahlung (quelle=kaution), ueber die die Miet-Sollstellungen getilgt werden. '
+                  'Wird im selben Vorgang unmittelbar nach der Anlage der Bewegung gesetzt (Kopfbuchung und Bewegung verweisen aufeinander).',
+    )
+    split_miet_zahlung = models.ForeignKey(
+        MietZahlung, on_delete=models.PROTECT, null=True, blank=True, related_name='kaution_split_bewegungen',
+        help_text='Nur Eingang aus einer aufgeteilten Ueberweisung (Stufe 4f-8b, Split Kaution + Miete): der Mietanteil derselben '
+                  'Ueberweisung. Beide Teile werden nur gemeinsam storniert.',
     )
     storno_von = models.ForeignKey(
         'self', on_delete=models.PROTECT, null=True, blank=True, related_name='stornos',
@@ -3489,7 +3498,7 @@ class MietKautionBewegung(models.Model):
         null=True, blank=True, help_text='Marke am stornierten Original (der Betrag selbst bleibt unveraendert).',
     )
     grund = models.TextField(blank=True, help_text='Begruendung (Pflicht beim Storno).')
-    kapest_info = models.CharField(max_length=200, blank=True, help_text='Nur Zinsen (Stufe 4f-8b): Hinweis zur Kapitalertragsteuer.')
+    kapest_info = models.CharField(max_length=200, blank=True, help_text='Nur Zinsen (Stufe 4f-8b): Freitext-Hinweis zur Kapitalertragsteuer (z. B. KapESt einbehalten).')
     bestaetigt_am = models.DateTimeField(null=True, blank=True, help_text='Nur Eroeffnung: Zeitpunkt der Pflichtbestaetigung.')
     erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
     erstellt_am = models.DateTimeField(auto_now_add=True)
@@ -3507,15 +3516,20 @@ class MietKautionBewegung(models.Model):
                 ),
                 name='ck_kautbew_vorzeichen',
             ),
+            # 4f-8b (Migration 0086): nur eine Verrechnung darf eine miet_zahlung tragen. Bei der Anlage der Verrechnung existiert die
+            # MietZahlung noch nicht (ihre Kopfbuchung braucht die Bewegung, siehe miet_zahlung_service); der Service setzt sie im selben
+            # Vorgang nach und prueft das Ergebnis.
             models.CheckConstraint(
-                condition=(
-                    (Q(typ='verrechnung') & Q(miet_zahlung__isnull=False))
-                    | (~Q(typ='verrechnung') & Q(miet_zahlung__isnull=True))
-                ),
+                condition=Q(typ='verrechnung') | Q(miet_zahlung__isnull=True),
                 name='ck_kautbew_verrechnung_mz',
             ),
             models.CheckConstraint(
-                condition=~Q(typ='eingang') | Q(kontoumsatz__isnull=False) | ~Q(ohne_kontoumsatz_grund=''),
+                condition=Q(typ='eingang') | Q(split_miet_zahlung__isnull=True),
+                name='ck_kautbew_split_nur_eingang',
+            ),
+            # Beleg-Pflicht (4f-8b erweitert um Zins und Rueckzahlung): Kontoumsatz ODER Begruendung.
+            models.CheckConstraint(
+                condition=~Q(typ__in=['eingang', 'zins', 'rueckzahlung']) | Q(kontoumsatz__isnull=False) | ~Q(ohne_kontoumsatz_grund=''),
                 name='ck_kautbew_eingang_beleg',
             ),
             models.CheckConstraint(
@@ -3535,9 +3549,14 @@ class MietKautionBewegung(models.Model):
             ),
             # Ein Kontoumsatz gehoert hoechstens einer AKTIVEN (nicht stornierten) Kautionsbewegung; eine Storno-Bewegung traegt selbst
             # nie einen Kontoumsatz (der Umsatz bleibt beim stornierten Original, das ``storniert_am`` gesetzt hat).
+            # 4f-8b: Zinsbewegungen sind ausgenommen (Sammelverteilung: mehrere Zinsbewegungen am selben Kontoumsatz, je Kaution aber nur eine).
             models.UniqueConstraint(
-                fields=['kontoumsatz'], condition=Q(kontoumsatz__isnull=False, storniert_am__isnull=True),
+                fields=['kontoumsatz'], condition=Q(kontoumsatz__isnull=False, storniert_am__isnull=True) & ~Q(typ='zins'),
                 name='uniq_kautbew_kontoumsatz_aktiv',
+            ),
+            models.UniqueConstraint(
+                fields=['kontoumsatz', 'kaution'], condition=Q(typ='zins', kontoumsatz__isnull=False, storniert_am__isnull=True),
+                name='uniq_kautbew_zins_ku_kaution_aktiv',
             ),
             models.CheckConstraint(
                 condition=~Q(typ='storno') | Q(kontoumsatz__isnull=True),

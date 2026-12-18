@@ -16,8 +16,8 @@ from __future__ import annotations
 from decimal import Decimal
 from uuid import UUID
 
-MIETER_QUELLEN = ('miet_referenz', 'miet_iban', 'miet_mehrdeutig', 'miet_ls_einzel')
-VORSCHAU_QUELLEN = ('miet_referenz', 'miet_iban', 'miet_mehrdeutig')
+MIETER_QUELLEN = ('miet_referenz', 'miet_iban', 'miet_mehrdeutig', 'miet_ls_einzel', 'miet_kaution')
+VORSCHAU_QUELLEN = ('miet_referenz', 'miet_iban', 'miet_mehrdeutig')      # 'miet_kaution': bewusst ohne Tilgungsvorschau (keine Miete)
 OFFENE_STATUS = ('importiert', 'erkannt', 'vorschlag', 'unklar', 'unbekannt')
 
 

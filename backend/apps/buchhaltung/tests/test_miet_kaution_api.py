@@ -282,11 +282,12 @@ class EbankingZweigTest(KautionBasis):
         self.assertEqual((ku.status, ku.buchung_id), ('importiert', None))
         self.assertEqual(MietKautionBewegung.objects.count(), 1)
 
-    def test_ausgang_wird_mit_hinweis_8b_abgelehnt(self):
+    def test_ausgang_als_eingang_wird_abgelehnt(self):
+        """Ein Ausgang mit ausdruecklicher Art 'eingang' wird abgelehnt (ohne Art ist ein Ausgang eine Rueckzahlung, siehe 8b-Tests)."""
         ku = self.neuer_kontoumsatz('-1000.00', FEB)
-        r = self.verbuche_api(ku)
+        r = self.verbuche_api(ku, art='eingang')
         self.assertEqual(r.status_code, 400, r.content)
-        self.assertIn('4f-8b', r.json()['error'])
+        self.assertIn('Rückzahlung', r.json()['error'])
         self.assertEqual(Buchung.objects.count(), 0)
 
     def test_doppelt_verbuchen_409(self):

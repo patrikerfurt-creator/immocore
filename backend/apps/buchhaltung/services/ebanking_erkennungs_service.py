@@ -1010,7 +1010,9 @@ def _setze_mieter_vorschlag(ku, log, vorschlag):
     from apps.buchhaltung.services.miet_erkennungs_service import maskiere_iban
 
     ku.status                       = 'vorschlag'
-    ku.erkannt_personenkonto        = vorschlag.personenkonto
+    # 'kaution' wird wie 'mehrdeutig' behandelt, aber OHNE erkannt_personenkonto: keine Vorauswahl irgendeines Mieterkontos; die
+    # Kandidaten stehen nur in den Alternativen des Logs. Verbucht wird ausschliesslich ueber die Art „Mietkaution“.
+    ku.erkannt_personenkonto        = None if vorschlag.art == 'kaution' else vorschlag.personenkonto
     ku.erkannt_gegenkonto           = vorschlag.gegenkonto
     ku.erkannt_eigentumsverhaeltnis = None
     ku.erkannt_kreditor             = None

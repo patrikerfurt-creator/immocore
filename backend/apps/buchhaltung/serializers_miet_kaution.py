@@ -21,6 +21,7 @@ class MietKautionRateSerializer(serializers.ModelSerializer):
 class MietKautionBewegungSerializer(serializers.ModelSerializer):
     kontoumsatz_id = serializers.UUIDField(read_only=True)
     miet_zahlung_id = serializers.UUIDField(read_only=True)
+    split_miet_zahlung_id = serializers.UUIDField(read_only=True)
     storno_von_id = serializers.UUIDField(read_only=True)
     typ_text = serializers.CharField(source='get_typ_display', read_only=True)
     erstellt_von_name = serializers.SerializerMethodField()
@@ -30,7 +31,7 @@ class MietKautionBewegungSerializer(serializers.ModelSerializer):
         model = MietKautionBewegung
         fields = [
             'id', 'typ', 'typ_text', 'betrag', 'datum', 'kontoumsatz_id', 'ohne_kontoumsatz_grund', 'miet_zahlung_id',
-            'storno_von_id', 'storniert_am', 'grund', 'kapest_info', 'bestaetigt_am', 'erstellt_am', 'erstellt_von_name',
+            'split_miet_zahlung_id', 'storno_von_id', 'storniert_am', 'grund', 'kapest_info', 'bestaetigt_am', 'erstellt_am', 'erstellt_von_name',
             'buchung_ids',
         ]
         read_only_fields = fields
@@ -55,13 +56,15 @@ class MietKautionSerializer(serializers.ModelSerializer):
     bestand = serializers.SerializerMethodField()
     offen = serializers.SerializerMethodField()
     zahlstatus = serializers.SerializerMethodField()
+    zinsen_kumuliert = serializers.SerializerMethodField()
 
     class Meta:
         model = MietKaution
         fields = [
             'id', 'mietvertrag_id', 'objekt_id', 'vertragsnummer', 'mieter_name', 'einheit_nr', 'soll_betrag', 'wohnraum',
             'anlageart', 'anlage_bank_sachkonto_id', 'anlage_bank_sachkonto_nr', 'anlage_iban', 'anlage_institut',
-            'anlage_kontonr_text', 'phase', 'soll_aenderung_grund', 'bestand', 'offen', 'zahlstatus', 'erstellt_am',
+            'anlage_kontonr_text', 'phase', 'soll_aenderung_grund', 'bestand', 'offen', 'zahlstatus', 'zinsen_kumuliert',
+            'erstellt_am',
         ]
         read_only_fields = fields
 
@@ -85,16 +88,36 @@ class MietKautionSerializer(serializers.ModelSerializer):
         from .services.miet_kaution_service import zahlstatus
         return zahlstatus(obj.soll_betrag, self._bestand(obj))
 
+    def get_zinsen_kumuliert(self, obj):
+        """Kumulierte Zinsen (netto gutgeschrieben, nach Storno): Annotation ``zinsen_summe`` (Liste) oder Direktberechnung."""
+        wert = getattr(obj, 'zinsen_summe', None)
+        if wert is not None:
+            return wert
+        from .services.miet_kaution_service import zinsen_kumuliert
+        return zinsen_kumuliert(obj)
+
 
 class MietKautionDetailSerializer(MietKautionSerializer):
     raten = MietKautionRateSerializer(many=True, read_only=True)
     bewegungen = MietKautionBewegungSerializer(many=True, read_only=True)
     warnungen = serializers.SerializerMethodField()
+    phasen_hinweise = serializers.SerializerMethodField()
     kaution_aktiv = serializers.SerializerMethodField()
+    verrechnung_ust_aktiv = serializers.SerializerMethodField()
 
     class Meta(MietKautionSerializer.Meta):
-        fields = MietKautionSerializer.Meta.fields + ['raten', 'bewegungen', 'warnungen', 'kaution_aktiv']
+        fields = MietKautionSerializer.Meta.fields + [
+            'raten', 'bewegungen', 'warnungen', 'phasen_hinweise', 'kaution_aktiv', 'verrechnung_ust_aktiv',
+        ]
         read_only_fields = fields
+
+    def get_phasen_hinweise(self, obj):
+        from .services.miet_kaution_service import phasen_hinweise
+        return phasen_hinweise(obj)
+
+    def get_verrechnung_ust_aktiv(self, obj):
+        from .services.miet_kaution_verrechnung_service import verrechnung_ust_aktiv
+        return verrechnung_ust_aktiv()
 
     def get_warnungen(self, obj):
         from .services.miet_kaution_service import warnungen_der_kaution
@@ -169,3 +192,40 @@ class MietKautionEroeffnungSerializer(serializers.Serializer):
 class MietKautionStornoSerializer(serializers.Serializer):
     bewegung = serializers.UUIDField()
     grund = serializers.CharField(required=False, allow_blank=True, default='')
+
+
+class MietKautionZinsSerializer(MietKautionEingangSerializer):
+    """Vorschau und Buchung einer Einzel-Zinsgutschrift: wie der Eingang, zusaetzlich ``kapest_info`` (Freitext)."""
+    kapest_info = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+
+
+class MietKautionZinsVerteilungSerializer(serializers.Serializer):
+    """Sammelverteilung eines Zins-Kontoumsatzes auf mehrere Kautionen (``kaution_ids`` leer = alle zinsfaehigen des Objekts)."""
+    kontoumsatz = serializers.PrimaryKeyRelatedField(queryset=Kontoumsatz.objects.all())
+    zinszeitraum_von = serializers.DateField()
+    zinszeitraum_bis = serializers.DateField()
+    kaution_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=True, default=list)
+    bank_sachkonto = serializers.PrimaryKeyRelatedField(queryset=Konto.objects.all(), required=False, allow_null=True, default=None)
+    kapest_info = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    vorschau_hash = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
+    bestaetigt = serializers.BooleanField(required=False, default=False)
+
+
+class MietKautionPhaseSerializer(serializers.Serializer):
+    phase = serializers.ChoiceField(choices=MietKaution.PHASE_CHOICES)
+
+
+class MietKautionVerrechnungSerializer(serializers.Serializer):
+    betrag = serializers.DecimalField(max_digits=12, decimal_places=2)
+    datum = serializers.DateField()
+    sollstellungs_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=True, default=list)
+    vorschau_hash = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
+    bestaetigt = serializers.BooleanField(required=False, default=False)
+
+
+class MietKautionSplitSerializer(serializers.Serializer):
+    """Aufteilung eines Eingangs-Kontoumsatzes: ``kaution_betrag`` = Kautionsanteil, der Rest ist der Mietanteil."""
+    kontoumsatz = serializers.PrimaryKeyRelatedField(queryset=Kontoumsatz.objects.all())
+    kaution_betrag = serializers.DecimalField(max_digits=12, decimal_places=2)
+    sollstellungs_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=True, default=list)
+    vorschau_hash = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')

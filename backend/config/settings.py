@@ -245,6 +245,14 @@ MIET_KAUTION_AKTIV = os.environ.get(
     'MIET_KAUTION_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Mietkaution, Stufe 4f-8b: Verrechnung/Einbehalt der Kaution gegen offene Mieten STEUERPFLICHTIGER Vertraege (USt-Option). Offene
+# Steuerberater-Frage SB2 (entsteht bei der Ist-Versteuerung die USt im Verrechnungsmonat?): solange False, lehnt der Service die
+# Verrechnung bei steuerpflichtigen Vertraegen mit 409 ab. Steuerfreie Vertraege (§ 4 Nr. 12 UStG) sind davon nicht betroffen
+# (sie haengen nur an MIET_KAUTION_AKTIV). Nur per Umgebungsvariable schaltbar, Default AUS.
+MIET_KAUTION_VERRECHNUNG_UST_AKTIV = os.environ.get(
+    'MIET_KAUTION_VERRECHNUNG_UST_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:

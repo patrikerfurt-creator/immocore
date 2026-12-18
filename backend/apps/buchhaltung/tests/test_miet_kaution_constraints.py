@@ -49,16 +49,18 @@ class ConstraintTest(KautionBasis):
     def test_vorzeichen_gueltige_faelle(self):
         z = self.neue_zahlung()
         orig = self.bew()
-        self.bew(typ='zins', betrag=D('1.00'), ohne_kontoumsatz_grund='')
-        self.bew(typ='rueckzahlung', betrag=D('-1.00'), ohne_kontoumsatz_grund='')
+        self.bew(typ='zins', betrag=D('1.00'))
+        self.bew(typ='rueckzahlung', betrag=D('-1.00'))
         self.bew(typ='verrechnung', betrag=D('-1.00'), miet_zahlung=z, ohne_kontoumsatz_grund='')
         self.bew(typ='storno', betrag=D('-10.00'), storno_von=orig, ohne_kontoumsatz_grund='')
         self.assertEqual(MietKautionBewegung.objects.count(), 5)
 
     # --- ck_kautbew_verrechnung_mz -----------------------------------------------------------
-    def test_verrechnung_braucht_miet_zahlung_andere_typen_nicht(self):
+    def test_nur_verrechnung_darf_miet_zahlung_tragen(self):
+        """4f-8b (Migration 0086): die Verrechnung wird zuerst OHNE MietZahlung angelegt (Kopfbuchung und Bewegung verweisen aufeinander); der
+        Service setzt sie im selben Vorgang nach — siehe test_miet_kaution_8b_verrechnung. Andere Typen duerfen nie eine miet_zahlung tragen."""
         z = self.neue_zahlung()
-        self.verletzt('ck_kautbew_verrechnung_mz', typ='verrechnung', betrag=D('-1.00'))
+        self.bew(typ='verrechnung', betrag=D('-1.00'))
         self.verletzt('ck_kautbew_verrechnung_mz', typ='eingang', betrag=D('1.00'), miet_zahlung=z)
         self.verletzt('ck_kautbew_verrechnung_mz', typ='zins', betrag=D('1.00'), miet_zahlung=z)
 
@@ -68,8 +70,19 @@ class ConstraintTest(KautionBasis):
         self.bew(ohne_kontoumsatz_grund='bar quittiert')
         ku = self.neuer_kontoumsatz('10.00', FEB)
         self.bew(kontoumsatz=ku, ohne_kontoumsatz_grund='')
-        # andere Typen brauchen keinen Beleg
+        # andere Typen brauchen keinen Beleg (4f-8b: Zins und Rueckzahlung sind Bankbewegungen und brauchen ihn wie der Eingang)
         self.bew(typ='eroeffnung', ohne_kontoumsatz_grund='')
+
+    def test_zins_und_rueckzahlung_brauchen_kontoumsatz_oder_grund_8b(self):
+        self.verletzt('ck_kautbew_eingang_beleg', typ='zins', betrag=D('1.00'), ohne_kontoumsatz_grund='')
+        self.verletzt('ck_kautbew_eingang_beleg', typ='rueckzahlung', betrag=D('-1.00'), ohne_kontoumsatz_grund='')
+        self.bew(typ='zins', betrag=D('1.00'), ohne_kontoumsatz_grund='Kontoauszug')
+        self.bew(typ='rueckzahlung', betrag=D('-1.00'), ohne_kontoumsatz_grund='Kontoauszug')
+
+    def test_split_miet_zahlung_nur_beim_eingang_8b(self):
+        z = self.neue_zahlung()
+        self.verletzt('ck_kautbew_split_nur_eingang', typ='zins', betrag=D('1.00'), split_miet_zahlung=z)
+        self.bew(typ='eingang', split_miet_zahlung=z)
 
     # --- ck_kautbew_storno_von ---------------------------------------------------------------
     def test_storno_von_nur_beim_typ_storno(self):

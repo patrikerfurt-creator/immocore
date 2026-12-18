@@ -3001,16 +3001,30 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
     def _verbuche_mietkaution(self, request, ku, notiz):
-        """Kontoumsatz -> Kautionseingang (Stufe 4f-8a, Muster ``ust_finanzamt``). Es wird nichts gelernt.
+        """Kontoumsatz -> Kautionsbewegung (Stufe 4f-8a/8b, Muster ``ust_finanzamt``). Es wird nichts gelernt.
 
-        Body: ``mietvertrag_id`` (Pflichtauswahl des Vertrags; der Vertrag muss bereits eine Mietkaution haben und zum Objekt des
-        Umsatzes gehoeren), optional ``vorschau_hash``. Eingang <= Soll - Bestand; Betrag und Datum des Umsatzes. Ein Ausgang
-        (Rueckzahlungsrichtung) wird in 4f-8a mit klarer Meldung abgelehnt. Fachfehler 400, Zustandskonflikt (Schalter aus,
-        Kontoumsatz bereits verbucht, veraltete Vorschau) 409.
+        Body: ``art`` (optional; Standard: Eingang bei Betrag > 0, Rueckzahlung bei Betrag < 0):
+
+        * ``eingang``          Kautionseingang (Betrag <= Soll - Bestand); ``mietvertrag_id`` Pflicht.
+        * ``split``            Eingang teilen in Kautionsanteil und Mietanteil; ``mietvertrag_id``, ``kaution_betrag``, optional ``sollstellungs_ids``;
+                               ``vorschau_hash`` Pflicht.
+        * ``zins``             Einzel-Zinsgutschrift; ``mietvertrag_id``, optional ``kapest_info``.
+        * ``zins_verteilung``  Zins-Kontoumsatz auf mehrere Kautionen verteilen; ``zinszeitraum_von``/``zinszeitraum_bis``, optional ``kaution_ids``,
+                               ``kapest_info``; ``vorschau_hash`` und ``bestaetigt`` Pflicht (kein ``mietvertrag_id``).
+        * ``rueckzahlung``     Rueckzahlung (Ausgang an den Mieter); ``mietvertrag_id``.
+
+        Optional ``vorschau_hash`` (bei split/zins_verteilung Pflicht). Fachfehler 400, Zustandskonflikt (Schalter aus, Kontoumsatz bereits
+        verbucht, veraltete Vorschau) 409. ``mietvertrag_id`` wird gegen das Objekt des Umsatzes geprueft; die Kaution muss existieren.
         """
         from django.core.exceptions import ValidationError as DjValidationError
         from .models import MietKaution
         from .services import miet_kaution_service as kaution_service
+        from .services import miet_kaution_split_service as split_service
+        from .services import miet_kaution_zins_service as zins_service
+
+        def fehler(exc):
+            code = status.HTTP_409_CONFLICT if isinstance(exc, kaution_service.MietKautionKonflikt) else status.HTTP_400_BAD_REQUEST
+            return Response({'error': _miet_fehlertext(exc)}, status=code)
 
         try:
             kaution_service.pruefe_schalter()
@@ -3018,12 +3032,37 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             return Response({'error': _miet_fehlertext(exc)}, status=status.HTTP_409_CONFLICT)
         if ku.objekt is None:
             return Response({'error': 'Der Kontoumsatz ist keinem Objekt zugeordnet.'}, status=status.HTTP_400_BAD_REQUEST)
-        if ku.betrag < 0:
-            return Response({'error': kaution_service.MSG_RUECKZAHLUNG_8B}, status=status.HTTP_400_BAD_REQUEST)
-        roh = request.data.get('mietvertrag_id') or request.data.get('mietvertrag')
+        daten = request.data
+        art = (daten.get('art') or ('rueckzahlung' if ku.betrag < 0 else 'eingang')).strip()
+        if art not in ('eingang', 'split', 'zins', 'zins_verteilung', 'rueckzahlung'):
+            return Response({'error': f'Unbekannte Art „{art}“ für die Mietkaution.'}, status=status.HTTP_400_BAD_REQUEST)
+        if art == 'rueckzahlung' and ku.betrag >= 0:
+            return Response({'error': kaution_service.MSG_EINGANG_KEINE_RUECKZAHLUNG}, status=status.HTTP_400_BAD_REQUEST)
+        if art != 'rueckzahlung' and ku.betrag < 0:
+            return Response({'error': kaution_service.MSG_AUSGANG_ALS_RUECKZAHLUNG}, status=status.HTTP_400_BAD_REQUEST)
+        vorschau_hash = daten.get('vorschau_hash') or None
+
+        if art == 'zins_verteilung':
+            try:
+                zins_service.erfasse_zins_verteilung(
+                    ku, daten.get('zinszeitraum_von') and _miet_datum(daten.get('zinszeitraum_von'), 'zinszeitraum_von'),
+                    daten.get('zinszeitraum_bis') and _miet_datum(daten.get('zinszeitraum_bis'), 'zinszeitraum_bis'), request.user,
+                    vorschau_hash=vorschau_hash, bestaetigt=daten.get('bestaetigt') is True,
+                    kaution_ids=[_miet_uuid(i, 'kaution_ids') for i in (daten.get('kaution_ids') or [])] or None,
+                    kapest_info=daten.get('kapest_info') or '',
+                )
+            except DjValidationError as exc:
+                return fehler(exc)
+            ku.refresh_from_db()
+            if notiz:
+                ku.notiz = notiz
+                ku.save(update_fields=['notiz'])
+            return Response(BankBuchungSerializer(ku, context={'request': request}).data)
+
+        roh = daten.get('mietvertrag_id') or daten.get('mietvertrag')
         if not roh:
             return Response(
-                {'error': 'mietvertrag_id erforderlich (Pflichtauswahl des Mietvertrags, dessen Kaution gezahlt wurde).'},
+                {'error': 'mietvertrag_id erforderlich (Pflichtauswahl des Mietvertrags, zu dessen Kaution der Umsatz gehört).'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         kaution = MietKaution.objects.filter(mietvertrag_id=_miet_uuid(roh, 'mietvertrag_id'), objekt_id=ku.objekt_id).first()
@@ -3033,13 +3072,26 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            kaution_service.erfasse_eingang(
-                kaution, None, None, request.user, kontoumsatz=ku,
-                vorschau_hash=(request.data.get('vorschau_hash') or None),
-            )
+            if art == 'eingang':
+                kaution_service.erfasse_eingang(kaution, None, None, request.user, kontoumsatz=ku, vorschau_hash=vorschau_hash)
+            elif art == 'zins':
+                kaution_service.erfasse_zins(
+                    kaution, None, None, request.user, kontoumsatz=ku, kapest_info=daten.get('kapest_info') or '', vorschau_hash=vorschau_hash,
+                )
+            elif art == 'rueckzahlung':
+                kaution_service.erfasse_rueckzahlung(kaution, None, None, request.user, kontoumsatz=ku, vorschau_hash=vorschau_hash)
+            else:
+                from decimal import Decimal, InvalidOperation
+                try:
+                    kaution_betrag = Decimal(str(daten.get('kaution_betrag')).strip())
+                except (InvalidOperation, ValueError):
+                    return Response({'error': 'kaution_betrag erforderlich (Kautionsanteil des Umsatzes, Dezimalzahl).'}, status=status.HTTP_400_BAD_REQUEST)
+                split_service.erfasse_split(
+                    kaution, ku, kaution_betrag, request.user, vorschau_hash=vorschau_hash,
+                    sollstellungs_ids=[_miet_uuid(i, 'sollstellungs_ids') for i in (daten.get('sollstellungs_ids') or [])] or None,
+                )
         except DjValidationError as exc:
-            code = status.HTTP_409_CONFLICT if isinstance(exc, kaution_service.MietKautionKonflikt) else status.HTTP_400_BAD_REQUEST
-            return Response({'error': _miet_fehlertext(exc)}, status=code)
+            return fehler(exc)
         ku.refresh_from_db()
         if notiz:
             ku.notiz = notiz
@@ -3086,6 +3138,12 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
         from .services.ebanking_buchungs_service import _ermittle_bank_sachkonto
         from .services.miet_zahlung_service import erfasse_miet_zahlung
 
+        if ku.erkennungs_quelle == 'miet_kaution':
+            return Response(
+                {'error': 'Der Verwendungszweck nennt eine Kaution (Erkennung „Mieter: Kaution“): bitte die Art „Mietkaution“ wählen '
+                          '(Eingang oder Aufteilung in Kaution + Miete); als reine Mietzahlung wird dieser Umsatz nicht gebucht.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         bank_konto = _ermittle_bank_sachkonto(ku)
         if not bank_konto:
             return Response(

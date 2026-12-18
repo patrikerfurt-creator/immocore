@@ -236,12 +236,12 @@ class EingangTest(KautionBasis):
         self.assertEqual((buchung.soll_konto.kontonummer, buchung.haben_konto.kontonummer), ('18000', '1650'))
         # Betrag/Datum duerfen nicht abweichen
         ku2 = self.neuer_kontoumsatz('500.00', MAERZ)
-        with self.assertRaisesMessage(ValidationError, 'Stufe 4f-8b'):
+        with self.assertRaisesMessage(ValidationError, 'muss dem Kontoumsatz'):
             ks.erfasse_eingang(self.k, D('400.00'), None, self.user, kontoumsatz=ku2)
         with self.assertRaisesMessage(ValidationError, 'Datum des Umsatzes'):
             ks.erfasse_eingang(self.k, None, FEB, self.user, kontoumsatz=ku2)
 
-    def test_kontoumsatz_groesser_als_offen_verweist_auf_split_8b(self):
+    def test_kontoumsatz_groesser_als_offen_verweist_auf_split(self):
         ku = self.neuer_kontoumsatz('3500.00', FEB)
         with self.assertRaisesMessage(ValidationError, 'Kaution + Miete'):
             ks.erfasse_eingang(self.k, None, None, self.user, kontoumsatz=ku)
@@ -250,7 +250,7 @@ class EingangTest(KautionBasis):
 
     def test_kontoumsatz_ausgang_wird_abgelehnt(self):
         ku = self.neuer_kontoumsatz('-1000.00', FEB)
-        with self.assertRaisesMessage(ValidationError, 'Stufe 4f-8b'):
+        with self.assertRaisesMessage(ValidationError, 'als Rückzahlung der Kaution buchen'):
             ks.erfasse_eingang(self.k, None, None, self.user, kontoumsatz=ku)
 
     def test_kontoumsatz_bereits_verbucht_oder_fremd(self):
@@ -470,9 +470,10 @@ class StornoTest(KautionBasis):
         """Ein Storno des frueheren Eingangs wuerde den Bestand zu einem spaeteren Datum negativ machen, wenn dazwischen etwas abfliesst."""
         b1 = self.eingang(self.k, '1000.00', JAN)
         self.eingang(self.k, '500.00', FEB)
-        # kuenstlicher Abfluss (Rueckzahlung existiert erst ab 8b, Modell kennt sie): Bestand 1500 -> 700
+        # kuenstlicher Abfluss (direkt am Service vorbei): Bestand 1500 -> 700
         MietKautionBewegung.objects.create(
             kaution=self.k, typ='rueckzahlung', betrag=D('-800.00'), datum=MAERZ, erstellt_von=self.user,
+            ohne_kontoumsatz_grund='bar',
         )
         self.assertEqual(self.bestand(self.k), D('700.00'))
         n = self.zustand()
@@ -484,18 +485,17 @@ class StornoTest(KautionBasis):
         self.eingang(self.k, '1000.00', JAN)
         b2 = self.eingang(self.k, '500.00', FEB)
         MietKautionBewegung.objects.create(
-            kaution=self.k, typ='rueckzahlung', betrag=D('-1200.00'), datum=MAERZ, erstellt_von=self.user,
+            kaution=self.k, typ='rueckzahlung', betrag=D('-1200.00'), datum=MAERZ, erstellt_von=self.user, ohne_kontoumsatz_grund='bar',
         )
         with self.assertRaisesMessage(ValidationError, 'negativ'):
             self.storno(b2)                                    # 300 - 500 < 0
 
-    def test_storno_nur_eingang_und_eroeffnung(self):
-        self.eingang(self.k, '1000.00', JAN)
-        r = MietKautionBewegung.objects.create(
-            kaution=self.k, typ='rueckzahlung', betrag=D('-100.00'), datum=FEB, erstellt_von=self.user,
-        )
+    def test_storno_bewegung_selbst_nicht_stornierbar(self):
+        """Seit 4f-8b sind alle Typen ausser 'storno' stornierbar; ein Storno kann nicht erneut storniert werden."""
+        b = self.eingang(self.k, '1000.00', JAN)
+        s = self.storno(b)
         with self.assertRaisesMessage(ValidationError, 'nicht storniert werden'):
-            self.storno(r)
+            self.storno(s)
 
     def test_storno_in_geschlossenem_wj_nichts_geschrieben(self):
         b = self.eingang(self.k, '1000.00', FEB)
@@ -557,7 +557,9 @@ class AbstimmungTest(KautionBasis):
         k = self.neue_kaution('3000.00')
         self.eingang(k, '1000.00', FEB)
         # Manipulation am Hauptbuch (am Netz vorbei: Bewegung mit FK anlegen, aber Nebenbuch nicht anpassen) -> Fehler K1
-        b = MietKautionBewegung.objects.create(kaution=k, typ='zins', betrag=D('1.00'), datum=FEB, erstellt_von=self.user)
+        b = MietKautionBewegung.objects.create(
+            kaution=k, typ='zins', betrag=D('1.00'), datum=FEB, erstellt_von=self.user, ohne_kontoumsatz_grund='bar',
+        )
         Buchung.objects.create(
             objekt=self.objekt, buchungsart=self.ba('048'), betrag=D('7.00'), soll_konto=self.bank_konto,
             haben_konto=self.konto('1650'), buchungsdatum=FEB, wirtschaftsjahr=self.wj, status='festgeschrieben',
@@ -596,7 +598,9 @@ class KautionslisteTest(KautionBasis):
         self.assertEqual((zeilen[k.pk]['bestand'], zeilen[k.pk]['offen'], zeilen[k.pk]['zahlstatus']), (D('1000.00'), D('2000.00'), 'teilweise'))
         self.assertEqual(zeilen[k.pk]['ratenrueckstand'], D('1000.00'))              # Raten bis 01.02. = 2000, Bestand 1000
         self.assertEqual((zeilen[k2.pk]['bestand'], zeilen[k2.pk]['zahlstatus']), (D('0.00'), 'keine'))
-        self.assertEqual(liste['summen'], {'soll': D('4200.00'), 'bestand': D('1000.00'), 'offen': D('3200.00'), 'rueckstand': D('1000.00')})
+        self.assertEqual(liste['summen'], {
+            'soll': D('4200.00'), 'bestand': D('1000.00'), 'offen': D('3200.00'), 'rueckstand': D('1000.00'), 'zinsen': D('0.00'),
+        })
         spaeter = ks.kautionsliste(self.objekt, date(2027, 12, 1))
         self.assertEqual(spaeter['summen']['bestand'], D('3000.00'))
         csv_text = ks.kautionsliste_csv(liste)

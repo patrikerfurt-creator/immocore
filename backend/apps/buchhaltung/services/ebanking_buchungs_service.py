@@ -465,10 +465,11 @@ def _storniere_finanzamt_zahlung_hook(zahlung, begruendung: str, storniert_von):
 
 
 def _storniere_miet_kaution_hook(ku, original, begruendung: str, storniert_von):
-    """E-Banking-Storno einer Kautions-Buchung: Umleitung auf ``storniere_bewegung`` (Stufe 4f-8a).
+    """E-Banking-Storno einer Kautions-Buchung: Umleitung auf ``storniere_bewegung`` (Stufe 4f-8a/8b).
 
-    Nur die Eingangsbewegung (und der Eroeffnungsbestand) ist ueber diesen Weg stornierbar; der Kontoumsatz faellt danach auf
-    offen/erkannt zurueck (nicht 'storniert'). Rueckgabe: die erste Gegenbuchung.
+    Stornierbar sind Eingang, Zins (bei einer Sammelverteilung alle Zinsbewegungen des Kontoumsatzes gemeinsam), Rueckzahlung und die
+    Aufteilung Kaution + Miete (beide Teile gemeinsam); der Kontoumsatz faellt danach auf offen/erkannt zurueck (nicht 'storniert').
+    Rueckgabe: die erste Gegenbuchung.
     """
     from apps.buchhaltung.services.miet_kaution_service import storniere_bewegung
 
@@ -501,7 +502,7 @@ def storniere(ku, begruendung: str, storniert_von):
     if finanzamt_zahlung is not None:
         return _storniere_finanzamt_zahlung_hook(finanzamt_zahlung, begruendung, storniert_von)
 
-    # Mietkaution (Stufe 4f-8a): Storno der Eingangsbewegung (Fehlbuchung/Fehlzuordnung; eine echte Rueckueberweisung ist eine Rueckzahlung, 4f-8b) ueber den Kautionsservice.
+    # Mietkaution (Stufe 4f-8a/8b): Storno der Kautionsbewegung (Eingang, Zins, Rueckzahlung, Aufteilung) ueber den Kautionsservice.
     if original.miet_kaution_bewegung_id:
         return _storniere_miet_kaution_hook(ku, original, begruendung, storniert_von)
 

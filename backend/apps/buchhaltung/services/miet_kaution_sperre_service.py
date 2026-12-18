@@ -6,7 +6,8 @@ Bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Service bei jeder Neu
 * ``pruefe_kautionskonto_neuanlage``         zentrales Netz in ``Buchung.save``/``bulk_create``: eine NEUE Buchung mit dem
                                              Sachkonto 1650 in einem ZH/SEV-Objekt braucht IMMER ``miet_kaution_bewegung`` (auch die
                                              Storno-Gegenbuchungen tragen den FK), sonst ``KautionskontoGesperrt`` (400). Mit FK:
-                                             kein Personenkonto, kein Steuerschluessel. WEG-Objekte: nie gesperrt (Spec F8).
+                                             kein Steuerschluessel und kein Personenkonto (einzige enge Ausnahme: Kopfbuchung/Storno einer
+                                             Verrechnung, Soll 1650 / Haben Mieterkonto). WEG-Objekte: nie gesperrt (Spec F8).
 * ``pruefe_kautionskonto_aenderung``         Netz in ``Buchung.save`` fuer bestehende Buchungen: Konto-Bein NEU auf 1650 gesetzt.
 * ``ist_kautionskonto_gesperrt``             Konto 1650 in ZH/SEV (fuer E-Banking-Sachkontoweg, Regel-Lernen, KI-Vorschlaege).
 * ``pruefe_nicht_auf_kautionskonto``         lesbare 400 fuer die manuellen/freien Pfade (E-Banking, Journal, Kreditor-Ausbuchung,
@@ -14,7 +15,7 @@ Bewusst ohne schwere Imports (``Buchung.save`` ruft diesen Service bei jeder Neu
 * ``pruefe_buchung_nicht_miet_kaution``      Guard gegen generischen Storno/neu_buchen/PUT/PATCH/DELETE auf Kautionsbuchungen.
 
 Die Pruefung ist ein expliziter Aufruf (kein Django-Signal). 1650 wird in ZH/SEV ausschliesslich ueber
-``miet_kaution_service`` bebucht (Eingang, Eroeffnung, Storno; spaeter Zinsen/Rueckzahlung/Verrechnung).
+``miet_kaution_service`` bebucht (Eingang, Eroeffnung, Zins, Rueckzahlung, Verrechnung, Split, Storno).
 """
 from __future__ import annotations
 
@@ -28,7 +29,8 @@ MSG_KAUTION_NUR_SERVICE = (
     'bebucht — nicht über Bankumsätze, Journal- oder Dialogbuchungen, Kreditor-Ausbuchung oder Bankabgang.'
 )
 MSG_KAUTION_BUCHUNG_FORMAL = (
-    'Eine Buchung der Mietkaution darf kein Personenkonto und keinen Steuerschlüssel tragen (die Kaution ist nicht steuerbar).'
+    'Eine Buchung der Mietkaution darf kein Personenkonto und keinen Steuerschlüssel tragen (die Kaution ist nicht steuerbar); '
+    'einzige Ausnahme ist die Kopfbuchung einer Verrechnung gegen Mieten (Haben Mieterkonto).'
 )
 MSG_BUCHUNG_MIET_KAUTION = (
     'Buchung gehört zu einer Mietkaution; nur über die Mietkaution (Bewegung stornieren) bearbeiten oder stornieren.'
@@ -109,10 +111,36 @@ def _ist_mietobjekt_buchung(buchung) -> bool:
     return _ist_mietobjekt_typ(objekt_typ)
 
 
+def _ist_verrechnungs_kopf(buchung) -> bool:
+    """ENGE Ausnahme (Stufe 4f-8b): nur die Kopfbuchung einer Kautions-Verrechnung (und deren Storno-Gegenbuchung) darf an 1650 ein
+    Personenkonto tragen (Soll 1650 / Haben Mieterkonto, wie jede Zahlungs-Kopfbuchung mit Bank -> 1650).
+
+    Bedingungen (alle): 1650 ist das EINZIGE Sachkonto-Bein (das andere Bein ist das Personenkonto, ``konto`` None); Bewegung vom Typ
+    'verrechnung' (Kopf: Soll 1650, die Bewegung hat noch keine ``miet_zahlung`` — die Zahlung entsteht erst nach der Kopfbuchung) bzw.
+    Typ 'storno' einer Verrechnung (Gegenbuchung: Haben 1650, ``miet_zahlung`` gesetzt); jede gesetzte Zahlung hat ``quelle='kaution'``.
+    """
+    from apps.buchhaltung.models import MietKautionBewegung, MietZahlung
+
+    b = MietKautionBewegung.objects.filter(pk=buchung.miet_kaution_bewegung_id).values('typ', 'miet_zahlung_id', 'storno_von__typ').first()
+    if b is None or not _hat_kautionskonto(buchung):
+        return False
+    soll_1650 = buchung.soll_konto_id is not None and buchung.haben_konto_id is None
+    haben_1650 = buchung.haben_konto_id is not None and buchung.soll_konto_id is None
+    if b['typ'] == 'verrechnung':
+        return soll_1650 and buchung.miet_zahlung_id is None and b['miet_zahlung_id'] is None
+    if b['typ'] == 'storno' and b['storno_von__typ'] == 'verrechnung':
+        return haben_1650 and buchung.miet_zahlung_id is not None and MietZahlung.objects.filter(
+            pk=buchung.miet_zahlung_id, quelle='kaution',
+        ).exists()
+    return False
+
+
 def _pruefe_kautionsbuchung_formal(buchung) -> None:
-    """Eine Buchung mit ``miet_kaution_bewegung`` hat nie ein Personenkonto-Bein und nie einen Steuerschluessel (Kaution ist nicht
-    steuerbar, kein Mieterkonto)."""
-    if buchung.personenkonto_id is not None or (buchung.steuer_kz or ''):
+    """Eine Buchung mit ``miet_kaution_bewegung`` hat nie einen Steuerschluessel (Kaution ist nicht steuerbar) und kein Personenkonto-Bein
+    — AUSSER der Kopfbuchung/Storno-Gegenbuchung einer Verrechnung (``_ist_verrechnungs_kopf``)."""
+    if buchung.steuer_kz or '':
+        raise KautionskontoGesperrt(MSG_KAUTION_BUCHUNG_FORMAL)
+    if buchung.personenkonto_id is not None and not _ist_verrechnungs_kopf(buchung):
         raise KautionskontoGesperrt(MSG_KAUTION_BUCHUNG_FORMAL)
 
 
@@ -121,7 +149,7 @@ def pruefe_kautionskonto_neuanlage(buchung) -> None:
 
     Eine Buchung mit Sachkonto 1650 in einem ZH/SEV-Objekt ist nur zulaessig mit gesetztem ``miet_kaution_bewegung`` — auch die
     BA-098-Gegenbuchungen tragen den FK (der Service setzt ihn auf die Storno-Bewegung); es gibt keine Ausnahme ueber ``storno_von``.
-    Eine Buchung MIT ``miet_kaution_bewegung`` darf weder Personenkonto noch Steuerschluessel tragen.
+    Eine Buchung MIT ``miet_kaution_bewegung`` darf keinen Steuerschluessel und (ausser Verrechnungs-Kopf) kein Personenkonto tragen.
     Ohne 1650-Bein (Normalfall) keine zusaetzliche Abfrage; WEG-Objekte: nie gesperrt.
     """
     if buchung.miet_kaution_bewegung_id is not None:

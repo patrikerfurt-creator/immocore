@@ -1,10 +1,10 @@
 """
-Mietkaution ZH/SEV (Stufe 4f-8a, § 551 BGB) — Nebenbuch je Vertrag, Sammelkonto 1650 im Hauptbuch. FINANZWIRKSAM.
+Mietkaution ZH/SEV (Stufe 4f-8a/8b, § 551 BGB) — Nebenbuch je Vertrag, Sammelkonto 1650 im Hauptbuch. FINANZWIRKSAM.
 
-Umfang 4f-8a (Backend-Kern): Stammdaten und Raten, Warnungen (§ 551), Eingang (Zahlung des Mieters), Eroeffnungsbestand
-(Altuebernahme), Storno (nur Fehlbuchung/Fehlzuordnung; Rueckueberweisung = Rueckzahlung in 8b), Bestand, Abstimmung (K1/K2), Kautionsliste. NICHT enthalten (8b/8c): Zinsen, Rueckzahlung, Verrechnung/
-Einbehalt, Split Kaution + Miete, Erkennungssignal, Oberflaeche. Die Bewegungstypen zins/verrechnung/rueckzahlung existieren im
-Modell, haben aber keinen Service-Pfad.
+Umfang: Stammdaten und Raten, Warnungen (§ 551), Eingang (Zahlung des Mieters), Eroeffnungsbestand (Altuebernahme), Zinsgutschrift
+(Einzelzins hier, Sammelverteilung in ``miet_kaution_zins_service``), Rueckzahlung, Phasenwechsel, Storno aller Bewegungstypen, Bestand,
+Abstimmung (K1/K2), Kautionsliste. Verrechnung/Einbehalt: ``miet_kaution_verrechnung_service``; Split einer Ueberweisung in Kaution +
+Miete: ``miet_kaution_split_service`` (beide nutzen die Helfer dieses Moduls).
 
 Aufbau (eine Funktion = eine Aufgabe):
 
@@ -15,20 +15,27 @@ Aufbau (eine Funktion = eine Aufgabe):
 * ``warnungen_551``                         nicht blockierende Hinweise (nur Wohnraum).
 * ``vorschau_eingang`` / ``erfasse_eingang``   Zahlung des Mieters: Soll Bank-Sachkonto / Haben 1650 (BA 048).
 * ``vorschau_eroeffnung`` / ``lege_eroeffnung_an``   Altbestand: Soll 90000 / Haben 1650 (BA 059), Pflichtbestaetigung.
-* ``storniere_bewegung``                    Gegenbuchungen BA 098 (Eingang/Eroeffnung) bei Fehlbuchung/Fehlzuordnung; eine echte
-                                            Rueckueberweisung an den Mieter ist eine Rueckzahlung (8b), kein Storno.
+* ``vorschau_zins`` / ``erfasse_zins``      Zinsgutschrift netto: Soll Bank-Sachkonto / Haben 1650 (BA 049), ``kapest_info`` Freitext.
+* ``vorschau_rueckzahlung`` / ``erfasse_rueckzahlung``   Rueckzahlung an den Mieter: Soll 1650 / Haben Bank-Sachkonto (BA 057); Betrag <= Bestand;
+                                            die Vollrueckzahlung in Phase 'abrechnung' schliesst die Kaution ('abgeschlossen').
+* ``wechsle_phase`` / ``phasen_hinweise``   Nutzeraktion laufend -> abrechnung -> abgeschlossen (siehe dort).
+* ``storniere_bewegung``                    Gegenbuchungen BA 098 aller Bewegungstypen (Eingang, Eroeffnung, Zins [Sammelverteilung
+                                            gemeinsam], Rueckzahlung, Verrechnung [ueber ``storniere_miet_zahlung``], Split gemeinsam).
 * ``bestand_am``, ``abstimmung_miet_kautionen`` (K1 Fehler / K2 Hinweis), ``kautionsliste`` + ``kautionsliste_csv``.
 
 Buchungen auf 1650 haben NIE ein Personenkonto-Bein und keinen Steuerschluessel (Kaution ist nicht steuerbar); jede Buchung traegt
-``miet_kaution_bewegung`` (Netz in ``Buchung.save`` siehe ``miet_kaution_sperre_service``). Mietsaldo, OP-Liste, Mahnwesen und
-Lastschriftmengen bleiben unberuehrt (kein Sollstellungstyp 'kaution').
+``miet_kaution_bewegung`` (Netz in ``Buchung.save`` siehe ``miet_kaution_sperre_service``). Auch die Kopfbuchung einer Verrechnung
+(Soll 1650 / Haben —) hat kein Personenkonto-Bein: der Mieter steht an der ``MietZahlung`` (Mietsaldo/OP kommen aus Zahlung und
+Zuordnung, nicht aus dem Personenkonto-Bein der Kopfbuchung). Mietsaldo, OP-Liste, Mahnwesen und Lastschriftmengen bleiben durch Eingang,
+Zins und Rueckzahlung unberuehrt (kein Sollstellungstyp 'kaution'); nur die Verrechnung tilgt bewusst offene Posten.
 
 Konten: strikt im Wirtschaftsjahr des Buchungsdatums (fehlt eines: harter Fehler, nichts wird geschrieben); das Wirtschaftsjahr muss
 offen sein. Es gibt keinen Sachkonten-Saldovortrag: der Bestand liegt ueber alle Wirtschaftsjahre im Nebenbuch, K1 vergleicht das
 Hauptbuch 1650 ueber ALLE Wirtschaftsjahre des Objekts mit der Summe der Nebenbuch-Bestaende.
 
-Invariante: der Bestandsverlauf (kumulierte Summe nach Datum) wird an keinem Datum negativ. Sperrreihenfolge: Objektzeile ->
-MietKaution -> Kontoumsatz (-> Bewegung); alles in ``transaction.atomic``.
+Invariante: der Bestandsverlauf (kumulierte Summe nach Datum) wird an keinem Datum negativ. Sperrreihenfolge (alle Kautionspfade):
+Objektzeile (no_key) -> MietKaution (mehrere: nach ID) -> Personenkonto (nur Verrechnung/Split) -> Kontoumsatz -> Sollstellungen; alles in
+``transaction.atomic``. ``erfasse_miet_zahlung`` sperrt die Objektzeile ebenfalls vor dem Personenkonto.
 """
 from __future__ import annotations
 
@@ -70,13 +77,13 @@ MSG_SCHALTER_AUS = (
     'Die Mietkaution ist noch nicht freigegeben (Schalter MIET_KAUTION_AKTIV ist ausgeschaltet; Einschalten erst nach '
     'Klärung mit Rechtsanwalt/Steuerberater). Lesen und Vorschau sind möglich, Buchen und Ändern nicht.'
 )
-MSG_RUECKZAHLUNG_8B = (
-    'Die Rückzahlung der Kaution (Ausgang an den Mieter) kommt erst in Stufe 4f-8b und ist hier noch nicht möglich.'
+MSG_AUSGANG_ALS_RUECKZAHLUNG = (
+    'Der Kontoumsatz ist ein Ausgang (Zahlung an den Mieter): bitte als Rückzahlung der Kaution buchen.'
 )
-MSG_SPLIT_8B = (
-    'Die Aufteilung einer Überweisung (z. B. Kaution + Miete) ist erst in Stufe 4f-8b möglich; '
-    'bitte den Betrag des Kontoumsatzes nicht ändern.'
-)
+MSG_EINGANG_KEINE_RUECKZAHLUNG = 'Der Kontoumsatz ist ein Eingang: eine Rückzahlung der Kaution braucht einen Ausgang (Zahlung an den Mieter).'
+MSG_SPLIT_HINWEIS = 'Soll die Überweisung auf Kaution + Miete aufgeteilt werden, bitte die Aufteilung (split) verwenden.'
+BA_ZINS = '049'                             # KAUT-ZINS
+BA_RUECKZAHLUNG = '057'                     # KAUT-RZ
 BESTAETIGUNG_EROEFFNUNG = (
     'Ich bestätige: Der Betrag entspricht dem tatsächlich vom Mieter geleisteten und noch treuhänderisch verwahrten '
     'Kautionsbestand zum Stichtag (abgeglichen mit Altsystem und Bank). Die Gegenbuchung erfolgt auf '
@@ -681,8 +688,9 @@ def _loese_bank_auf(kaution, ku, bank_sachkonto, wj):
     return bank
 
 
-def _pruefe_kontoumsatz(kaution, ku) -> None:
-    """Kontoumsatz unter Sperre: zum Objekt gehoerig, offen, Eingang, nicht anderweitig verbucht/verknuepft."""
+def _pruefe_kontoumsatz(kaution, ku, richtung: str = 'eingang') -> None:
+    """Kontoumsatz unter Sperre: zum Objekt gehoerig, offen, in der erwarteten Richtung (``richtung`` 'eingang' = Betrag > 0,
+    'ausgang' = Betrag < 0), nicht anderweitig verbucht/verknuepft."""
     from apps.buchhaltung.models import MietKautionBewegung, MietZahlung, UStFinanzamtZahlung
 
     if (
@@ -696,10 +704,12 @@ def _pruefe_kontoumsatz(kaution, ku) -> None:
         raise ValidationError(f'Der Kontoumsatz hat den Status „{ku.get_status_display()}“ und kann nicht als Kaution gebucht werden.')
     if ku.objekt_id is None or ku.objekt_id != kaution.objekt_id:
         raise ValidationError('Der Kontoumsatz gehört nicht zum Objekt der Kaution.')
-    if ku.betrag < 0:
-        raise ValidationError(MSG_RUECKZAHLUNG_8B)
     if ku.betrag == 0:
         raise ValidationError('Der Kontoumsatz hat den Betrag 0 — es gibt nichts zu buchen.')
+    if richtung == 'eingang' and ku.betrag < 0:
+        raise ValidationError(MSG_AUSGANG_ALS_RUECKZAHLUNG)
+    if richtung == 'ausgang' and ku.betrag > 0:
+        raise ValidationError(MSG_EINGANG_KEINE_RUECKZAHLUNG)
 
 
 def _plane_eingang(kaution, betrag, datum, ku, bank_sachkonto, ohne_grund) -> _EingangPlan:
@@ -713,7 +723,7 @@ def _plane_eingang(kaution, betrag, datum, ku, bank_sachkonto, ohne_grund) -> _E
     if ku is not None:
         _pruefe_kontoumsatz(kaution, ku)
         if betrag is not None and _betrag(betrag, 'betrag') != ku.betrag:
-            raise ValidationError(MSG_SPLIT_8B)
+            raise ValidationError(f'Der Betrag muss dem Kontoumsatz ({ku.betrag} €) entsprechen. {MSG_SPLIT_HINWEIS}')
         betrag = ku.betrag
         if datum is not None and _datum(datum, 'datum') != ku.buchungsdatum:
             raise ValidationError('Bei einem Kontoumsatz gilt das Datum des Umsatzes.')
@@ -729,7 +739,7 @@ def _plane_eingang(kaution, betrag, datum, ku, bank_sachkonto, ohne_grund) -> _E
     bestand = bestand_am(kaution)
     offen = kaution.soll_betrag - bestand
     if betrag > offen:
-        zusatz = f' {MSG_SPLIT_8B}' if ku is not None else ''
+        zusatz = f' {MSG_SPLIT_HINWEIS}' if ku is not None else ''
         raise ValidationError(
             f'Der Betrag ({betrag} €) übersteigt die offene Kaution ({max(offen, _NULL)} € = Soll {kaution.soll_betrag} € − '
             f'Bestand {bestand} €).{zusatz}'
@@ -922,6 +932,334 @@ def lege_eroeffnung_an(kaution, betrag, stichtag, user, *, vorschau_hash: Option
 
 
 # ---------------------------------------------------------------------------
+# Zinsgutschrift (Einzelzins) und Rueckzahlung: eine Bewegung, eine Buchung auf Bank-Sachkonto <-> 1650
+# ---------------------------------------------------------------------------
+
+ZINS_PHASEN = ('laufend', 'abrechnung')
+RUECKZAHLUNG_PHASEN = ('laufend', 'abrechnung')
+
+
+@dataclass
+class _BankPlan:
+    """Plan einer Zinsgutschrift (``art='zins'``: Soll Bank / Haben 1650) oder Rueckzahlung (``art='rueckzahlung'``: Soll 1650 / Haben Bank)."""
+    art: str
+    kaution: object
+    betrag: Decimal
+    datum: date
+    wj: object
+    bank: object
+    kautionskonto: object
+    ba: object
+    kontoumsatz: Optional[object]
+    ohne_grund: str
+    bestand: Decimal
+    kapest_info: str = ''
+    hinweise: list = field(default_factory=list)
+
+    @property
+    def vorzeichen(self) -> Decimal:
+        return D('1') if self.art == 'zins' else D('-1')
+
+    @property
+    def soll(self):
+        return self.bank if self.art == 'zins' else self.kautionskonto
+
+    @property
+    def haben(self):
+        return self.kautionskonto if self.art == 'zins' else self.bank
+
+    @property
+    def text(self) -> str:
+        wort = 'Zinsen' if self.art == 'zins' else 'Rückzahlung'
+        return f'Mietkaution {wort} {_vertragstext(self.kaution)}'
+
+    @property
+    def belegpraefix(self) -> str:
+        return 'KZ' if self.art == 'zins' else 'KR'
+
+    @property
+    def bewegungs_betrag(self) -> Decimal:
+        return self.vorzeichen * self.betrag
+
+    def hash(self) -> str:
+        return _hash({
+            'art': self.art, 'kaution': self.kaution.pk, 'bestand': self.bestand, 'phase': self.kaution.phase,
+            'betrag': self.betrag, 'datum': self.datum, 'ku': self.kontoumsatz.pk if self.kontoumsatz else '',
+            'ku_status': self.kontoumsatz.status if self.kontoumsatz else '', 'bank': self.bank.pk,
+            'k1650': self.kautionskonto.pk, 'ohne_grund': self.ohne_grund, 'kapest': self.kapest_info,
+        })
+
+    def als_dict(self) -> dict:
+        k = self.kaution
+        nachher = self.bestand + self.bewegungs_betrag
+        text = {
+            'zins': 'Zinsen werden netto gutgeschrieben (Kapitalertragsteuer ggf. im Freitext vermerken); kein Personenkonto-Bein, kein '
+                    'Steuerschlüssel, keine Wirkung auf Mietsaldo oder Offene-Posten-Liste.',
+            'rueckzahlung': 'Kein Personenkonto-Bein, kein Steuerschlüssel: die Rückzahlung ändert weder den Mietsaldo noch die '
+                            'Offene-Posten-Liste.',
+        }[self.art]
+        return {
+            'art': self.art, 'kaution_id': k.pk, 'mietvertrag_id': k.mietvertrag_id, 'vertragsnummer': k.mietvertrag.vertragsnummer,
+            'mieter_name': k.mietvertrag.mieter.name, 'soll_betrag': k.soll_betrag, 'phase': k.phase,
+            'bestand_vorher': self.bestand, 'betrag': self.betrag, 'bestand_nachher': nachher, 'datum': self.datum,
+            'wirtschaftsjahr': self.wj.jahr, 'kontoumsatz_id': self.kontoumsatz.pk if self.kontoumsatz else None,
+            'ohne_kontoumsatz_grund': self.ohne_grund, 'kapest_info': self.kapest_info,
+            'buchungszeilen': [_buchungszeile(self.soll, self.haben, self.betrag, self.ba.nr, self.datum, self.text)],
+            'hinweise': [text] + self.hinweise, 'warnungen': warnungen_der_kaution(k), 'vorschau_hash': self.hash(),
+        }
+
+
+def _lade_kaution_lesend(kaution):
+    from apps.buchhaltung.models import MietKaution
+
+    return MietKaution.objects.select_related(
+        'objekt', 'mietvertrag__einheit', 'mietvertrag__mieter', 'anlage_bank_sachkonto',
+    ).get(pk=kaution.pk)
+
+
+def _lade_kontoumsatz_lesend(kontoumsatz):
+    from apps.buchhaltung.models import Kontoumsatz
+
+    return None if kontoumsatz is None else Kontoumsatz.objects.select_related('objekt', 'bankkonto').get(pk=kontoumsatz.pk)
+
+
+def hat_anlagekonto(kaution) -> bool:
+    """True bei einer Barkaution mit Anlagekonto (Bank-Sachkonto oder IBAN): nur dann gibt es Zinsen."""
+    return kaution.anlageart in kaution.BAR_ANLAGEARTEN and bool(kaution.anlage_bank_sachkonto_id or kaution.anlage_iban)
+
+
+def _pruefe_zins_voraussetzung(kaution) -> None:
+    if kaution.phase not in ZINS_PHASEN:
+        raise ValidationError('Zinsen können nur im laufenden Mietverhältnis oder in der Abrechnungsphase gutgeschrieben werden.')
+    if not hat_anlagekonto(kaution):
+        raise ValidationError('Zinsen gibt es nur bei einer Barkaution mit Anlagekonto (Bank-Sachkonto oder IBAN der Anlage).')
+
+
+def _betrag_und_datum_aus_kontoumsatz(ku, betrag, datum, richtung: str):
+    """(betrag, datum) eines Kontoumsatzes: Betrag = |Umsatz| in der erwarteten Richtung, Datum = Umsatzdatum; abweichende Angaben -> Fehler."""
+    umsatz = ku.betrag if richtung == 'eingang' else -ku.betrag
+    if betrag is not None and _betrag(betrag, 'betrag') != umsatz:
+        raise ValidationError(f'Der Betrag muss dem Kontoumsatz ({umsatz} €) entsprechen; eine Aufteilung ist hier nicht möglich.')
+    if datum is not None and _datum(datum, 'datum') != ku.buchungsdatum:
+        raise ValidationError('Bei einem Kontoumsatz gilt das Datum des Umsatzes.')
+    return umsatz, ku.buchungsdatum
+
+
+def _betrag_und_datum_ohne_kontoumsatz(betrag, datum, ohne_grund: str, wofuer: str):
+    """(betrag, datum) ohne Kontoumsatz: beides Pflicht, Datum nicht in der Zukunft, Begruendung Pflicht."""
+    if not ohne_grund:
+        raise ValidationError('Ohne Kontoumsatz ist eine Begründung (ohne_kontoumsatz_grund) erforderlich.')
+    datum = _datum(datum, 'datum')
+    if datum > _heute():
+        raise ValidationError(f'Das Datum {wofuer} darf nicht in der Zukunft liegen.')
+    return _betrag(betrag, 'betrag'), datum
+
+
+def _anlage_hinweis(kaution, bank, wofuer: str) -> list:
+    if kaution.anlage_bank_sachkonto_id and bank.kontonummer != kaution.anlage_bank_sachkonto.kontonummer:
+        return [
+            f'{wofuer} läuft über {bank.kontonummer}, die Anlage ist auf {kaution.anlage_bank_sachkonto.kontonummer} hinterlegt: '
+            'bitte die Überweisung vom bzw. auf das Kautionskonto separat (Bankübertrag) buchen.'
+        ]
+    return []
+
+
+def _plane_bankbewegung(art: str, kaution, betrag, datum, ku, bank_sachkonto, ohne_grund, kapest_info='') -> _BankPlan:
+    """Alle Pruefungen und die Kontenaufloesung einer Zinsgutschrift/Rueckzahlung auf dem uebergebenen (ggf. gesperrten) Stand."""
+    from apps.buchhaltung.services.miet_zahlung_service import _buchungsart, _konto_strikt, _offenes_wj
+
+    _pruefe_miet_objekt(kaution.objekt)
+    richtung = 'eingang' if art == 'zins' else 'ausgang'
+    ohne_grund = _text(ohne_grund)
+    if art == 'zins':
+        _pruefe_zins_voraussetzung(kaution)
+    elif kaution.phase not in RUECKZAHLUNG_PHASEN:
+        raise ValidationError('Die Kaution ist abgeschlossen: eine Rückzahlung ist nicht mehr möglich.')
+    if ku is not None:
+        _pruefe_kontoumsatz(kaution, ku, richtung)
+        betrag, datum = _betrag_und_datum_aus_kontoumsatz(ku, betrag, datum, richtung)
+        ohne_grund = ''
+    else:
+        wofuer = 'der Zinsgutschrift' if art == 'zins' else 'der Rückzahlung'
+        betrag, datum = _betrag_und_datum_ohne_kontoumsatz(betrag, datum, ohne_grund, wofuer)
+    bestand = bestand_am(kaution)
+    if art == 'rueckzahlung' and betrag > bestand:
+        raise ValidationError(f'Die Rückzahlung ({betrag} €) übersteigt den Kautionsbestand ({bestand} €).')
+    wj = _offenes_wj(kaution.objekt, datum, 'die Zinsgutschrift vom' if art == 'zins' else 'die Rückzahlung vom')
+    bank = _loese_bank_auf(kaution, ku, bank_sachkonto, wj)
+    plan = _BankPlan(
+        art=art, kaution=kaution, betrag=betrag, datum=datum, wj=wj, bank=bank,
+        kautionskonto=_konto_strikt(wj, KONTO_KAUTION, 'Erhaltene Mietkautionen (Treuhand)'),
+        ba=_buchungsart(BA_ZINS if art == 'zins' else BA_RUECKZAHLUNG), kontoumsatz=ku, ohne_grund=ohne_grund, bestand=bestand,
+        kapest_info=_text(kapest_info)[:200] if art == 'zins' else '',
+    )
+    plan.hinweise += _anlage_hinweis(kaution, bank, 'Die Zinsgutschrift' if art == 'zins' else 'Die Rückzahlung')
+    if art == 'rueckzahlung' and betrag == bestand:
+        plan.hinweise.append(
+            'Vollrückzahlung (Bestand danach 0): in der Abrechnungsphase wird die Kaution damit abgeschlossen.'
+            if kaution.phase == 'abrechnung' else
+            'Vollrückzahlung (Bestand danach 0), aber die Phase ist noch „laufend“: bei Vertragsende zuerst in die Abrechnungsphase wechseln.'
+        )
+    return plan
+
+
+def _buche_bankbewegung(k, plan: _BankPlan, user):
+    """Legt Bewegung und Buchung eines ``_BankPlan`` an, setzt den Kontoumsatz auf verbucht; Rueckgabe: die Bewegung."""
+    from apps.buchhaltung.models import MietKautionBewegung
+
+    ku = plan.kontoumsatz
+    bewegung = MietKautionBewegung.objects.create(
+        kaution=k, typ=plan.art, betrag=plan.bewegungs_betrag, datum=plan.datum, kontoumsatz=ku,
+        ohne_kontoumsatz_grund=plan.ohne_grund, kapest_info=plan.kapest_info, erstellt_von=user,
+    )
+    buchung = _legt_buchung_an(
+        k, bewegung, plan.wj, user, plan.betrag, plan.soll, plan.haben, plan.ba, plan.text,
+        _belegnr(plan.belegpraefix, plan.datum, bewegung), plan.datum, verwendungszweck=ku.verwendungszweck if ku else '',
+    )
+    if ku is not None:
+        _setze_kontoumsatz_verbucht(ku, buchung, user)
+    return bewegung
+
+
+def _erfasse_bankbewegung(art, kaution, betrag, datum, user, kontoumsatz, bank_sachkonto, ohne_grund, vorschau_hash, kapest_info=''):
+    """Gemeinsamer Kern von ``erfasse_zins`` und ``erfasse_rueckzahlung`` (Sperren, Plan, Hash, Bestandsinvariante, Buchung)."""
+    pruefe_schalter()
+    if user is None:
+        raise ValidationError('Für diese Buchung ist ein Benutzer erforderlich.')
+    _sperre_objekt(_objekt_id_der_kaution(kaution.pk))
+    k = _sperre_kaution(kaution.pk)
+    ku = _sperre_kontoumsatz(kontoumsatz.pk) if kontoumsatz is not None else None
+    plan = _plane_bankbewegung(art, k, betrag, datum, ku, bank_sachkonto, ohne_grund, kapest_info)
+    _pruefe_hash(vorschau_hash, plan.hash(), pflicht=False)
+    _pruefe_verlauf_nie_negativ(k, [(plan.datum, plan.bewegungs_betrag)], 'Die Zinsgutschrift' if art == 'zins' else 'Die Rückzahlung')
+    bewegung = _buche_bankbewegung(k, plan, user)
+    if art == 'rueckzahlung':
+        _schliesse_nach_vollrueckzahlung(k)
+    return bewegung
+
+
+def vorschau_zins(kaution, betrag=None, datum=None, *, kontoumsatz=None, bank_sachkonto=None, ohne_kontoumsatz_grund: str = '',
+                  kapest_info: str = '') -> dict:
+    """Vorschau einer Zinsgutschrift (Soll Bank-Sachkonto / Haben 1650, BA 049, netto); schreibt nichts, keine Sperre, Schalter nicht geprueft."""
+    return _plane_bankbewegung(
+        'zins', _lade_kaution_lesend(kaution), betrag, datum, _lade_kontoumsatz_lesend(kontoumsatz), bank_sachkonto,
+        ohne_kontoumsatz_grund, kapest_info,
+    ).als_dict()
+
+
+@transaction.atomic
+def erfasse_zins(kaution, betrag, datum, user, *, kontoumsatz=None, bank_sachkonto=None, ohne_kontoumsatz_grund: str = '',
+                 kapest_info: str = '', vorschau_hash: Optional[str] = None):
+    """Bucht die Zinsgutschrift einer Kaution NETTO: Soll Bank-Sachkonto / Haben 1650 (BA 049, festgeschrieben, kein Personenkonto-Bein,
+    kein Steuerschluessel) und legt die Zinsbewegung an; ``kapest_info`` ist ein Freitext-Hinweis zur Kapitalertragsteuer.
+
+    Nur Barkautionen mit Anlagekonto in Phase 'laufend'/'abrechnung'. Beleg: Kontoumsatz (Eingang; Betrag/Datum des Umsatzes) oder
+    Pflicht-``ohne_kontoumsatz_grund``. Die Verteilung eines Zins-Kontoumsatzes auf mehrere Kautionen: ``miet_kaution_zins_service``.
+    Sperrreihenfolge Objekt -> MietKaution -> Kontoumsatz. Schalter ``MIET_KAUTION_AKTIV``. Rueckgabe: die ``MietKautionBewegung``.
+    """
+    return _erfasse_bankbewegung(
+        'zins', kaution, betrag, datum, user, kontoumsatz, bank_sachkonto, ohne_kontoumsatz_grund, vorschau_hash, kapest_info,
+    )
+
+
+def vorschau_rueckzahlung(kaution, betrag=None, datum=None, *, kontoumsatz=None, bank_sachkonto=None,
+                          ohne_kontoumsatz_grund: str = '') -> dict:
+    """Vorschau einer Rueckzahlung (Soll 1650 / Haben Bank-Sachkonto, BA 057); schreibt nichts, keine Sperre, Schalter nicht geprueft."""
+    return _plane_bankbewegung(
+        'rueckzahlung', _lade_kaution_lesend(kaution), betrag, datum, _lade_kontoumsatz_lesend(kontoumsatz), bank_sachkonto,
+        ohne_kontoumsatz_grund,
+    ).als_dict()
+
+
+@transaction.atomic
+def erfasse_rueckzahlung(kaution, betrag, datum, user, *, kontoumsatz=None, bank_sachkonto=None, ohne_kontoumsatz_grund: str = '',
+                         vorschau_hash: Optional[str] = None):
+    """Bucht die Rueckzahlung der Kaution an den Mieter: Soll 1650 / Haben Bank-Sachkonto (BA 057, festgeschrieben, kein Personenkonto-
+    Bein, kein Steuerschluessel) und legt die Rueckzahlungsbewegung (negativ) an.
+
+    Betrag <= Bestand (unter Sperre), der Bestandsverlauf wird an keinem Datum negativ (Race: parallele Rueckzahlungen). Teil- und
+    Vollrueckzahlung. Phase 'laufend' oder 'abrechnung' ('abgeschlossen' nicht). Beleg: Kontoumsatz (Ausgang; Betrag/Datum des Umsatzes) oder
+    Pflicht-``ohne_kontoumsatz_grund``. Eine Vollrueckzahlung (Bestand 0) in Phase 'abrechnung' setzt die Phase automatisch auf
+    'abgeschlossen' (nie aus 'laufend' heraus). Schalter ``MIET_KAUTION_AKTIV``. Rueckgabe: die ``MietKautionBewegung``.
+    """
+    return _erfasse_bankbewegung(
+        'rueckzahlung', kaution, betrag, datum, user, kontoumsatz, bank_sachkonto, ohne_kontoumsatz_grund, vorschau_hash,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phasen
+# ---------------------------------------------------------------------------
+
+PHASEN_UEBERGAENGE = {('laufend', 'abrechnung'), ('abrechnung', 'laufend'), ('abrechnung', 'abgeschlossen')}
+
+
+def _schliesse_nach_vollrueckzahlung(k) -> None:
+    """Vollrueckzahlung (Bestand 0) in der Abrechnungsphase: Phase automatisch 'abgeschlossen' (nur aus 'abrechnung' heraus)."""
+    if k.phase == 'abrechnung' and bestand_am(k) == 0:
+        k.phase = 'abgeschlossen'
+        k.save(update_fields=['phase'])
+
+
+def phasen_hinweise(kaution) -> list:
+    """Hinweise zur Phase (nur lesend; Liste von ``{'code', 'text'}``): Vorschlag der Abrechnungsphase bei beendetem/auslaufendem
+    Vertrag, Warnung bei beendetem Vertrag mit Bestand."""
+    mv = kaution.mietvertrag
+    hinweise = []
+    if kaution.phase == 'laufend':
+        beendet = mv.status == 'beendet' or (mv.ende is not None and mv.ende < _heute())
+        if beendet:
+            hinweise.append({
+                'code': 'abrechnung_vorschlagen',
+                'text': 'Das Mietverhältnis ist beendet: die Kaution in die Abrechnungsphase setzen (Voraussetzung für Verrechnung und Abschluss).',
+            })
+        if beendet and bestand_am(kaution) > 0:
+            hinweise.append({
+                'code': 'bestand_nach_vertragsende',
+                'text': f'Das Mietverhältnis ist beendet, die Kaution hat noch einen Bestand von {bestand_am(kaution)} €: '
+                        'Abrechnung und Rückzahlung veranlassen.',
+            })
+    return hinweise
+
+
+@transaction.atomic
+def wechsle_phase(kaution, ziel: str, user):
+    """Phasenwechsel als Nutzeraktion (Schalter ``MIET_KAUTION_AKTIV``; keine Buchung).
+
+    Erlaubt sind nur: ``laufend -> abrechnung`` (immer; ``phasen_hinweise`` warnt bei noch laufendem Vertrag), ``abrechnung -> laufend``
+    (NUR solange keine aktive Verrechnung/Rueckzahlung existiert: konservativ, eine Verrechnung/Rueckzahlung vorher stornieren) und
+    ``abrechnung -> abgeschlossen`` (NUR bei Bestand 0; ueblicherweise schliesst die Vollrueckzahlung automatisch). ``abgeschlossen``
+    ist endgueltig (ein Storno einer Verrechnung/Rueckzahlung oeffnet die Phase wieder auf 'abrechnung', weil der Bestand dann wieder
+    > 0 ist). Der Wechsel wird nicht protokolliert (keine Buchung). Rueckgabe: die ``MietKaution``.
+    """
+    from apps.buchhaltung.models import MietKautionBewegung
+
+    pruefe_schalter()
+    if user is None:
+        raise ValidationError('Für den Phasenwechsel ist ein Benutzer erforderlich.')
+    if ziel not in dict(kaution.PHASE_CHOICES):
+        raise ValidationError(f'Unbekannte Phase „{ziel}“.')
+    _sperre_objekt(_objekt_id_der_kaution(kaution.pk))
+    k = _sperre_kaution(kaution.pk)
+    if k.phase == 'abgeschlossen':
+        raise ValidationError('Die Kaution ist abgeschlossen; der Abschluss ist endgültig.')
+    if (k.phase, ziel) not in PHASEN_UEBERGAENGE:
+        raise ValidationError(f'Der Wechsel von „{k.get_phase_display()}“ nach „{dict(k.PHASE_CHOICES)[ziel]}“ ist nicht möglich.')
+    if ziel == 'laufend' and MietKautionBewegung.objects.filter(
+        kaution=k, typ__in=['verrechnung', 'rueckzahlung'], storniert_am__isnull=True,
+    ).exists():
+        raise ValidationError(
+            'Es gibt eine aktive Verrechnung oder Rückzahlung: die Rückkehr in das laufende Mietverhältnis ist nicht möglich '
+            '(zuerst die Bewegung stornieren).'
+        )
+    if ziel == 'abgeschlossen' and bestand_am(k) != 0:
+        raise ValidationError(f'Die Kaution hat noch einen Bestand von {bestand_am(k)} €: Abschluss erst bei Bestand 0 (Rückzahlung/Verrechnung).')
+    k.phase = ziel
+    k.save(update_fields=['phase'])
+    return k
+
+
+# ---------------------------------------------------------------------------
 # Storno
 # ---------------------------------------------------------------------------
 
@@ -933,40 +1271,45 @@ def _pruefe_storno_zu_original(kaution, original, betrag: Decimal) -> None:
         raise ValidationError('Der Betrag des Stornos muss dem negativen Betrag der stornierten Bewegung entsprechen.')
 
 
-@transaction.atomic
-def storniere_bewegung(bewegung, user, grund: str):
-    """Storniert eine Eingangs- oder Eroeffnungsbewegung: Gegenbuchungen (BA 098) zum Datum max(Original, heute), Konten strikt im
-    Wirtschaftsjahr dieses Datums (offen), Storno-Bewegung mit umgekehrtem Betrag, Original wird markiert (``storniert_am``).
+@dataclass
+class _StornoUmfang:
+    """Was ein Storno umfasst (ungesperrt gelesen, um in der richtigen Reihenfolge zu sperren)."""
+    objekt_id: object
+    kaution_ids: list           # sortiert (Sperrreihenfolge)
+    bewegung_ids: list          # die zu stornierenden Originale (Sammelzins: alle Zinsbewegungen des Kontoumsatzes)
+    kontoumsatz_id: object
+    personenkonto_id: object    # Partner-Zahlung (Verrechnung/Split), sonst None
 
-    Das Storno einer Eingangsbewegung korrigiert eine FEHLBUCHUNG bzw. FEHLZUORDNUNG (z. B. falscher Vertrag): der Kontoumsatz faellt auf
-    offen/erkannt zurueck (nicht 'storniert') und ist neu zuordenbar. Eine echte Rueckueberweisung an den Mieter ist KEIN Storno,
-    sondern eine Rueckzahlung (Stufe 4f-8b). ``grund`` ist Pflicht. Der Bestandsverlauf darf an keinem Datum negativ werden
-    (``ValidationError``). Bereits storniert/Storno-Bewegung selbst: ``MietKautionKonflikt``/``ValidationError``. Zinsen, Verrechnung
-    und Rueckzahlung sind in 4f-8a nicht stornierbar. Schalter ``MIET_KAUTION_AKTIV``. Rueckgabe: die Storno-Bewegung.
-    """
-    from apps.buchhaltung.models import Buchung, MietKautionBewegung
-    from apps.buchhaltung.services.miet_zahlung_service import _buchungsart, _konto_strikt, _offenes_wj
-    from apps.buchhaltung.services.ust_finanzamt_zahlung_service import _gib_kontoumsatz_frei
 
-    pruefe_schalter()
-    grund = _pflicht_grund(grund, 'das Storno')
-    if user is None:
-        raise ValidationError('Für das Storno ist ein Benutzer erforderlich.')
-    kaution_id, ku_id = MietKautionBewegung.objects.values_list('kaution_id', 'kontoumsatz_id').get(pk=bewegung.pk)
-    _sperre_objekt(_objekt_id_der_kaution(kaution_id))
-    k = _sperre_kaution(kaution_id)
-    ku = _sperre_kontoumsatz(ku_id) if ku_id else None
-    orig = MietKautionBewegung.objects.select_for_update(of=('self',)).get(pk=bewegung.pk)
+def _storno_umfang(bewegung_id) -> _StornoUmfang:
+    """Zinsbewegungen eines gemeinsamen Kontoumsatzes (Sammelverteilung) werden nur gemeinsam storniert; Eingang mit Mietanteil
+    (Split) und Verrechnung haben eine Partner-Zahlung. Alles andere: genau die eine Bewegung."""
+    from apps.buchhaltung.models import MietKaution, MietKautionBewegung, MietZahlung
 
-    if orig.typ == 'storno':
-        raise ValidationError('Ein Storno kann nicht storniert werden — die Bewegung bei Bedarf neu erfassen.')
-    if orig.typ not in ('eingang', 'eroeffnung'):
-        raise ValidationError('Diese Bewegung kann in Stufe 4f-8a nicht storniert werden (nur Eingang und Eröffnungsbestand).')
-    if orig.storniert_am is not None:
-        raise MietKautionKonflikt('Die Bewegung ist bereits storniert.')
-    datum = max(orig.datum, _heute())
-    wj = _offenes_wj(k.objekt, datum, 'das Storno vom')
-    _pruefe_verlauf_nie_negativ(k, [(datum, -orig.betrag)], 'Das Storno')
+    b = MietKautionBewegung.objects.values(
+        'kaution_id', 'typ', 'kontoumsatz_id', 'split_miet_zahlung_id', 'miet_zahlung_id', 'storniert_am',
+    ).get(pk=bewegung_id)
+    bewegung_ids = [bewegung_id]
+    if b['typ'] == 'zins' and b['kontoumsatz_id'] and b['storniert_am'] is None:
+        bewegung_ids = list(
+            MietKautionBewegung.objects.filter(kontoumsatz_id=b['kontoumsatz_id'], typ='zins', storniert_am__isnull=True)
+            .order_by('pk').values_list('pk', flat=True)
+        )
+    kaution_ids = sorted(set(MietKautionBewegung.objects.filter(pk__in=bewegung_ids).values_list('kaution_id', flat=True)), key=str)
+    objekte = set(MietKaution.objects.filter(pk__in=kaution_ids).values_list('objekt_id', flat=True))
+    partner = b['miet_zahlung_id'] or b['split_miet_zahlung_id']
+    pk_id = MietZahlung.objects.values_list('personenkonto_id', flat=True).get(pk=partner) if partner else None
+    return _StornoUmfang(
+        objekt_id=next(iter(objekte)), kaution_ids=kaution_ids, bewegung_ids=sorted(bewegung_ids, key=str),
+        kontoumsatz_id=b['kontoumsatz_id'] if b['typ'] != 'storno' else None, personenkonto_id=pk_id,
+    )
+
+
+def _spiegle_buchungen(k, orig, storno, wj, user, datum, ba):
+    """Gegenbuchungen (BA 098) zu allen noch nicht gegengebuchten Buchungen der Bewegung ``orig`` (Konten strikt im Wirtschaftsjahr ``wj``);
+    jede traegt ``miet_kaution_bewegung`` = Storno-Bewegung. Rueckgabe: die Originalbuchungen."""
+    from apps.buchhaltung.models import Buchung
+    from apps.buchhaltung.services.miet_zahlung_service import _konto_strikt
 
     originale = list(
         Buchung.objects.filter(miet_kaution_bewegung=orig, storno_von__isnull=True, stornobuchungen__isnull=True)
@@ -976,22 +1319,114 @@ def storniere_bewegung(bewegung, user, grund: str):
     def spiegel(konto):
         return None if konto is None else _konto_strikt(wj, konto.kontonummer, konto.kontoname)
 
-    gegen_konten = [(spiegel(o.haben_konto), spiegel(o.soll_konto)) for o in originale]     # vor dem Schreiben: fehlt ein Konto, nichts passiert
-    ba = _buchungsart(BA_STORNO)
-    _pruefe_storno_zu_original(k, orig, -orig.betrag)
-    storno = MietKautionBewegung.objects.create(
-        kaution=k, typ='storno', betrag=-orig.betrag, datum=datum, storno_von=orig, grund=grund, erstellt_von=user,
-    )
+    gegen_konten = [(spiegel(o.haben_konto), spiegel(o.soll_konto)) for o in originale]   # vor dem Schreiben: fehlt ein Konto, nichts passiert
     for o, (soll, haben) in zip(originale, gegen_konten):
         _legt_buchung_an(
             k, storno, wj, user, o.betrag, soll, haben, ba, f'Storno: {o.buchungstext}', o.belegnr, datum,
             verwendungszweck=o.verwendungszweck, storno_von=o,
         )
+    return originale
+
+
+MSG_VERRECHNUNG_OHNE_ZAHLUNG = (
+    'Diese Verrechnung hat keine zugehörige Mietzahlung (inkonsistenter Datenstand, Abstimmung K3): sie kann nicht automatisch storniert '
+    'werden. Bitte den Administrator verständigen; es wurde nichts geändert.'
+)
+
+
+def _storniere_eine(k, orig, user, grund: str, datum: date, wj, ba):
+    """Storniert EINE gesperrte Bewegung: Storno-Bewegung + Gegenbuchungen; Verrechnung ueber ``storniere_miet_zahlung`` (Kopf-Gegenbuchung
+    mit Storno-Bewegung, Zuordnungen/OP zurueck), Split-Eingang zusaetzlich der Mietanteil. Rueckgabe: (Storno-Bewegung, Originalbuchungen)."""
+    from apps.buchhaltung.models import MietKautionBewegung, MietZahlung
+    from apps.buchhaltung.services.miet_zahlung_service import storniere_miet_zahlung
+
+    _pruefe_storno_zu_original(k, orig, -orig.betrag)
+    if orig.typ == 'verrechnung' and orig.miet_zahlung_id is None:
+        raise MietKautionKonflikt(MSG_VERRECHNUNG_OHNE_ZAHLUNG)
+    storno = MietKautionBewegung.objects.create(
+        kaution=k, typ='storno', betrag=-orig.betrag, datum=datum, storno_von=orig, grund=grund, erstellt_von=user,
+    )
+    if orig.typ == 'verrechnung':
+        zahlung = MietZahlung.objects.get(pk=orig.miet_zahlung_id)
+        storniere_miet_zahlung(zahlung, grund, user, kaution_storno_bewegung=storno)
+        originale = []
+    else:
+        originale = _spiegle_buchungen(k, orig, storno, wj, user, datum, ba)
+        if orig.split_miet_zahlung_id:
+            partner = MietZahlung.objects.get(pk=orig.split_miet_zahlung_id)
+            if partner.status != 'aktiv':
+                raise MietKautionKonflikt('Der Mietanteil dieser aufgeteilten Überweisung ist bereits storniert.')
+            storniere_miet_zahlung(partner, grund, user, kaution_storno_bewegung=storno)
     MietKautionBewegung.objects.filter(pk=orig.pk).update(storniert_am=timezone.now())
+    return storno, originale
+
+
+def _oeffne_phase_nach_storno(k) -> None:
+    """Ein Storno kann den Bestand einer abgeschlossenen Kaution wieder auf > 0 bringen: dann zurueck in die Abrechnungsphase."""
+    if k.phase == 'abgeschlossen' and bestand_am(k) > 0:
+        k.phase = 'abrechnung'
+        k.save(update_fields=['phase'])
+
+
+@transaction.atomic
+def storniere_bewegung(bewegung, user, grund: str):
+    """Storniert eine Bewegung: Gegenbuchungen (BA 098) zum Datum max(Original, heute), Konten strikt im Wirtschaftsjahr dieses Datums
+    (offen), Storno-Bewegung mit umgekehrtem Betrag, Original wird markiert (``storniert_am``).
+
+    Alle Typen ausser 'storno' sind stornierbar:
+
+    * Eingang/Eroeffnung/Zins/Rueckzahlung: Gegenbuchung; ein verknuepfter Kontoumsatz faellt auf offen/erkannt zurueck (nicht 'storniert').
+      Das Storno des Eingangs korrigiert eine FEHLBUCHUNG bzw. FEHLZUORDNUNG; eine echte Rueckueberweisung an den Mieter ist eine Rueckzahlung.
+    * Zins aus einer SAMMELVERTEILUNG (mehrere Zinsbewegungen am selben Kontoumsatz): die ganze Verteilung wird atomar gemeinsam storniert
+      (der Bestand keiner beteiligten Kaution darf dadurch negativ werden).
+    * Verrechnung: atomar ``storniere_miet_zahlung`` (Zuordnungen, Mietsaldo/OP, Ist-Erloes-/USt-Teilbuchungen, Kopfbuchung) plus Bewegungsstorno.
+    * Eingang einer aufgeteilten Ueberweisung (Split): der Mietanteil wird atomar mit storniert (beide Teile nur gemeinsam).
+
+    ``grund`` ist Pflicht. Der Bestandsverlauf darf an keinem Datum negativ werden (``ValidationError``). Bereits storniert:
+    ``MietKautionKonflikt``. Wird dadurch der Bestand einer ``abgeschlossenen`` Kaution wieder positiv, geht sie zurueck auf 'abrechnung'.
+    Schalter ``MIET_KAUTION_AKTIV``. Sperrreihenfolge: Objekt -> MietKaution(en, nach ID) -> Personenkonto (Verrechnung/Split) -> Kontoumsatz
+    -> Bewegungen. Rueckgabe: die (erste) Storno-Bewegung.
+    """
+    from apps.buchhaltung.models import MietKautionBewegung
+    from apps.buchhaltung.services.miet_zahlung_service import _buchungsart, _offenes_wj, _sperre_personenkonto
+    from apps.buchhaltung.services.ust_finanzamt_zahlung_service import _gib_kontoumsatz_frei
+
+    pruefe_schalter()
+    grund = _pflicht_grund(grund, 'das Storno')
+    if user is None:
+        raise ValidationError('Für das Storno ist ein Benutzer erforderlich.')
+    umfang = _storno_umfang(bewegung.pk)
+    _sperre_objekt(umfang.objekt_id)
+    kautionen = {kid: _sperre_kaution(kid) for kid in umfang.kaution_ids}
+    if umfang.personenkonto_id:
+        _sperre_personenkonto(umfang.personenkonto_id)
+    ku = _sperre_kontoumsatz(umfang.kontoumsatz_id) if umfang.kontoumsatz_id else None
+    originale = list(MietKautionBewegung.objects.select_for_update(of=('self',)).filter(pk__in=umfang.bewegung_ids).order_by('pk'))
+
+    heute = _heute()
+    for orig in originale:
+        if orig.typ == 'storno':
+            raise ValidationError('Ein Storno kann nicht storniert werden — die Bewegung bei Bedarf neu erfassen.')
+        if orig.storniert_am is not None:
+            raise MietKautionKonflikt('Die Bewegung ist bereits storniert.')
+        datum = max(orig.datum, heute)
+        _offenes_wj(kautionen[orig.kaution_id].objekt, datum, 'das Storno vom')
+        _pruefe_verlauf_nie_negativ(kautionen[orig.kaution_id], [(datum, -orig.betrag)], 'Das Storno')
+
+    ba = _buchungsart(BA_STORNO)
+    stornos, buchungen = [], []
+    for orig in originale:
+        datum = max(orig.datum, heute)
+        wj = _offenes_wj(kautionen[orig.kaution_id].objekt, datum, 'das Storno vom')
+        storno, orig_buchungen = _storniere_eine(kautionen[orig.kaution_id], orig, user, grund, datum, wj, ba)
+        stornos.append(storno)
+        buchungen += orig_buchungen
     if ku is not None:
-        for o in originale:
-            _gib_kontoumsatz_frei(ku, o.pk)
-    return storno
+        for b in buchungen:
+            _gib_kontoumsatz_frei(ku, b.pk)
+    for k in kautionen.values():
+        _oeffne_phase_nach_storno(k)
+    return stornos[0]
 
 
 # ---------------------------------------------------------------------------
@@ -1029,6 +1464,8 @@ def abstimmung_miet_kautionen(objekt) -> dict:
 
     * **K1 (Fehler)**: Hauptbuch 1650 ueber ALLE Wirtschaftsjahre des Objekts (Haben - Soll, inkl. Gegenbuchungen) = Summe der
       Nebenbuch-Bestaende. ``status`` 'ok' oder 'fehler'; ``abweichung`` = Hauptbuch - Nebenbuch (muss 0 sein).
+    * **K3 (Fehler)**: keine aktive Verrechnung ohne ``miet_zahlung`` (Verrechnung und Mietzahlung entstehen atomar; ein Rest waere ein
+      inkonsistenter Datenstand, der sich nicht stornieren laesst). ``anzahl`` = Zahl der betroffenen Bewegungen.
     * **K2 (Hinweis)**: Bestand der Barkautionen vs. kumulierter Saldo (Soll - Haben, alle Wirtschaftsjahre) der Anlage-Sachkonten der
       Kautionen. 'nicht_pruefbar' ohne Anlage-Sachkonto; sonst 'ok' oder 'hinweis'. Kein Sachkonten-Saldovortrag: der Saldo ist nur
       aussagekraeftig, wenn die Bankbewegungen seit Einfuehrung vollstaendig gebucht sind. Es zaehlen nur Barkautionen, deren
@@ -1049,6 +1486,9 @@ def abstimmung_miet_kautionen(objekt) -> dict:
     nebenbuch = summe(MietKautionBewegung.objects.filter(kaution__objekt=objekt))
     abweichung = hauptbuch - nebenbuch
 
+    verwaiste = MietKautionBewegung.objects.filter(
+        kaution__objekt=objekt, typ='verrechnung', miet_zahlung__isnull=True, storniert_am__isnull=True,
+    ).count()
     kautionen = list(MietKaution.objects.filter(objekt=objekt).select_related('anlage_bank_sachkonto'))
     nummern = sorted({k.anlage_bank_sachkonto.kontonummer for k in kautionen if k.anlage_bank_sachkonto_id})
     # nur Barkautionen, deren Anlagekonto in den geprueften Kontonummern liegt (sonst verfaelscht jede Kaution ohne Anlagekonto K2)
@@ -1077,6 +1517,10 @@ def abstimmung_miet_kautionen(objekt) -> dict:
             'status': 'ok' if abweichung == 0 else 'fehler',
             'text': 'Hauptbuch 1650 (alle Wirtschaftsjahre) = Summe der Kautionsbestände (Nebenbuch).',
         },
+        'k3': {
+            'anzahl': verwaiste, 'status': 'ok' if verwaiste == 0 else 'fehler',
+            'text': 'Jede aktive Verrechnung hat eine zugehörige Mietzahlung.',
+        },
         'k2': {
             'bar_bestand': bar_bestand, 'kautionsbank_konten': nummern, 'kautionsbank_saldo': bank_saldo,
             'abweichung': k2_abweichung, 'status': k2_status,
@@ -1092,7 +1536,7 @@ def abstimmung_miet_kautionen(objekt) -> dict:
 
 CSV_KOPF = [
     'Vertragsnummer', 'Mieter', 'Einheit', 'Mietbeginn', 'Mietende', 'Wohnraum', 'Anlageart', 'IBAN', 'Institut',
-    'Phase', 'Soll', 'Bestand zum Stichtag', 'Offen', 'Zahlstatus', 'Ratenrückstand',
+    'Phase', 'Soll', 'Bestand zum Stichtag', 'Offen', 'Zahlstatus', 'Ratenrückstand', 'Zinsen kumuliert',
 ]
 
 
@@ -1101,14 +1545,40 @@ def _ratenrueckstand(kaution, stichtag: date, bestand: Decimal) -> Decimal:
     return max(_NULL, faellig - bestand)
 
 
+def _zinsen_je_kaution(objekt, stichtag: date) -> dict:
+    """Kumulierte Zinsen je Kaution bis zum Stichtag (Zinsbewegungen abzueglich deren Storno-Bewegungen, nach Bewegungsdatum)."""
+    from django.db.models import Q
+
+    from apps.buchhaltung.models import MietKautionBewegung
+
+    zeilen = MietKautionBewegung.objects.filter(
+        Q(typ='zins') | Q(typ='storno', storno_von__typ='zins'), kaution__objekt=objekt, datum__lte=stichtag,
+    ).values('kaution_id').annotate(s=Sum('betrag'))
+    return {z['kaution_id']: z['s'] for z in zeilen}
+
+
+def zinsen_kumuliert(kaution, stichtag: Optional[date] = None) -> Decimal:
+    """Kumulierte Zinsen einer Kaution (Zinsbewegungen abzueglich deren Storno-Bewegungen), optional bis zum Stichtag (nach Bewegungsdatum)."""
+    from django.db.models import Q
+
+    from apps.buchhaltung.models import MietKautionBewegung
+
+    qs = MietKautionBewegung.objects.filter(Q(typ='zins') | Q(typ='storno', storno_von__typ='zins'), kaution=kaution)
+    if stichtag is not None:
+        qs = qs.filter(datum__lte=stichtag)
+    return qs.aggregate(s=Sum('betrag'))['s'] or _NULL
+
+
 def kautionsliste(objekt, stichtag: date) -> dict:
     """Kautionsliste des Objekts zum Stichtag (Bestand per ``bestand_am``): je Kaution Vertrag, Mieter, Soll, Bestand, Offen,
-    Zahlstatus, Anlage, Phase, Ratenrueckstand (nur Anzeige, nicht mahnbar). Dazu Summen. Nur lesend."""
+    Zahlstatus, Anlage, Phase, Ratenrueckstand (nur Anzeige, nicht mahnbar), kumulierte Zinsen (netto gutgeschrieben, nach Storno).
+    Dazu Summen. Nur lesend."""
     from apps.buchhaltung.models import MietKaution
 
     stichtag = _datum(stichtag, 'stichtag')
     zeilen = []
-    summen = {'soll': _NULL, 'bestand': _NULL, 'offen': _NULL, 'rueckstand': _NULL}
+    summen = {'soll': _NULL, 'bestand': _NULL, 'offen': _NULL, 'rueckstand': _NULL, 'zinsen': _NULL}
+    zinsen = _zinsen_je_kaution(objekt, stichtag)
     qs = (
         MietKaution.objects.filter(objekt=objekt)
         .select_related('mietvertrag__mieter', 'mietvertrag__einheit', 'anlage_bank_sachkonto')
@@ -1124,8 +1594,9 @@ def kautionsliste(objekt, stichtag: date) -> dict:
             'einheit_nr': mv.einheit.einheit_nr, 'mietbeginn': mv.beginn, 'mietende': mv.ende, 'wohnraum': k.wohnraum,
             'anlageart': k.anlageart, 'anlage_iban': k.anlage_iban, 'anlage_institut': k.anlage_institut, 'phase': k.phase,
             'soll_betrag': k.soll_betrag, 'bestand': bestand, 'offen': offen, 'zahlstatus': zahlstatus(k.soll_betrag, bestand),
-            'ratenrueckstand': rueckstand,
+            'ratenrueckstand': rueckstand, 'zinsen_kumuliert': zinsen.get(k.pk, _NULL),
         })
+        summen['zinsen'] += zinsen.get(k.pk, _NULL)
         summen['soll'] += k.soll_betrag
         summen['bestand'] += bestand
         summen['offen'] += offen
@@ -1147,8 +1618,8 @@ def kautionsliste_csv(liste: dict) -> str:
             z['vertragsnummer'], z['mieter_name'], z['einheit_nr'], z['mietbeginn'].strftime('%d.%m.%Y'),
             z['mietende'].strftime('%d.%m.%Y') if z['mietende'] else '', 'ja' if z['wohnraum'] else 'nein', z['anlageart'],
             z['anlage_iban'], z['anlage_institut'], z['phase'], _komma(z['soll_betrag']), _komma(z['bestand']),
-            _komma(z['offen']), z['zahlstatus'], _komma(z['ratenrueckstand']),
+            _komma(z['offen']), z['zahlstatus'], _komma(z['ratenrueckstand']), _komma(z['zinsen_kumuliert']),
         ])
     s = liste['summen']
-    w.writerow(['Summe', '', '', '', '', '', '', '', '', '', _komma(s['soll']), _komma(s['bestand']), _komma(s['offen']), '', _komma(s['rueckstand'])])
+    w.writerow(['Summe', '', '', '', '', '', '', '', '', '', _komma(s['soll']), _komma(s['bestand']), _komma(s['offen']), '', _komma(s['rueckstand']), _komma(s['zinsen'])])
     return ausgabe.getvalue()

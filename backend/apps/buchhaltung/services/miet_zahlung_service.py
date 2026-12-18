@@ -18,7 +18,7 @@ Aufbau (eine Funktion = eine Aufgabe):
 
 Buchungslogik (Design Stufe 4, C/D)
 -----------------------------------
-Kopfbuchung (immer): Soll Bank / Haben None, ``personenkonto`` gesetzt, BA 020, Betrag = gesamter
+Kopfbuchung (immer): Soll Bank / Haben None, ``personenkonto`` gesetzt, BA 020 (Verrechnung der Kaution: Soll 1650, BA 058), Betrag = gesamter
 Eingang inklusive Guthaben, Belegnummer ``MZ-JJJJ-NNNNNN``. Bei Methode 'soll' gibt es darueber
 hinaus KEINE Hauptbuchung (die Erloese stehen schon aus der Sollstellung); der Nebenbuch-Anteil
 liegt in ``MietZahlungZuordnung``. Bei Methode 'ist' je Zuordnung Teilbuchungen "Personenkonto an
@@ -30,9 +30,10 @@ Sollstellung dreht damit nie Zahlungsbuchungen. Ueberzahlung / Zahlung ohne offe
 der Rest bleibt Guthaben an der Zahlung (kein Zuordnungssatz, nie BA 900, keine USt; J2-Default:
 USt erst bei Verrechnung).
 
-Sperrreihenfolge in allen schreibenden Funktionen (kein Deadlock):
-Personenkonto -> Kontoumsatz -> Zahlung -> MietSollstellungen (faellig_am, periode, opos_nr, id)
--> Positionen; alles in ``transaction.atomic``.
+Sperrreihenfolge in allen schreibenden Funktionen (kein Deadlock; seit 4f-8b MIT Objekt zuerst):
+Objekt (FOR NO KEY UPDATE, wegen der Belegnummernvergabe) -> [MietKaution, nur Kautions-Pfade] -> Personenkonto -> Kontoumsatz -> Zahlung
+-> MietSollstellungen (faellig_am, periode, opos_nr, id) -> Positionen; alles in ``transaction.atomic``. ``erfasse_miet_zahlung`` und
+der Lastschriftlauf sperren das Objekt ausdruecklich vor dem Personenkonto; die uebrigen Pfade siehe Bericht zu 4f-8b (Analyse).
 """
 from __future__ import annotations
 
@@ -53,9 +54,16 @@ from apps.buchhaltung.services.miet_sollstellung_service import (
 )
 
 BA_EINGANG = '020'
+BA_KAUTION_VERRECHNUNG = '058'  # KAUT-VERR: Kopfbuchung einer Verrechnung/eines Einbehalts der Mietkaution (Stufe 4f-8b)
 KONTO_LASTSCHRIFT = '13650'     # Forderungen aus Lastschrift (Kopf der Lastschrift-Zahlung)
+KONTO_KAUTION = '1650'
 MSG_QUELLE_KAUTION_8B = (
-    'Die Zahlungsquelle „Kaution“ (Verrechnung/Einbehalt) kommt erst in Stufe 4f-8b und ist hier noch nicht möglich.'
+    'Die Zahlungsquelle „Kaution“ (Verrechnung/Einbehalt, Stufe 4f-8b) ist nur über den Kautions-Service möglich '
+    '(Mietkaution → Verrechnung), nicht als freie Mietzahlung.'
+)
+MSG_ZAHLUNG_NUR_UEBER_KAUTION = (
+    'Diese Zahlung gehört zu einer Mietkaution (Verrechnung/Einbehalt bzw. Aufteilung einer Überweisung in Kaution und Miete) und '
+    'kann nur über die Mietkaution storniert bzw. geändert werden (Bewegung stornieren).'
 )
 TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
 TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
@@ -209,6 +217,20 @@ def _buchungsart(nr: str):
 # Sperren (Reihenfolge siehe Modul-Docstring)
 # ---------------------------------------------------------------------------
 
+def _sperre_objekt_vor_personenkonto(personenkonto_id) -> None:
+    """Sperrt die Objektzeile des Mieterkontos (FOR NO KEY UPDATE) VOR dem Personenkonto (Stufe 4f-8b).
+
+    Gemeinsame Sperrreihenfolge mit dem Kautions-Service: Objekt -> MietKaution -> Personenkonto -> Kontoumsatz -> Sollstellungen.
+    Die Belegnummernvergabe (``naechste_zahlungsbelegnr``) sperrt die Objektzeile ohnehin bis zum Transaktionsende; sie spaeter
+    zu sperren (nach dem Personenkonto) wuerde gegen eine Kautions-Verrechnung (Objekt, dann Personenkonto) einen Deadlock ergeben.
+    """
+    from apps.konten.models import Personenkonto
+    from apps.objekte.models import Objekt
+
+    objekt_id = Personenkonto.objects.values_list('objekt_id', flat=True).get(pk=personenkonto_id)
+    Objekt.objects.select_for_update(no_key=True).get(pk=objekt_id)
+
+
 def _sperre_personenkonto(personenkonto_id):
     from apps.konten.models import Personenkonto
 
@@ -224,17 +246,19 @@ def _sperre_kontoumsatz(kontoumsatz_id):
     return Kontoumsatz.objects.select_for_update().get(pk=kontoumsatz_id)
 
 
-def _sperre_sollstellungen(mietvertrag_id, ids=None) -> list:
+def _sperre_sollstellungen(mietvertrag_id, ids=None, sperren: bool = True) -> list:
     """Nicht stornierte Sollstellungen des Vertrags, in Sperr-Reihenfolge (faellig_am, periode, opos_nr, id).
 
     Nur BEKANNTE Typen (Schluessel von ``TILGUNGSSTUFE_JE_TYP``): ein unbekannter Typ wird nie gesperrt, nie getilgt und loest nie
-    einen KeyError aus (Stufe 4f-8a: Typfilter; fuer alle bestehenden Typen verhaltensneutral).
+    einen KeyError aus (Stufe 4f-8a: Typfilter; fuer alle bestehenden Typen verhaltensneutral). ``sperren=False``: nur lesen (Vorschau).
     """
     from apps.buchhaltung.models import MietSollstellung
 
-    qs = MietSollstellung.objects.select_for_update(of=('self',)).filter(
+    qs = MietSollstellung.objects.filter(
         mietvertrag_id=mietvertrag_id, storniert_am__isnull=True, typ__in=list(TILGUNGSSTUFE_JE_TYP),
     )
+    if sperren:
+        qs = qs.select_for_update(of=('self',))
     if ids is not None:
         qs = qs.filter(pk__in=ids)
     return list(qs.order_by('faellig_am', 'periode', 'opos_nr', 'id'))
@@ -330,6 +354,12 @@ def _vortrag_vor_stichtag(ss, datum: date) -> bool:
     return bool(ss.vortrag_ust_behandlung) and ss.faellig_am > datum
 
 
+def lese_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
+    """Wie ``_lade_zielmenge``, aber OHNE Sperre und ohne Positionen: die Sollstellungen in Tilgungsreihenfolge (Vorschau der Kaution-
+    Verrechnung). Gleiche Auswahlregeln und Fehler wie ``_lade_zielmenge``."""
+    return _waehle_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag, sperren=False)[0]
+
+
 def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
     """Sperrt Sollstellungen + Positionen und liefert [(Sollstellung, [Positionen])] in Tilgungsreihenfolge.
 
@@ -341,12 +371,22 @@ def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
     automatischer Zielmenge nicht enthalten (der Betrag bleibt fuer die uebrigen Posten bzw. wird Guthaben), bei
     expliziter Auswahl ein Fehler. Steuerfreie Vortraege sind davon nicht betroffen.
     """
+    sollstellungen, _ids = _waehle_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag, sperren=True)
+    positionen = _sperre_positionen(sollstellungen)
+    return [
+        (ss, sorted(positionen[ss.id], key=_position_sortierung))
+        for ss in sollstellungen
+    ]
+
+
+def _waehle_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date, sperren: bool) -> tuple:
+    """(Sollstellungen in Tilgungsreihenfolge, ids): Auswahl und Pruefung der Zielmenge (mit ``sperren`` unter Zeilensperre)."""
     from apps.buchhaltung.models import MietSollstellung
 
     ids = None
     if sollstellungs_ids:
         ids = {_uuid(i, 'sollstellungs_ids') for i in sollstellungs_ids}
-    sollstellungen = _sperre_sollstellungen(mietvertrag_id, ids)
+    sollstellungen = _sperre_sollstellungen(mietvertrag_id, ids, sperren=sperren)
     if ids is not None:
         gefunden = {ss.id for ss in sollstellungen}
         fehlend = ids - gefunden
@@ -374,12 +414,8 @@ def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
             ss for ss in sollstellungen if ss.ist_betrag < ss.summe_brutto and not _vortrag_vor_stichtag(ss, stichtag)
         ]
 
-    positionen = _sperre_positionen(sollstellungen)
     sollstellungen.sort(key=lambda ss: _sollstellung_sortierung(ss, stichtag))
-    return [
-        (ss, sorted(positionen[ss.id], key=_position_sortierung))
-        for ss in sollstellungen
-    ]
+    return sollstellungen, ids
 
 
 # ---------------------------------------------------------------------------
@@ -545,11 +581,35 @@ def _offener_status(ku) -> str:
     return 'importiert'
 
 
+def _pruefe_kaution_quelle(quelle: str, kaution_bewegung, bank_sachkonto) -> None:
+    """``quelle='kaution'`` nur mit vorab angelegter Verrechnungsbewegung und Konto 1650; ``kaution_bewegung`` nur bei dieser Quelle."""
+    if quelle != 'kaution':
+        if kaution_bewegung is not None:
+            raise ValidationError('Eine Kautionsbewegung ist nur bei der Zahlungsquelle „Kaution“ zulässig.')
+        return
+    if (
+        kaution_bewegung is None or kaution_bewegung.typ != 'verrechnung' or kaution_bewegung.miet_zahlung_id is not None
+        or bank_sachkonto is None or bank_sachkonto.kontonummer != KONTO_KAUTION
+    ):
+        raise ValidationError(MSG_QUELLE_KAUTION_8B)
+
+
+def _pruefe_kaution_bewegung_passt(pk, kaution_bewegung, betrag: Decimal, zahlungsdatum: date) -> None:
+    """Die Verrechnungsbewegung muss zur Zahlung passen: Kaution desselben Mietvertrags wie das Mieterkonto, Betrag = -Zahlungsbetrag,
+    Datum = Zahlungsdatum (sonst 400; Schutz vor falsch verdrahteten Aufrufen)."""
+    if kaution_bewegung.kaution.mietvertrag_id != pk.mietvertrag_id:
+        raise ValidationError('Die Kautionsbewegung gehört nicht zum Mietvertrag des Mieterkontos.')
+    if kaution_bewegung.betrag != -betrag:
+        raise ValidationError('Der Betrag der Verrechnungsbewegung muss dem negativen Zahlungsbetrag entsprechen.')
+    if kaution_bewegung.datum != zahlungsdatum:
+        raise ValidationError('Das Datum der Verrechnungsbewegung muss dem Zahlungsdatum entsprechen.')
+
+
 @transaction.atomic
 def erfasse_miet_zahlung(
     personenkonto, bank_sachkonto, betrag, zahlungsdatum, user, buchungstext: str = '',
     sollstellungs_ids=None, idempotenz_schluessel=None, kontoumsatz=None,
-    quelle: str = 'manuell', lastschrift_lauf=None, sepa_mandat=None,
+    quelle: str = 'manuell', lastschrift_lauf=None, sepa_mandat=None, kaution_bewegung=None,
 ):
     """Erfasst einen Geldeingang eines Mieters und tilgt dessen offene Sollstellungen.
 
@@ -566,6 +626,17 @@ def erfasse_miet_zahlung(
     gesetzt. Nicht zugeordneter Rest ist Guthaben (``MietZahlung.guthaben``), nie BA 900.
     ``sepa_mandat``: optional, das Mandat einer Lastschrift (Grundlage der FRST/RCUR-Ableitung).
 
+    ``quelle='kaution'`` (Stufe 4f-8b, Verrechnung/Einbehalt der Mietkaution) ist NUR ueber den Kautions-Service moeglich: er
+    uebergibt die vorab angelegte ``kaution_bewegung`` (typ 'verrechnung'). ``bank_sachkonto`` ist dann das Konto 1650; die Kopfbuchung
+    lautet Soll 1650 / Haben Personenkonto (``personenkonto=pk``, ``haben_konto=None``, wie jede Zahlungs-Kopfbuchung mit Bank -> 1650) mit
+    BA 058, ohne Steuerschluessel, und traegt ``miet_kaution_bewegung``. Das Netz in ``Buchung.save`` erlaubt das Personenkonto an einer
+    1650-Buchung NUR fuer genau diese Verrechnungs-Kopfbuchung (und deren Storno-Gegenbuchung). Tilgung, Ist-Erloes- und USt-Teilbuchungen
+    sind die normale Engine. Ohne
+    ``kaution_bewegung`` (oder mit einer anderen Quelle) wird ``quelle='kaution'`` abgelehnt.
+
+    Sperrreihenfolge: Objekt -> Personenkonto -> Kontoumsatz -> Sollstellungen (der Kautions-Service haelt Objekt und MietKaution
+    schon vorher).
+
     Rueckgabe: die ``MietZahlung``. Jede Verletzung ist ein ``ValidationError`` und hinterlaesst
     nichts (atomar).
     """
@@ -578,17 +649,18 @@ def erfasse_miet_zahlung(
         raise ValidationError('Für die Zahlung ist ein Benutzer erforderlich.')
     if quelle not in dict(MietZahlung.QUELLE_CHOICES):
         raise ValidationError(f'Unbekannte Quelle „{quelle}“.')
-    if quelle == 'kaution':
-        # Stufe 4f-8a: Die Quelle 'kaution' (Verrechnung/Einbehalt ueber Konto 1650) ist nur fuer 4f-8b vorbereitet; ausserhalb des
-        # Kautionsservices nicht erreichbar. Die Zulassung von 1650 in _pruefe_bank_nicht_ust_verrechnungskonto bleibt Vorbereitung.
-        raise ValidationError(MSG_QUELLE_KAUTION_8B)
+    _pruefe_kaution_quelle(quelle, kaution_bewegung, bank_sachkonto)
+    ist_kaution = quelle == 'kaution'
     if betrag <= 0:
         raise ValidationError('Der Zahlungsbetrag muss größer als 0 sein.')
 
-    # 1. Sperre: Personenkonto
+    # 0. Sperre: Objekt (vor dem Personenkonto, siehe ``_sperre_objekt_vor_personenkonto``); 1. Sperre: Personenkonto
+    _sperre_objekt_vor_personenkonto(personenkonto.pk)
     pk = _sperre_personenkonto(personenkonto.pk)
     if not pk.ist_mieterkonto or pk.mietvertrag_id is None:
         raise ValidationError('Mietzahlungen gibt es nur für Mieterkonten mit Mietvertrag.')
+    if ist_kaution:
+        _pruefe_kaution_bewegung_passt(pk, kaution_bewegung, betrag, zahlungsdatum)
 
     if schluessel is not None:
         vorhanden = MietZahlung.objects.filter(idempotenz_schluessel=schluessel).first()
@@ -618,11 +690,13 @@ def erfasse_miet_zahlung(
     from apps.buchhaltung.services.zahlungsbeleg_service import naechste_zahlungsbelegnr
     belegnr = naechste_zahlungsbelegnr(objekt, zahlungsdatum.year)
     kopf = Buchung.objects.create(
-        objekt=objekt, buchungsart=_buchungsart(BA_EINGANG), betrag=betrag,
-        soll_konto=bank, haben_konto=None, personenkonto=pk,
+        objekt=objekt, buchungsart=_buchungsart(BA_KAUTION_VERRECHNUNG if ist_kaution else BA_EINGANG), betrag=betrag,
+        soll_konto=bank, haben_konto=None,
+        personenkonto=pk,       # Haben-Bein = Mieterkonto (Engine-Konvention); bei der Verrechnung ist ``bank`` das Konto 1650 (enge Ausnahme im Netz)
         belegnr=belegnr, buchungsdatum=zahlungsdatum, belegdatum=zahlungsdatum,
-        buchungstext=buchungstext or 'Mietzahlung', wirtschaftsjahr=wj,
+        buchungstext=buchungstext or ('Verrechnung Mietkaution' if ist_kaution else 'Mietzahlung'), wirtschaftsjahr=wj,
         status='festgeschrieben', erstellt_von=user,
+        miet_kaution_bewegung=kaution_bewegung if ist_kaution else None,
     )
     zahlung = MietZahlung.objects.create(
         objekt=objekt, personenkonto=pk, mietvertrag=pk.mietvertrag, buchung=kopf,
@@ -648,7 +722,7 @@ def erfasse_miet_zahlung(
 # ---------------------------------------------------------------------------
 
 def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_bank=None,
-                            text_praefix: str = 'Storno'):
+                            text_praefix: str = 'Storno', kaution_storno_bewegung=None):
     """Gegenbuchung je noch nicht gegengebuchtem Original der Zahlung (Beine vertauscht).
 
     ``mit_kopf=False`` laesst die Kopfbuchung aus (Zuordnung aufheben). BA 098, ``storno_von`` =
@@ -656,6 +730,8 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_ban
     Datum = max(Original, heute) im offenen WJ dieses Datums, Konten strikt in diesem WJ.
     ``kopf_bank`` (nur Ruecklastschrift): Haben-Bein der Kopf-Gegenbuchung ist dieses Bank-Konto
     (strikt im WJ des Buchungsdatums) statt des Soll-Kontos des Originals (13650).
+    ``kaution_storno_bewegung`` (nur Storno einer Kautions-Verrechnung): die Storno-Bewegung, die jede Gegenbuchung eines Originals mit
+    ``miet_kaution_bewegung`` (die 1650-Kopfbuchung) tragen muss (Netz in ``Buchung.save``); ohne sie bricht der Storno ab.
     Liefert die Gegenbuchung des Kopfes (oder None).
     """
     from apps.buchhaltung.models import Buchung
@@ -673,6 +749,8 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_ban
             continue
         datum = max(orig.buchungsdatum, heute)
         wj = _offenes_wj(zahlung.objekt, datum, 'das Storno vom')
+        if orig.miet_kaution_bewegung_id and kaution_storno_bewegung is None:
+            raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
 
         def spiegel(konto):
             if konto is None:
@@ -692,6 +770,7 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_ban
             wirtschaftsjahr=wj, status='festgeschrieben', erstellt_von=user,
             storno_von=orig, miet_zahlung=zahlung,
             steuer_kz=orig.steuer_kz, ust_satz=orig.ust_satz,
+            miet_kaution_bewegung=kaution_storno_bewegung if orig.miet_kaution_bewegung_id else None,
         )
         if ist_kopf:
             kopf_gegen = gegen
@@ -761,8 +840,17 @@ def _pflicht_grund(grund) -> str:
     return grund
 
 
+def _gehoert_zur_kaution(z) -> bool:
+    """True bei einer Kautions-Verrechnung (quelle 'kaution') oder dem Mietanteil einer aufgeteilten Ueberweisung (4f-8b)."""
+    from apps.buchhaltung.models import MietKautionBewegung
+
+    return z.quelle == 'kaution' or MietKautionBewegung.objects.filter(
+        split_miet_zahlung=z, storniert_am__isnull=True,
+    ).exists()
+
+
 @transaction.atomic
-def storniere_miet_zahlung(zahlung, grund: str, user):
+def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung=None):
     """Storniert eine aktive Mietzahlung vollstaendig.
 
     Alle aktiven Zuordnungen (auch Guthaben-Verrechnungen) werden storniert und die Caches
@@ -774,14 +862,19 @@ def storniere_miet_zahlung(zahlung, grund: str, user):
 
     ``grund`` ist Pflicht; nur Zahlungen mit Status 'aktiv'. Die Sollstellungen bleiben bestehen
     (danach ggf. stornierbar). Rueckgabe: die stornierte ``MietZahlung``.
+
+    Eine Zahlung, die zu einer Mietkaution gehoert (Verrechnung quelle 'kaution' oder Mietanteil einer aufgeteilten Ueberweisung),
+    storniert nur der Kautions-Service und uebergibt dabei die Storno-Bewegung (``kaution_storno_bewegung``); sonst Fehler.
     """
     grund = _pflicht_grund(grund)
     z, ku = _sperre_zahlung(zahlung)
     if z.status != 'aktiv':
         raise ValidationError('Nur aktive Mietzahlungen können storniert werden.')
+    if kaution_storno_bewegung is None and _gehoert_zur_kaution(z):
+        raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
 
     _drehe_zuordnungen_zurueck(z, grund, user)
-    kopf_gegen = _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=True)
+    kopf_gegen = _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=True, kaution_storno_bewegung=kaution_storno_bewegung)
 
     z.status = 'storniert'
     z.storniert_am = timezone.now()
@@ -817,6 +910,8 @@ def hebe_zuordnung_auf(zahlung, grund: str, user):
     z, _ku = _sperre_zahlung(zahlung)
     if z.status != 'aktiv':
         raise ValidationError('Nur bei aktiven Mietzahlungen kann die Zuordnung aufgehoben werden.')
+    if z.quelle == 'kaution':
+        raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
     if _drehe_zuordnungen_zurueck(z, grund, user) == 0:
         raise ValidationError('Die Zahlung hat keine aktive Zuordnung.')
     _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=False)
@@ -1047,6 +1142,8 @@ def verrechne_guthaben(zahlung, user, verrechnungsdatum: Optional[date] = None, 
     z, _ku = _sperre_zahlung(zahlung)
     if z.status != 'aktiv':
         raise ValidationError('Nur aktive Mietzahlungen können verrechnet werden.')
+    if z.quelle == 'kaution':
+        raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
     guthaben = z.betrag - z.betrag_zugeordnet
     if guthaben <= 0:
         raise ValidationError('Die Zahlung hat kein Guthaben.')

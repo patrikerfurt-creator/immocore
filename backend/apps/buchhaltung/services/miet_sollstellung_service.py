@@ -506,9 +506,11 @@ def legt_miet_sollstellung_an(mietvertrag, periode: date, user=None, lauf=None):
     if user is None:
         raise ValidationError('Für die Sollstellung ist ein Benutzer (Ersteller) erforderlich.')
 
-    # Zeilensperre auf dem Vertrag: serialisiert parallele Anlagen und liefert den frischen Stand.
+    # Zeilensperre auf dem Vertrag: serialisiert parallele Anlagen und liefert den frischen Stand. FOR NO KEY UPDATE (Stufe 4f-8b):
+    # ein volles FOR UPDATE blockiert die Fremdschluessel-Zugriffe (FOR KEY SHARE) einer parallelen Zahlung auf den Vertrag, waehrend
+    # diese Anlage ihrerseits auf das von der Zahlung gesperrte Personenkonto wartet -> Deadlock (im Mehr-Thread-Test nachgewiesen).
     mietvertrag = (
-        Mietvertrag.objects.select_for_update(of=('self',))
+        Mietvertrag.objects.select_for_update(of=('self',), no_key=True)
         .select_related('einheit__objekt').get(pk=mietvertrag.pk)
     )
     plan = plane_miet_sollstellung(mietvertrag, periode)
@@ -770,7 +772,13 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenfor
     nicht als Zahlung (siehe ``personenkonto_service``). Rueckgabe: die stornierte Sollstellung.
     """
     from apps.buchhaltung.models import MietSollstellung
+    from apps.konten.models import Personenkonto
 
+    # Sperrreihenfolge (Stufe 4f-8b, per Mehr-Thread-Test belegt): Personenkonto VOR der Sollstellung wie in ``erfasse_miet_zahlung``.
+    # Sonst haelt der Storno die Sollstellung und wartet beim Schreiben der Gegenbuchungen (Fremdschluessel) auf das Personenkonto,
+    # das eine parallele Zahlung haelt, waehrend diese auf die Sollstellung wartet -> Deadlock.
+    pk_id = MietSollstellung.objects.values_list('personenkonto_id', flat=True).get(pk=sollstellung.pk)
+    Personenkonto.objects.select_for_update(of=('self',)).get(pk=pk_id)
     ss = MietSollstellung.objects.select_for_update().get(pk=sollstellung.pk)
     if ss.storniert_am is not None:
         raise ValidationError('Die Sollstellung ist bereits storniert.')

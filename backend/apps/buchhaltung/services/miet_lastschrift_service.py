@@ -422,6 +422,9 @@ def erstelle_miet_lastschriftlauf(objekt, einzugsdatum, user, mietvertrag_ids=No
     ids = _normalisiere_vertrag_ids(objekt, mietvertrag_ids)
     wj = _offenes_wj(objekt, einzugsdatum, 'der Einzug vom')
 
+    # Sperrreihenfolge (Stufe 4f-8b): Objektzeile VOR den Personenkonten (wie ``erfasse_miet_zahlung`` und der Kautions-Service).
+    from apps.objekte.models import Objekt
+    Objekt.objects.select_for_update(no_key=True).get(pk=objekt.pk)
     # Vorabsperre der Personenkonten, danach die endgueltige Ermittlung (Reste unter Sperre).
     vorab, _om, _ag = _ermittle(objekt, einzugsdatum, ids)
     _sperre_personenkonten(vorab)
