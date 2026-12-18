@@ -11,6 +11,7 @@ import { Badge } from '../../components/ui/Badge'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
+import { MietAutobuchungKarte } from './MietAutobuchungKarte'
 import {
   BundeslandSelect, VermieterUnternehmerEingabe, bundeslandAnzeige,
   BUNDESLAND_MAHNWESEN_HINWEIS,
@@ -1486,6 +1487,9 @@ export function ObjektDetail() {
 
       {/* ── Mahnwesen (objektspezifische Mahn-Konfiguration) ──────── */}
       <MahnEinstellungSection objektId={id!} />
+
+      {/* ── Auto-Buchung Mieter (nur ZH/SEV, Stufe 4f-9c) ─────────── */}
+      {istMietobjekt && <MietAutobuchungKarte objektId={id!} />}
 
       {/* ── Mitarbeiter-Zuordnung ─────────────────────────────────── */}
       <MitarbeiterZuordnungSection objektId={id!} />

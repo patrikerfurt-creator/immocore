@@ -36,6 +36,9 @@ export interface Mietvertrag {
   kuendigungsverzicht_bis: string | null
   /** Stufe 4d: Verbraucher/Unternehmer (Mahnwesen); null = noch nicht gepflegt. Optional für ältere Antworten/Mocks. */
   schuldner_typ?: SchuldnerTyp | null
+  /** Stufe 4f-9: Opt-out von der Auto-Buchung Mieterzahlungen (Grund nur bei Ausschluss). Optional für ältere Antworten/Mocks. */
+  autobuchung_ausgeschlossen?: boolean
+  autobuchung_ausgeschlossen_grund?: string
   staffeln: Mietstaffel[]
   /** Read-only, nicht blockierend. */
   warnungen: string[]
@@ -83,6 +86,9 @@ export interface MietvertragPayload extends MietvertragFelderPayload {
   status?: MietvertragStatus
   /** Stufe 4d: nur senden, wenn gewählt/geändert (null = Angabe zurücknehmen). */
   schuldner_typ?: SchuldnerTyp | null
+  /** Stufe 4f-9: nur senden, wenn geändert (Anlegen: nur bei Ausschluss). Bei Ausschluss ist der Grund Pflicht (Formular). */
+  autobuchung_ausgeschlossen?: boolean
+  autobuchung_ausgeschlossen_grund?: string
 }
 
 export interface MietvertragWarnungenPayload {

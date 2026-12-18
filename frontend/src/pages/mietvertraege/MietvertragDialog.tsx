@@ -6,9 +6,11 @@ import {
 import { Button } from '../../components/ui/Button'
 import { MietvertragFelder } from './MietvertragFelder'
 import { MietKautionStammdaten, useHatMietKaution } from './MietKautionStammdaten'
+import { MietvertragAutobuchung } from './MietvertragAutobuchung'
 import { PersonAuswahl } from './PersonAuswahl'
 import { SchuldnerTypFeld, schuldnerTypVorschlag } from './SchuldnerTypFeld'
 import { fehlerTexte } from './mietvertragFormular'
+import { ausschlussAusVertrag, baueAusschlussPayload, pruefeAusschluss } from './mietAutobuchungFormular'
 import {
   baueFelderPayload, leereFelderWerte, trenneFehler, werteAusMietvertrag,
   type MietvertragFelderWerte,
@@ -58,6 +60,8 @@ export function MietvertragDialog({
   const [schuldnerTyp, setSchuldnerTyp] = useState<SchuldnerTyp | ''>(
     () => (vertrag ? (vertrag.schuldner_typ ?? '') : (vorschlag ?? '')),
   )
+  // Stufe 4f-9: Opt-out von der Auto-Buchung (Grund ist im Formular Pflicht).
+  const [ausschluss, setAusschluss] = useState(() => ausschlussAusVertrag(vertrag))
   const [feldFehler, setFeldFehler] = useState<Record<string, unknown>>({})
   const [kopfFehler, setKopfFehler] = useState<string[]>([])
   const [gespeichert, setGespeichert] = useState<Mietvertrag | null>(null)
@@ -85,6 +89,8 @@ export function MietvertragDialog({
     if (!mieterId) kopf.push('Bitte einen Mieter wählen.')
     if (!werte.beginn) lokal.beginn = 'Bitte den Vertragsbeginn angeben.'
     if (!werte.kaltmiete.trim()) lokal.kaltmiete = 'Bitte die Kaltmiete (Anfangsmiete) angeben.'
+    const ausschlussFehler = pruefeAusschluss(ausschluss)
+    if (ausschlussFehler) lokal.autobuchung_ausgeschlossen_grund = ausschlussFehler
     if (status !== 'aktiv' && !werte.ende) lokal.ende = 'Bei Status „gekündigt“ oder „beendet“ ist ein Vertragsende Pflicht.'
     setFeldFehler(lokal)
     setKopfFehler(kopf)
@@ -99,6 +105,7 @@ export function MietvertragDialog({
     if (bearbeiten ? schuldnerTyp !== (vertrag?.schuldner_typ ?? '') : schuldnerTyp !== '') {
       payload.schuldner_typ = schuldnerTyp || null
     }
+    Object.assign(payload, baueAusschlussPayload(ausschluss, vertrag))
     mutation.mutate(payload)
   }
 
@@ -187,6 +194,9 @@ export function MietvertragDialog({
 
               <SchuldnerTypFeld value={schuldnerTyp} onChange={setSchuldnerTyp} vorschlag={vorschlag}
                 fehler={fehlerTexte(feldFehler.schuldner_typ)} />
+
+              <MietvertragAutobuchung value={ausschluss} onChange={setAusschluss}
+                fehler={[...fehlerTexte(feldFehler.autobuchung_ausgeschlossen), ...fehlerTexte(feldFehler.autobuchung_ausgeschlossen_grund)]} />
             </div>
 
             <div className="flex justify-end gap-2 px-5 py-3 border-t">

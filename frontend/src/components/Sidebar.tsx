@@ -4,9 +4,15 @@ import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '../stores/auth'
 import { useObjektStore } from '../stores/objekt'
 import { objekteApi } from '../api/objekte'
+import { mietAutobuchungApi } from '../api/mietAutobuchung'
+import { badgeText, zaehlerWert } from '../pages/buchhaltung/mietAutobuchung'
 
 /** `nurMietobjekt`: nur bei ZH/SEV-Objekten (oder noch nicht gewähltem Objekt) im Menü; bei einem gewählten WEG-Objekt ausgeblendet. */
-type NavItemDef = { to: string; label: string; icon: string; objektAware?: boolean; nurMietobjekt?: boolean }
+type NavItemDef = {
+  to: string; label: string; icon: string; objektAware?: boolean; nurMietobjekt?: boolean
+  /** Zähler-Badge am Menüpunkt (Auto-Buchung Mieter: automatisch gebucht, noch nicht geprüft). */
+  badge?: 'autobuchung'
+}
 
 const stammdatenItems: NavItemDef[] = [
   { to: '/objekte',                        label: 'Objekte',            icon: '🏢' },
@@ -30,6 +36,7 @@ export const buchhaltungItems: NavItemDef[] = [
   { to: '/buchhaltung/ust-voranmeldung', label: 'USt-Voranmeldung', icon: '🏛️', objektAware: true },
   { to: '/buchhaltung/vorsteuer-aufteilung', label: 'Vorsteuer-Aufteilung', icon: '➗', objektAware: true },
   { to: '/buchhaltung/mietkautionen', label: 'Mietkautionen', icon: '🔐', objektAware: true, nurMietobjekt: true },
+  { to: '/buchhaltung/auto-buchung-mieter', label: 'Auto-Buchung Mieter', icon: '🤖', objektAware: true, nurMietobjekt: true, badge: 'autobuchung' },
   { to: '/buchhaltung/auto-pipeline', label: 'Auto-Pipeline',     icon: '🤖' },
   { to: '/buchhaltung/kontoauszug',    label: 'Kontoauszug',       icon: '📋', objektAware: true },
   { to: '/buchhaltung/ebanking',       label: 'E-Banking',         icon: '🏦', objektAware: true },
@@ -108,6 +115,27 @@ function resolvedTo(item: NavItemDef, selectedId: string | null) {
   return item.to
 }
 
+/** Zähler „automatisch gebucht, noch nicht geprüft“ (gewähltes Objekt, sonst alle); nichts bei 0 oder unbrauchbarer Antwort. */
+function AutobuchungBadge({ objektId }: { objektId: string | null }) {
+  const { data } = useQuery({
+    queryKey: ['miet-autobuchung', 'zaehler', objektId || 'alle'],
+    queryFn: () => mietAutobuchungApi.zaehler(objektId || undefined),
+    staleTime: 30_000,
+    refetchInterval: 120_000,
+    retry: false,
+  })
+  const text = badgeText(zaehlerWert(data))
+  if (!text) return null
+  return (
+    <span
+      className="ml-auto inline-flex items-center justify-center min-w-[1.25rem] px-1.5 rounded-full bg-amber-500 text-white text-xs"
+      data-testid="autobuchung-badge" title="Automatisch gebuchte Zahlungen warten auf Prüfung"
+    >
+      {text}
+    </span>
+  )
+}
+
 function SidebarLink({ item, selectedId, indent = false }: { item: NavItemDef; selectedId: string | null; indent?: boolean }) {
   const isEnd = item.to === '/' || item.to === '/buchhaltung'
   return (
@@ -124,6 +152,7 @@ function SidebarLink({ item, selectedId, indent = false }: { item: NavItemDef; s
     >
       <span className="text-base">{item.icon}</span>
       {item.label}
+      {item.badge === 'autobuchung' && <AutobuchungBadge objektId={selectedId} />}
     </NavLink>
   )
 }

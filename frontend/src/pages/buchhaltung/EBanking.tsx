@@ -17,6 +17,7 @@ import { MieterVorschlagBox } from './MieterVorschlagBox'
 import { EBankingMietKaution } from './EBankingMietKaution'
 import type { EBankingKautionBody } from './mietKaution'
 import { MietRuecklastschriftHinweise } from './MietRuecklastschriftHinweise'
+import { AutobuchungUmsatzHinweis, AutobuchungZaehlerBanner } from './EBankingAutobuchung'
 import { hatMieterVorschlag, vorgewaehltesMieterkonto } from './mieterVorschlag'
 import { UStFinanzamtAuswahl } from './UStFinanzamtAuswahl'
 import { EBANKING_GESPERRTE_KONTEN } from './kontoSperren'
@@ -330,6 +331,9 @@ export function DetailSlideOver({
               </div>
             </section>
           )}
+
+          {/* Auto-Buchung Mieter (Stufe 4f-9c): Entscheid zum Umsatz, nur bei Miet-Objekten und Zugängen */}
+          {istMietobjekt && istZugang && <AutobuchungUmsatzHinweis kontoumsatzId={buchung.id} objektId={objektId} />}
 
           {/* Erkanntes Gegenkonto (read-only) — bei Eingängen 13650 nur für Lastschriften zeigen */}
           {zeigeErkanntesGegenkonto && (
@@ -856,6 +860,7 @@ type TabKey = 'uebersicht' | 'buchungen' | 'verbucht' | 'camt054'
 
 export function EBanking() {
   const objektId    = useObjektStore(s => s.selectedId)
+  const objektTyp   = useObjektStore(s => s.selectedTyp)
   const setObjekt   = useObjektStore(s => s.setSelected)
   const [tab, setTab] = useState<TabKey>(objektId ? 'buchungen' : 'uebersicht')
   const [selected, setSelected] = useState<BankBuchung | null>(null)
@@ -1019,6 +1024,9 @@ export function EBanking() {
           </button>
         </div>
       )}
+
+      {/* Auto-Buchung Mieter: wartende Prüfungen (nur Miet-Objekte) */}
+      {objektId && istZhSev(objektTyp) && (tab === 'buchungen' || tab === 'verbucht') && <AutobuchungZaehlerBanner objektId={objektId} />}
 
       {scanMut.isError && (
         <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded text-sm text-red-700">
