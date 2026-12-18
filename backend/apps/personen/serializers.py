@@ -243,6 +243,7 @@ class MietvertragSerializer(serializers.ModelSerializer):
 
         self._pruefe_staffeln(attrs, merged, fehler)
         self._pruefe_staffel_sperre(attrs, fehler)
+        self._pruefe_kaution_sperre(attrs, fehler)
 
         if merged.ende is None and merged.einheit_id:
             andere = Mietvertrag.objects.filter(einheit_id=merged.einheit_id, ende__isnull=True)
@@ -260,6 +261,17 @@ class MietvertragSerializer(serializers.ModelSerializer):
         if fehler:
             raise serializers.ValidationError(fehler)
         return attrs
+
+    def _pruefe_kaution_sperre(self, attrs, fehler):
+        """Stufe 4f-8a: ``kaution`` ist ein Spiegel von ``MietKaution.soll_betrag``; mit vorhandener Mietkaution nicht mehr aenderbar."""
+        if self.instance is None or 'kaution' not in attrs or attrs['kaution'] == self.instance.kaution:
+            return
+        from apps.buchhaltung.models import MietKaution
+
+        if MietKaution.objects.filter(mietvertrag_id=self.instance.pk).exists():
+            fehler.setdefault('kaution', [
+                'Die Kaution wird über die Mietkaution geführt (Soll-Betrag) und kann hier nicht mehr geändert werden.'
+            ])
 
     def _pruefe_staffeln(self, attrs, merged, fehler):
         """Blockierende Staffelprüfung: Stufe nach Beginn, keine doppelten Stichtage.

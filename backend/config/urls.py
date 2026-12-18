@@ -45,7 +45,7 @@ def reset_testdaten(request):
         AutoLaufProtokoll, CamtImportLog, Kontoumsatz, BankImport,
         KreditorOP, SollstellungZahlung, OffenerPosten,
         MietZahlung, MietZahlungZuordnung, MietSollstellung, MietSollstellungPosition,
-        MietSollstellungslauf,
+        MietSollstellungslauf, MietKaution, MietKautionBewegung, MietKautionRate,
     )
     from apps.abrechnung_wp.models import Wirtschaftsplan
     from apps.rechnungen.models import Rechnung
@@ -71,6 +71,13 @@ def reset_testdaten(request):
         # MietSollstellungPosition → PROTECT → MietSollstellung; MietSollstellung → PROTECT → MietSollstellungslauf,
         #   MietZahlung (bezug_zahlung), Kontoumsatz (gebuehr_kontoumsatz), Mahnung (mahnung)
         counts['auto_lauf_protokolle'],    _ = AutoLaufProtokoll.objects.all().delete()
+        # Mietkaution (Stufe 4f-8a): Bewegung → PROTECT → Kontoumsatz / MietZahlung / Bewegung (storno_von); Buchung → PROTECT →
+        # Bewegung. Verweise loesen, Storno-Bewegungen zuerst (storno_von), dann Bewegungen, Raten, Kautionen (Vertraege bleiben).
+        Buchung.objects.filter(miet_kaution_bewegung__isnull=False).update(miet_kaution_bewegung=None)
+        MietKautionBewegung.objects.filter(typ='storno').delete()
+        counts['miet_kaution_bewegungen'], _ = MietKautionBewegung.objects.all().delete()
+        counts['miet_kaution_raten'],      _ = MietKautionRate.objects.all().delete()
+        counts['miet_kautionen'],          _ = MietKaution.objects.all().delete()
         # Mietmodelle vor Buchung / LastschriftLauf / Kontoumsatz (Mietvertraege, Personenkonten bleiben)
         counts['miet_zahlung_zuordnungen'], _ = MietZahlungZuordnung.objects.all().delete()
         Buchung.objects.filter(Q(miet_zahlung__isnull=False) | Q(miet_sollstellung__isnull=False)).update(

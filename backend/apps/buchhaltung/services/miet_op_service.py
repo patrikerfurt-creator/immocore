@@ -40,6 +40,7 @@ def offene_posten_miete(objekt, stichtag: date, nur_ueberfaellig: bool = False) 
     qs = (
         MietSollstellung.objects.filter(
             objekt=objekt, storniert_am__isnull=True, ist_betrag__lt=F('summe_brutto'),
+            typ__in=[kuerzel for kuerzel, _text in MietSollstellung.TYP_CHOICES],    # nur bekannte Typen (Stufe 4f-8a)
         )
         .select_related('mietvertrag__mieter', 'mietvertrag__einheit')
         .order_by('mietvertrag__vertragsnummer', 'faellig_am', 'periode', 'opos_nr')

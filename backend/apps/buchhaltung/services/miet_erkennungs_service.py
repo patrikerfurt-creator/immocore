@@ -245,6 +245,25 @@ def ist_mieter_iban(ku) -> bool:
     )
 
 
+def mietvertrag_ids_zur_iban(ku) -> set:
+    """IDs der Mietvertraege des Umsatz-Objekts, deren Mieter die Auftraggeber-IBAN gehoert (Person.ibans oder aktives Mandat).
+
+    Gleiche Trefferlogik wie ``ist_mieter_iban``, liefert aber die Vertraege (Stufe 4f-8a: Kautionsrueckzahlung nie ueber eine
+    gelernte Regel). Leer, wenn keine IBAN/kein Objekt/keine Mieterkonten (WEG).
+    """
+    iban = normalisiere_iban(ku.auftraggeber_iban)
+    if not iban or not ku.objekt_id:
+        return set()
+    konten = _mieterkonten(ku.objekt_id, nur_aktiv=False)
+    if not konten:
+        return set()
+    mandate = _mandats_ibans(k.mietvertrag_id for k in konten)
+    return {
+        k.mietvertrag_id for k in konten
+        if iban in _person_ibans(k.mietvertrag.mieter) or iban in mandate.get(k.mietvertrag_id, set())
+    }
+
+
 # ---------------------------------------------------------------------------
 # Signale
 # ---------------------------------------------------------------------------

@@ -931,6 +931,7 @@ class RechnungViewSet(viewsets.ModelViewSet):
         from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
             pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
         )
+        from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_manuelle_buchung_nicht_auf_kautionskonto
         from django.core.exceptions import ValidationError as DjangoValidationError
 
         rechnung = self.get_object()
@@ -974,6 +975,8 @@ class RechnungViewSet(viewsets.ModelViewSet):
         # Stufe 5c-6a: das frei waehlbare Bankkonto darf in ZH/SEV-Objekten nie 1576/1780 sein
         try:
             pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(rechnung.objekt, bankkonto, None)
+            # Stufe 4f-8a: nie das Kautionskonto 1650 als Bankkonto des Abgangs (ZH/SEV)
+            pruefe_manuelle_buchung_nicht_auf_kautionskonto(rechnung.objekt, bankkonto, None)
         except DjangoValidationError as exc:
             return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 

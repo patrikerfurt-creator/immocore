@@ -436,6 +436,10 @@ def regel_anlegen_oder_aktualisieren(ku, gegenkonto, erstellt_aus: str, user):
     # Stufe 5a-2b (E7): 1776/1576/1780 in ZH/SEV (beide Richtungen) nie lernen.
     if ist_ust_verrechnungskonto_gesperrt(gegenkonto, ku.objekt_id):
         return None
+    # Stufe 4f-8a: Kautionskonto 1650 in ZH/SEV nie lernen.
+    from apps.buchhaltung.services.miet_kaution_sperre_service import ist_kautionskonto_gesperrt
+    if ist_kautionskonto_gesperrt(gegenkonto, ku.objekt_id):
+        return None
 
     iban_key = (ku.auftraggeber_iban or '').strip().replace(' ', '') or 'NO_IBAN'
     vz_hash  = verwendungszweck_hash(ku.verwendungszweck or '')
@@ -732,6 +736,19 @@ def fuehre_erkennung_aus(ku):
                 )
                 regel = None
 
+        # Stufe 4f-8a: eine bestehende Regel auf das Kautionskonto 1650 in ZH/SEV loest nie Vorschlag oder Auto-Buchung aus
+        # (beide Richtungen); sie wird uebersprungen, der Umsatz bleibt offen (Kaution nur ueber die Mietkaution).
+        if regel:
+            from apps.buchhaltung.services.miet_kaution_sperre_service import ist_kautionskonto_gesperrt
+            from apps.konten.services import konto_im_jahr as _konto_im_jahr_kaution
+            if ist_kautionskonto_gesperrt(
+                _konto_im_jahr_kaution(regel.gegenkonto, ku.buchungsdatum.year), ku.objekt_id,
+            ):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s auf Kautionskonto 1650 ignoriert (Umsatz %s).", regel.id, ku.pk,
+                )
+                regel = None
+
         # Mieter-Erloeskonten: Eingaenge duerfen nie ueber eine gelernte Regel dorthin laufen
         # (Riegel in verbuche()). Regel dann ueberspringen statt je Lauf einen Fehler zu loggen;
         # der Umsatz bleibt offen (spaetere Stufen / manuelle Zuordnung am Mieterkonto).
@@ -771,6 +788,18 @@ def fuehre_erkennung_aus(ku):
             ):
                 logger.info(
                     "E-Banking Stufe 2: Regel #%s bei moeglicher Mieter-Rueckbuchung verworfen (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
+        # Stufe 4f-8a (schliesst die Luecke fuer Kautionsrueckzahlungen): ein Ausgang an die IBAN eines Mieters, dessen Vertrag eine
+        # Mietkaution mit Bestand > 0 hat, oder mit dem Stichwort "kaution" im Verwendungszweck wird nie ueber eine gelernte Regel
+        # automatisch gebucht (Rueckzahlung nur ueber die Mietkaution, 4f-8b). Der Umsatz bleibt offen. Ohne Mieter (WEG) immer falsch.
+        if regel and ku.betrag < 0 and ku.objekt_id:
+            from apps.buchhaltung.services.miet_kaution_service import ausgang_betrifft_mietkaution
+            if ausgang_betrifft_mietkaution(ku):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s bei Ausgang an Mieter mit Kaution/Stichwort Kaution verworfen (Umsatz %s).",
                     regel.id, ku.pk,
                 )
                 regel = None
@@ -932,6 +961,13 @@ def fuehre_erkennung_aus(ku):
                 ki_begruendung = (
                     (ki_begruendung + ' — ') if ki_begruendung else ''
                 ) + 'Regel: USt-Konten (1776/1576/1780) werden nicht über Bankumsätze gebucht.'
+            # Stufe 4f-8a: kein KI-Vorschlag auf das Kautionskonto 1650 in ZH/SEV.
+            from apps.buchhaltung.services.miet_kaution_sperre_service import ist_kautionskonto_gesperrt
+            if ist_kautionskonto_gesperrt(ki_gegenkonto, ku.objekt_id):
+                ki_gegenkonto = None
+                ki_begruendung = (
+                    (ki_begruendung + ' — ') if ki_begruendung else ''
+                ) + 'Regel: Das Kautionskonto 1650 wird nicht über Bankumsätze gebucht.'
             ku.status                 = 'vorschlag'
             ku.erkannt_gegenkonto     = ki_gegenkonto
             ku.erkennungs_quelle      = 'ki'

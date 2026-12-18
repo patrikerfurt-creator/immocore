@@ -235,6 +235,16 @@ MIET_SALDOVORTRAG_UST_AKTIV = os.environ.get(
     'MIET_SALDOVORTRAG_UST_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Mietkaution ZH/SEV (§ 551 BGB, Stufe 4f-8): Solange False, lehnt jede SCHREIBENDE Funktion/jeder schreibende Endpunkt der
+# Mietkaution (Anlegen/Aendern, Eingang, Eroeffnungsbestand, Storno, E-Banking-Zweig 'mietkaution') mit einer klaren Meldung
+# (409) ab; lesende Endpunkte (Liste, Detail, Vorschauen, Abstimmung, Kautionsliste) bleiben offen. Der Riegel auf Konto 1650
+# (Buchung.save/bulk_create, E-Banking, Journal, ...) gilt UNABHAENGIG vom Schalter. Einschalten erst nach Anwalt/Steuerberater
+# (RA1/RA2, N-Fragen) und je Instanz separat. Gleiche Konvention wie MIET_SALDOVORTRAG_UST_AKTIV: nur per Umgebungsvariable
+# (.env), Default AUS.
+MIET_KAUTION_AKTIV = os.environ.get(
+    'MIET_KAUTION_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:

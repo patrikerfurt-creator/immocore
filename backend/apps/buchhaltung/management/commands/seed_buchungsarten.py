@@ -2,9 +2,12 @@
 Seed-Command: Legt die Buchungsarten (BA-Katalog, aktuell 38 Einträge) gemäß MODUL_BUCHHALTUNG.md an.
 Idempotent — vorhandene BAs werden übersprungen.
 """
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from apps.buchhaltung.models import Buchungsart
 
+
+# Mietkaution (Stufe 4f-8a): diese Nummern werden nie ueberschrieben (Konflikt = Abbruch, gleiches Kuerzel = unveraendert)
+KAUTION_BA = {'048': 'KAUT-EIN', '049': 'KAUT-ZINS', '057': 'KAUT-RZ', '058': 'KAUT-VERR', '059': 'KAUT-EB'}
 
 BA_KATALOG = [
     # nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage, umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp
@@ -34,6 +37,9 @@ BA_KATALOG = [
     ('046', 'UST-FA','Zahlung/Erstattung Finanzamt (USt)',          'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     # Jahresausgleich Vorsteuer-Aufteilung (Stufe 5c-4): Systembuchungsart, nur durch den Service erzeugbar
     ('047', 'VST-BER','Vorsteuerberichtigung § 15 Abs. 4 UStG',     'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    # Mietkaution ZH/SEV (Stufe 4f-8a): Systembuchungsarten, nur durch den Service erzeugbar
+    ('048', 'KAUT-EIN','Mietkaution Eingang',                       'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    ('049', 'KAUT-ZINS','Mietkaution Zinsen',                       'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('050', 'EING-K', 'Eingang Kreditor (Rechnungseingang)',         'ja',   True,  False, 'optional', True,  False, False, '', '',      'kreditor'),
     ('051', 'AUSG-K', 'Ausgang Kreditor (Zahlung)',                  'nein', False, False, 'gesperrt', False, False, False, '', '',      'kreditor'),
     ('052', 'GS-K',   'Kreditoren-Gutschrift',                       'nein', False, False, 'gesperrt', True,  False, False, '', '',      'kreditor'),
@@ -42,6 +48,9 @@ BA_KATALOG = [
     ('054', 'ZE-K',   'Zahlungseingang',                             'nein', False, False, 'gesperrt', False, False, False, '', '',      'kreditor'),
     ('055', 'ZA-K',   'Zahlungsausgang',                             'nein', False, False, 'gesperrt', False, False, False, '', '',      'kreditor'),
     ('056', 'AUSB-K', 'Ausbuchung offener Posten',                    'nein', False, False, 'gesperrt', False, False, False, '', '',      'kreditor'),
+    ('057', 'KAUT-RZ','Mietkaution Rückzahlung',                    'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    ('058', 'KAUT-VERR','Mietkaution Verrechnung/Einbehalt',        'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    ('059', 'KAUT-EB','Mietkaution Eröffnungsbestand',              'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('080', 'ARAP-B', 'ARAP-Bildung',                                'nein', False, False, 'gesperrt', True,  False, False, '', '',      'sachkonto'),
     ('081', 'ARAP-A', 'ARAP-Auflösung',                              'ja',   True,  False, 'optional', False, False, False, '', '',      'sachkonto'),
     ('082', 'PRAP-B', 'PRAP-Bildung',                                'nein', False, False, 'gesperrt', True,  False, False, '', '',      'sachkonto'),
@@ -84,9 +93,23 @@ class Command(BaseCommand):
         created = 0
         skipped = 0
 
+        # Mietkaution (Stufe 4f-8a): nichts Fremdes ueberschreiben — vorab pruefen, bei Konflikt Abbruch ohne Schreiben
+        for nr, kuerzel in KAUTION_BA.items():
+            vorhanden = Buchungsart.objects.filter(nr=nr).first()
+            if vorhanden is not None and vorhanden.kuerzel != kuerzel:
+                raise CommandError(
+                    f'Buchungsart-Nummer {nr} ist bereits mit dem Kürzel „{vorhanden.kuerzel}“ belegt (erwartet „{kuerzel}“ oder frei) '
+                    '— Abbruch, es wurde nichts geschrieben.'
+                )
+
         for row in BA_KATALOG:
             (nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage,
              umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp) = row
+
+            # Kautions-BA mit exakt unserem Kuerzel bleiben unveraendert (idempotent, kein Ueberschreiben)
+            if nr in KAUTION_BA and Buchungsart.objects.filter(nr=nr, kuerzel=kuerzel).exists():
+                skipped += 1
+                continue
 
             obj, was_created = Buchungsart.objects.update_or_create(
                 nr=nr,

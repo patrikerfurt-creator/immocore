@@ -24,6 +24,7 @@ from .views import (
     UStVoranmeldungViewSet,
     UStFinanzamtZahlungViewSet,
 )
+from .views_miet_kaution import MietKautionViewSet
 from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
 from .views_vorsteuer_schluessel import VorsteuerSchluesselViewSet
 from .views_wkz import (
@@ -63,6 +64,7 @@ router.register(r'miet-laeufe',             MietSollstellungslaufViewSet,      b
 router.register(r'miet-sollstellungen',     MietSollstellungViewSet,           basename='miet-sollstellungen')
 router.register(r'miet-saldovortraege',     MietSaldovortragViewSet,           basename='miet-saldovortraege')
 router.register(r'miet-zahlungen',          MietZahlungViewSet,                basename='miet-zahlungen')
+router.register(r'miet-kautionen',          MietKautionViewSet,                basename='miet-kautionen')
 router.register(r'ust-voranmeldungen',      UStVoranmeldungViewSet,            basename='ust-voranmeldungen')
 router.register(r'ust-finanzamt-zahlungen', UStFinanzamtZahlungViewSet,        basename='ust-finanzamt-zahlungen')
 router.register(r'vorsteuer-schluessel',    VorsteuerSchluesselViewSet,        basename='vorsteuer-schluessel')

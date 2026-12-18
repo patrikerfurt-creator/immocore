@@ -107,10 +107,12 @@ class BuchungQuerySet(models.QuerySet):
         from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
             pruefe_ust_zeitraum_offen, pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr,
         )
+        from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_kautionskonto_neuanlage
         objs = list(objs)
         for buchung in objs:
             pruefe_ust_zeitraum_offen(buchung)
             pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr(buchung)      # frueher Return ohne steuer_kz 'vorsteuer' (keine Abfrage)
+            pruefe_kautionskonto_neuanlage(buchung)                       # Netz Mietkaution (Stufe 4f-8a)
         return super().bulk_create(objs, *args, **kwargs)
 
 
@@ -232,6 +234,13 @@ class Buchung(models.Model):
         null=True, blank=True, related_name='buchungen',
         help_text='Gesetzt bei den Berichtigungsbuchungen eines Vorsteuer-Jahresausgleichs (Stufe 5c-4, inkl. Storno).',
     )
+    # Mietkaution ZH/SEV (Stufe 4f-8a): gesetzt auf allen Buchungen, die das Treuhandkonto 1650 einer Mietkaution bebuchen
+    # (Eingang, Eroeffnung, deren Storno-Gegenbuchungen). 1650-Buchungen tragen NIE ein Personenkonto-Bein.
+    miet_kaution_bewegung = models.ForeignKey(
+        'MietKautionBewegung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='buchungen',
+        help_text='Gesetzt bei den Buchungen einer Mietkaution-Bewegung (Konto 1650, inkl. Storno-Gegenbuchung).',
+    )
     erstellt_von = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='buchungen'
@@ -283,6 +292,13 @@ class Buchung(models.Model):
         if self._state.adding:
             from apps.buchhaltung.services.ust_voranmeldung_sperre_service import pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr
             pruefe_vorsteuerbuchung_nicht_im_ausgleichsjahr(self)
+            # Netz Mietkaution (Stufe 4f-8a): Konto 1650 in ZH/SEV nur mit Kaution-Bewegung (auch die Storno-Gegenbuchungen).
+            from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_kautionskonto_neuanlage
+            pruefe_kautionskonto_neuanlage(self)
+        else:
+            # Bestehende Buchung: ein Konto-Bein darf nicht NEU auf 1650 (ZH/SEV) umgehaengt werden (QuerySet.update bleibt Luecke).
+            from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_kautionskonto_aenderung
+            pruefe_kautionskonto_aenderung(self, update_fields)
         super().save(*args, **kwargs)
 
     def _konten_ins_buchungsjahr(self, felder=('soll_konto', 'haben_konto')):
@@ -2190,6 +2206,7 @@ class MietZahlung(models.Model):
         ('manuell',     'Manuell erfasst'),
         ('ebanking',    'E-Banking (Kontoumsatz)'),
         ('lastschrift', 'Lastschrift'),
+        ('kaution',     'Kaution (Verrechnung/Einbehalt, Konto 1650)'),
     ]
     STATUS_CHOICES = [
         ('aktiv',          'Aktiv'),
@@ -3350,3 +3367,186 @@ class VorsteuerAusgleichPosition(models.Model):
 
     def __str__(self):
         return f"{self.bewegung} {self.ust_satz} % | Δ {self.differenz} €"
+
+
+# ---------------------------------------------------------------------------
+# Mietkaution ZH/SEV (Stufe 4f-8a, § 551 BGB): eigenes Nebenbuch je Mietvertrag, Sammelkonto 1650 im Hauptbuch
+# ---------------------------------------------------------------------------
+
+class MietKaution(models.Model):
+    """Kaution eines Mietvertrags (Stammdaten, Soll-Betrag, Anlageform, Phase). Buchungen liegen in ``MietKautionBewegung``.
+
+    Kein Sollstellungstyp: die Kaution wird nie mit der Miete getilgt und taucht in keiner OP-/Mahnliste auf. Das Hauptbuch
+    fuehrt ein Sammelkonto 1650 je Objekt; massgeblich ist das Nebenbuch je Vertrag (Bestand = Summe der Bewegungen).
+    ``Mietvertrag.kaution`` ist ein Spiegel von ``soll_betrag`` (nach der Anlage per Serializer gesperrt).
+    Logik: ``services/miet_kaution_service``.
+    """
+    ANLAGEART_CHOICES = [
+        ('bar_treuhand_sammel', 'Barkaution, Sammel-Treuhandkonto'),
+        ('bar_einzelkonto',     'Barkaution, Einzelkonto'),
+        ('sparbuch_verpfaendet', 'Verpfändetes Sparbuch'),
+        ('buergschaft',         'Bürgschaft'),
+        ('kautionsversicherung', 'Kautionsversicherung'),
+        ('sonstige',            'Sonstige'),
+    ]
+    BAR_ANLAGEARTEN = ('bar_treuhand_sammel', 'bar_einzelkonto')       # nur diese sind buchungsrelevant (Konto 1650)
+    PHASE_CHOICES = [
+        ('laufend',      'Laufendes Mietverhältnis'),
+        ('abrechnung',   'Abrechnungsphase'),
+        ('abgeschlossen', 'Abgeschlossen'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    mietvertrag = models.OneToOneField('personen.Mietvertrag', on_delete=models.PROTECT, related_name='mietkaution')
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_kautionen',
+                               help_text='Denormalisiert (Objekt des Vertrags) fuer Sperre und Abstimmung.')
+    soll_betrag = models.DecimalField(max_digits=12, decimal_places=2, help_text='Vereinbarte Kaution (fuehrend; Spiegel in Mietvertrag.kaution).')
+    wohnraum = models.BooleanField(default=False, help_text='Wohnraummiete: § 551 BGB (Obergrenze, drei Raten, Anlagegebot).')
+    anlageart = models.CharField(max_length=25, choices=ANLAGEART_CHOICES, default='bar_treuhand_sammel')
+    anlage_bank_sachkonto = models.ForeignKey(
+        Konto, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Bank-Sachkonto der Anlage (z. B. 18100); wird ueber die Kontonummer in das Wirtschaftsjahr aufgeloest.',
+    )
+    anlage_iban = models.CharField(max_length=34, blank=True)
+    anlage_institut = models.CharField(max_length=120, blank=True)
+    anlage_kontonr_text = models.CharField(max_length=60, blank=True)
+    phase = models.CharField(max_length=15, choices=PHASE_CHOICES, default='laufend')
+    soll_aenderung_grund = models.TextField(
+        blank=True, help_text='Begruendung der letzten Aenderung des Soll-Betrags nach der ersten Bewegung (Pflicht).',
+    )
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Mietkaution'
+        verbose_name_plural = 'Mietkautionen'
+        ordering            = ['objekt_id', 'erstellt_am']
+        constraints = [
+            models.CheckConstraint(condition=Q(soll_betrag__gte=0), name='ck_miet_kaution_soll_nicht_negativ'),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'phase'], name='idx_miet_kaution_obj_phase'),
+        ]
+
+    def __str__(self):
+        return f"Mietkaution {self.mietvertrag_id} | Soll {self.soll_betrag} € [{self.phase}]"
+
+
+class MietKautionRate(models.Model):
+    """Vereinbarte Rate der Kaution (Faelligkeit nur zur Rueckstandsanzeige: nicht mahnbar, nicht per SEPA einziehbar)."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    kaution = models.ForeignKey(MietKaution, on_delete=models.PROTECT, related_name='raten')
+    nr = models.PositiveSmallIntegerField()
+    faellig_am = models.DateField()
+    betrag = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name        = 'Mietkaution-Rate'
+        verbose_name_plural = 'Mietkaution-Raten'
+        ordering            = ['kaution_id', 'nr']
+        constraints = [
+            models.UniqueConstraint(fields=['kaution', 'nr'], name='uniq_kautrate_kaution_nr'),
+            models.CheckConstraint(condition=Q(betrag__gt=0), name='ck_kautrate_betrag_positiv'),
+        ]
+
+    def __str__(self):
+        return f"Rate {self.nr} {self.faellig_am} | {self.betrag} €"
+
+
+class MietKautionBewegung(models.Model):
+    """Bewegung im Kautions-Nebenbuch (Bestand = Summe ``betrag`` ueber alle Bewegungen, nie negativ).
+
+    ``betrag`` traegt das Vorzeichen der Bestandswirkung: eingang/eroeffnung/zins positiv, verrechnung/rueckzahlung negativ,
+    storno das Gegenteil des stornierten Originals. In Stufe 4f-8a haben nur eingang, eroeffnung und storno einen Service-Pfad.
+    """
+    TYP_CHOICES = [
+        ('eingang',      'Eingang (Zahlung des Mieters)'),
+        ('eroeffnung',   'Eröffnungsbestand (Altübernahme)'),
+        ('zins',         'Zinsgutschrift'),
+        ('verrechnung',  'Verrechnung/Einbehalt'),
+        ('rueckzahlung', 'Rückzahlung an den Mieter'),
+        ('storno',       'Storno'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    kaution = models.ForeignKey(MietKaution, on_delete=models.PROTECT, related_name='bewegungen')
+    typ = models.CharField(max_length=15, choices=TYP_CHOICES)
+    betrag = models.DecimalField(max_digits=12, decimal_places=2, help_text='Mit Vorzeichen der Bestandswirkung.')
+    datum = models.DateField()
+    kontoumsatz = models.ForeignKey(
+        Kontoumsatz, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_kaution_bewegungen',
+    )
+    ohne_kontoumsatz_grund = models.TextField(blank=True, help_text='Pflicht bei einem Eingang ohne Kontoumsatz.')
+    miet_zahlung = models.ForeignKey(
+        MietZahlung, on_delete=models.PROTECT, null=True, blank=True, related_name='kaution_bewegungen',
+        help_text='Nur Verrechnung/Einbehalt (Stufe 4f-8b).',
+    )
+    storno_von = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='stornos',
+        help_text='Nur typ=storno: die stornierte Bewegung.',
+    )
+    storniert_am = models.DateTimeField(
+        null=True, blank=True, help_text='Marke am stornierten Original (der Betrag selbst bleibt unveraendert).',
+    )
+    grund = models.TextField(blank=True, help_text='Begruendung (Pflicht beim Storno).')
+    kapest_info = models.CharField(max_length=200, blank=True, help_text='Nur Zinsen (Stufe 4f-8b): Hinweis zur Kapitalertragsteuer.')
+    bestaetigt_am = models.DateTimeField(null=True, blank=True, help_text='Nur Eroeffnung: Zeitpunkt der Pflichtbestaetigung.')
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Mietkaution-Bewegung'
+        verbose_name_plural = 'Mietkaution-Bewegungen'
+        ordering            = ['kaution_id', 'datum', 'erstellt_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(typ__in=['eingang', 'eroeffnung', 'zins'], betrag__gt=0)
+                    | Q(typ__in=['verrechnung', 'rueckzahlung'], betrag__lt=0)
+                    | (Q(typ='storno') & ~Q(betrag=0))
+                ),
+                name='ck_kautbew_vorzeichen',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    (Q(typ='verrechnung') & Q(miet_zahlung__isnull=False))
+                    | (~Q(typ='verrechnung') & Q(miet_zahlung__isnull=True))
+                ),
+                name='ck_kautbew_verrechnung_mz',
+            ),
+            models.CheckConstraint(
+                condition=~Q(typ='eingang') | Q(kontoumsatz__isnull=False) | ~Q(ohne_kontoumsatz_grund=''),
+                name='ck_kautbew_eingang_beleg',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    (Q(typ='storno') & Q(storno_von__isnull=False))
+                    | (~Q(typ='storno') & Q(storno_von__isnull=True))
+                ),
+                name='ck_kautbew_storno_von',
+            ),
+            models.UniqueConstraint(
+                fields=['kaution'], condition=Q(typ='eroeffnung', storniert_am__isnull=True),
+                name='uniq_kautbew_eroeffnung_aktiv',
+            ),
+            models.UniqueConstraint(
+                fields=['storno_von'], condition=Q(storno_von__isnull=False),
+                name='uniq_kautbew_storno',
+            ),
+            # Ein Kontoumsatz gehoert hoechstens einer AKTIVEN (nicht stornierten) Kautionsbewegung; eine Storno-Bewegung traegt selbst
+            # nie einen Kontoumsatz (der Umsatz bleibt beim stornierten Original, das ``storniert_am`` gesetzt hat).
+            models.UniqueConstraint(
+                fields=['kontoumsatz'], condition=Q(kontoumsatz__isnull=False, storniert_am__isnull=True),
+                name='uniq_kautbew_kontoumsatz_aktiv',
+            ),
+            models.CheckConstraint(
+                condition=~Q(typ='storno') | Q(kontoumsatz__isnull=True),
+                name='ck_kautbew_storno_ohne_kontoumsatz',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['kaution', 'datum'], name='idx_kautbew_kaution_datum'),
+        ]
+
+    def __str__(self):
+        return f"Kaution {self.typ} {self.datum} | {self.betrag} €"

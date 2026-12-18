@@ -10,6 +10,7 @@ kontonummer;kontoname;abrechnungsart;direktes_buchen;verteilerschluessel;kontoar
 15900;Schwebende Eingangsrechnungen;;nein;;standard;nein;
 16000;Kasse;;ja;;standard;nein;
 18000;Bank 1;;nein;;standard;nein;
+18100;Kautionskonto (Treuhand);;nein;;standard;nein;
 19000;Aktive Rechnungsabgrenzung (Folgejahr);;ja;;standard;nein;
 39000;Passive Rechnungsabgrenzung (Vorjahr);;ja;;standard;nein;
 41500;Erlöse Miete;;nein;;standard;nein;

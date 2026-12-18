@@ -54,6 +54,9 @@ from apps.buchhaltung.services.miet_sollstellung_service import (
 
 BA_EINGANG = '020'
 KONTO_LASTSCHRIFT = '13650'     # Forderungen aus Lastschrift (Kopf der Lastschrift-Zahlung)
+MSG_QUELLE_KAUTION_8B = (
+    'Die Zahlungsquelle „Kaution“ (Verrechnung/Einbehalt) kommt erst in Stufe 4f-8b und ist hier noch nicht möglich.'
+)
 TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
 TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
 # § 367 Abs. 1 BGB: Kosten -> Zinsen -> Hauptforderung. Stufe je MietSollstellung.typ (Design 4d, M1).
@@ -138,13 +141,20 @@ def _uuid(wert, name: str) -> Optional[UUID]:
         raise ValidationError(f'{name}: keine gültige ID.')
 
 
-def _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto) -> None:
-    """Stufe 5c-6a: das uebergebene Bank-Sachkonto darf in ZH/SEV-Objekten nie 1576/1780 sein (wie die Journalbuchung)."""
+def _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto, quelle: str = 'manuell') -> None:
+    """Stufe 5c-6a: das uebergebene Bank-Sachkonto darf in ZH/SEV-Objekten nie 1576/1780 sein (wie die Journalbuchung).
+
+    Stufe 4f-8a: ebenso nie das Kautionskonto 1650 — ausser bei ``quelle='kaution'`` (Verrechnung/Einbehalt, Kopfkonto 1650
+    statt Bank; die Tilgungs-Engine bleibt dieselbe).
+    """
+    from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_manuelle_buchung_nicht_auf_kautionskonto
     from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
         pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
     )
 
     pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(objekt, bank_sachkonto, None)
+    if quelle != 'kaution':
+        pruefe_manuelle_buchung_nicht_auf_kautionskonto(objekt, bank_sachkonto, None)
 
 
 def _heute() -> date:
@@ -215,11 +225,15 @@ def _sperre_kontoumsatz(kontoumsatz_id):
 
 
 def _sperre_sollstellungen(mietvertrag_id, ids=None) -> list:
-    """Nicht stornierte Sollstellungen des Vertrags, in Sperr-Reihenfolge (faellig_am, periode, opos_nr, id)."""
+    """Nicht stornierte Sollstellungen des Vertrags, in Sperr-Reihenfolge (faellig_am, periode, opos_nr, id).
+
+    Nur BEKANNTE Typen (Schluessel von ``TILGUNGSSTUFE_JE_TYP``): ein unbekannter Typ wird nie gesperrt, nie getilgt und loest nie
+    einen KeyError aus (Stufe 4f-8a: Typfilter; fuer alle bestehenden Typen verhaltensneutral).
+    """
     from apps.buchhaltung.models import MietSollstellung
 
     qs = MietSollstellung.objects.select_for_update(of=('self',)).filter(
-        mietvertrag_id=mietvertrag_id, storniert_am__isnull=True,
+        mietvertrag_id=mietvertrag_id, storniert_am__isnull=True, typ__in=list(TILGUNGSSTUFE_JE_TYP),
     )
     if ids is not None:
         qs = qs.filter(pk__in=ids)
@@ -338,8 +352,12 @@ def _lade_zielmenge(mietvertrag_id, sollstellungs_ids, stichtag: date) -> list:
         fehlend = ids - gefunden
         if fehlend:
             for ss in MietSollstellung.objects.filter(pk__in=fehlend):
-                grund = ('ist storniert' if ss.storniert_am is not None
-                         else 'gehört nicht zu diesem Mietvertrag')
+                if ss.typ not in TILGUNGSSTUFE_JE_TYP:
+                    grund = f'hat den unbekannten Typ „{ss.typ}“ und kann nicht getilgt werden'
+                elif ss.storniert_am is not None:
+                    grund = 'ist storniert'
+                else:
+                    grund = 'gehört nicht zu diesem Mietvertrag'
                 raise SollstellungNichtZuordenbar(f'Sollstellung {ss.opos_nr} {grund}.')
             raise SollstellungNichtZuordenbar('Eine gewählte Sollstellung existiert nicht.')
         for ss in sollstellungen:
@@ -560,6 +578,10 @@ def erfasse_miet_zahlung(
         raise ValidationError('Für die Zahlung ist ein Benutzer erforderlich.')
     if quelle not in dict(MietZahlung.QUELLE_CHOICES):
         raise ValidationError(f'Unbekannte Quelle „{quelle}“.')
+    if quelle == 'kaution':
+        # Stufe 4f-8a: Die Quelle 'kaution' (Verrechnung/Einbehalt ueber Konto 1650) ist nur fuer 4f-8b vorbereitet; ausserhalb des
+        # Kautionsservices nicht erreichbar. Die Zulassung von 1650 in _pruefe_bank_nicht_ust_verrechnungskonto bleibt Vorbereitung.
+        raise ValidationError(MSG_QUELLE_KAUTION_8B)
     if betrag <= 0:
         raise ValidationError('Der Zahlungsbetrag muss größer als 0 sein.')
 
@@ -587,7 +609,7 @@ def erfasse_miet_zahlung(
         raise ValidationError('Für die Zahlung ist ein Bank-Sachkonto erforderlich.')
     if bank_sachkonto.wirtschaftsjahr_id is None or bank_sachkonto.wirtschaftsjahr.objekt_id != objekt.pk:
         raise ValidationError('Das Bank-Sachkonto gehört nicht zum Objekt des Mieterkontos.')
-    _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto)
+    _pruefe_bank_nicht_ust_verrechnungskonto(objekt, bank_sachkonto, quelle)
     bank = _konto_strikt(wj, bank_sachkonto.kontonummer, bank_sachkonto.kontoname or 'Bank')
 
     # 3./4. Sperre: Sollstellungen, Positionen

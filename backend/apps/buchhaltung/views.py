@@ -248,6 +248,8 @@ class BuchungViewSet(viewsets.ModelViewSet):
             pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(
                 original.objekt, original.soll_konto, original.haben_konto,
             )
+            from .services.miet_kaution_sperre_service import pruefe_manuelle_buchung_nicht_auf_kautionskonto
+            pruefe_manuelle_buchung_nicht_auf_kautionskonto(original.objekt, original.soll_konto, original.haben_konto)
         except DjVE as e:
             return Response({'error': '\n'.join(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
         if original.status != 'storniert':
@@ -722,6 +724,13 @@ class KontoumsatzViewSet(viewsets.ModelViewSet):
                     {'error': 'Sachkonto nicht gefunden'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Stufe 4f-8a: nur abgesichert (der Endpunkt scheitert vorher am bekannten Alt-Fehler ``Konto.objekt``, nicht repariert).
+            from django.core.exceptions import ValidationError as DjVE_kaution
+            from .services.miet_kaution_sperre_service import pruefe_manuelle_buchung_nicht_auf_kautionskonto
+            try:
+                pruefe_manuelle_buchung_nicht_auf_kautionskonto(ku.objekt, soll_konto, bankkonto_sachkonto)
+            except DjVE_kaution as exc:
+                return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
             with db_transaction.atomic():
                 buchung = Buchung.objects.create(
@@ -2939,6 +2948,10 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
             ku.refresh_from_db()
             return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
+        # ── Mietkaution: Eingang der Kaution eines Mieters (Stufe 4f-8a), VOR dem Sachkonto-Zweig ──────
+        if buchungs_typ == 'mietkaution':
+            return self._verbuche_mietkaution(request, ku, notiz)
+
         # ── Zahlung ans / Erstattung vom Finanzamt (Stufe 5a-2b) ─────────────
         if buchungs_typ == 'ust_finanzamt':
             return self._verbuche_ust_finanzamt(request, ku, notiz)
@@ -2985,6 +2998,52 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     _log.getLogger(__name__).warning("Regel-Lernen fehlgeschlagen: %s", exc)
 
         ku.refresh_from_db()
+        return Response(BankBuchungSerializer(ku, context={'request': request}).data)
+
+    def _verbuche_mietkaution(self, request, ku, notiz):
+        """Kontoumsatz -> Kautionseingang (Stufe 4f-8a, Muster ``ust_finanzamt``). Es wird nichts gelernt.
+
+        Body: ``mietvertrag_id`` (Pflichtauswahl des Vertrags; der Vertrag muss bereits eine Mietkaution haben und zum Objekt des
+        Umsatzes gehoeren), optional ``vorschau_hash``. Eingang <= Soll - Bestand; Betrag und Datum des Umsatzes. Ein Ausgang
+        (Rueckzahlungsrichtung) wird in 4f-8a mit klarer Meldung abgelehnt. Fachfehler 400, Zustandskonflikt (Schalter aus,
+        Kontoumsatz bereits verbucht, veraltete Vorschau) 409.
+        """
+        from django.core.exceptions import ValidationError as DjValidationError
+        from .models import MietKaution
+        from .services import miet_kaution_service as kaution_service
+
+        try:
+            kaution_service.pruefe_schalter()
+        except DjValidationError as exc:
+            return Response({'error': _miet_fehlertext(exc)}, status=status.HTTP_409_CONFLICT)
+        if ku.objekt is None:
+            return Response({'error': 'Der Kontoumsatz ist keinem Objekt zugeordnet.'}, status=status.HTTP_400_BAD_REQUEST)
+        if ku.betrag < 0:
+            return Response({'error': kaution_service.MSG_RUECKZAHLUNG_8B}, status=status.HTTP_400_BAD_REQUEST)
+        roh = request.data.get('mietvertrag_id') or request.data.get('mietvertrag')
+        if not roh:
+            return Response(
+                {'error': 'mietvertrag_id erforderlich (Pflichtauswahl des Mietvertrags, dessen Kaution gezahlt wurde).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        kaution = MietKaution.objects.filter(mietvertrag_id=_miet_uuid(roh, 'mietvertrag_id'), objekt_id=ku.objekt_id).first()
+        if kaution is None:
+            return Response(
+                {'error': 'Für diesen Mietvertrag existiert in diesem Objekt keine Mietkaution (zuerst die Kaution anlegen).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            kaution_service.erfasse_eingang(
+                kaution, None, None, request.user, kontoumsatz=ku,
+                vorschau_hash=(request.data.get('vorschau_hash') or None),
+            )
+        except DjValidationError as exc:
+            code = status.HTTP_409_CONFLICT if isinstance(exc, kaution_service.MietKautionKonflikt) else status.HTTP_400_BAD_REQUEST
+            return Response({'error': _miet_fehlertext(exc)}, status=code)
+        ku.refresh_from_db()
+        if notiz:
+            ku.notiz = notiz
+            ku.save(update_fields=['notiz'])
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
     def _verbuche_ust_finanzamt(self, request, ku, notiz):
@@ -3107,12 +3166,14 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                 {'error': 'Begründung ist Pflichtfeld.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        from .services.miet_kaution_service import MietKautionKonflikt
         try:
             storniere(ku, begruendung, request.user)
         except DjValidationError as e:
             return Response(
                 {'error': e.messages[0] if e.messages else str(e)},
-                status=status.HTTP_400_BAD_REQUEST,
+                # Zustandskonflikt der Mietkaution (Schalter aus, Bewegung bereits storniert) -> 409, sonst wie bisher 400
+                status=status.HTTP_409_CONFLICT if isinstance(e, MietKautionKonflikt) else status.HTTP_400_BAD_REQUEST,
             )
         ku.refresh_from_db()
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)

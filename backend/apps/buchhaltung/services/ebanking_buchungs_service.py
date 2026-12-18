@@ -205,7 +205,15 @@ def verbuche(ku, verbucht_von,
     Optionale Parameter überschreiben erkannte Werte (manueller Eingriff).
     Gibt die erzeugte Buchung zurück.
     """
-    from apps.buchhaltung.models import Buchung
+    from apps.buchhaltung.models import Buchung, Kontoumsatz
+
+    # Stufe 4f-8a (W5): Kontoumsatz unter Sperre laden und den Status UNTER der Sperre pruefen — sonst koennen zwei Pfade (z. B.
+    # Kautionseingang und Sachkonto-Buchung) denselben Umsatz parallel verbuchen. Sonst verhaltensneutral: nur der Status wird vom
+    # gesperrten Stand uebernommen (uebrige Felder des uebergebenen Objekts bleiben unveraendert).
+    gesperrt_status = (
+        Kontoumsatz.objects.select_for_update(of=('self',)).values_list('status', flat=True).get(pk=ku.pk)
+    )
+    ku.status = gesperrt_status
 
     if ku.status == 'verbucht':
         raise ValidationError("Kontoumsatz ist bereits verbucht.")
@@ -233,6 +241,9 @@ def verbuche(ku, verbucht_von,
         pruefe_eingang_nicht_auf_miet_erloes(gk, ku.objekt_id)
     # Stufe 5a-2b (E7): 1776/1576/1780 in ZH/SEV in beide Richtungen nur ueber Voranmeldung bzw. Finanzamt-Zahlung.
     pruefe_nicht_auf_ust_verrechnungskonto(gk, ku.objekt_id)
+    # Stufe 4f-8a: Kautionskonto 1650 in ZH/SEV in beide Richtungen nur ueber die Mietkaution (Eingang/Eroeffnung/Storno).
+    from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_nicht_auf_kautionskonto
+    pruefe_nicht_auf_kautionskonto(gk, ku.objekt_id)
 
     # Kreditorkonten (70xxx) sind über den OP-Ausgleich buchbar (siehe unten,
     # _versuche_op_ausgleich) — auch wenn direktes_buchen=False. Daher zulassen.
@@ -453,6 +464,19 @@ def _storniere_finanzamt_zahlung_hook(zahlung, begruendung: str, storniert_von):
     return zahlung.storno_buchung
 
 
+def _storniere_miet_kaution_hook(ku, original, begruendung: str, storniert_von):
+    """E-Banking-Storno einer Kautions-Buchung: Umleitung auf ``storniere_bewegung`` (Stufe 4f-8a).
+
+    Nur die Eingangsbewegung (und der Eroeffnungsbestand) ist ueber diesen Weg stornierbar; der Kontoumsatz faellt danach auf
+    offen/erkannt zurueck (nicht 'storniert'). Rueckgabe: die erste Gegenbuchung.
+    """
+    from apps.buchhaltung.services.miet_kaution_service import storniere_bewegung
+
+    bewegung = original.miet_kaution_bewegung
+    storno = storniere_bewegung(bewegung, storniert_von, (begruendung or '').strip() or 'E-Banking-Storno')
+    return storno.buchungen.order_by('erstellt_am').first()
+
+
 @transaction.atomic
 def storniere(ku, begruendung: str, storniert_von):
     """
@@ -476,6 +500,10 @@ def storniere(ku, begruendung: str, storniert_von):
     finanzamt_zahlung = _finanzamt_zahlung_zu_buchung(ku, original)
     if finanzamt_zahlung is not None:
         return _storniere_finanzamt_zahlung_hook(finanzamt_zahlung, begruendung, storniert_von)
+
+    # Mietkaution (Stufe 4f-8a): Storno der Eingangsbewegung (Fehlbuchung/Fehlzuordnung; eine echte Rueckueberweisung ist eine Rueckzahlung, 4f-8b) ueber den Kautionsservice.
+    if original.miet_kaution_bewegung_id:
+        return _storniere_miet_kaution_hook(ku, original, begruendung, storniert_von)
 
     storno_datum = timezone.now().date()
     storno_wj = _ermittle_wirtschaftsjahr_fuer_datum(ku.objekt, storno_datum)

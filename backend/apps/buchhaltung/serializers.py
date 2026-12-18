@@ -77,8 +77,9 @@ class BuchungSerializer(serializers.ModelSerializer):
         # Voranmeldungs-Service (sonst liesse sich die USt-Zeitraumsperre per FK umgehen).
         # eingangsrechnung (Stufe 5b) setzt nur der Rechnungs-Service (Vorsteuer-Beine einer Eingangsrechnung);
         # vorsteuer_ausgleich (Stufe 5c-4) nur der Jahresausgleich-Service (Berichtigungsbeine 1576 <-> Aufwand).
+        # miet_kaution_bewegung (Stufe 4f-8a) nur der Kautionsservice (sonst liesse sich der Riegel auf 1650 per FK umgehen).
         read_only_fields = ['id', 'erstellt_am', 'miet_sollstellung', 'miet_zahlung', 'ust_voranmeldung',
-                            'eingangsrechnung', 'vorsteuer_ausgleich']
+                            'eingangsrechnung', 'vorsteuer_ausgleich', 'miet_kaution_bewegung']
 
     def validate(self, attrs):
         """
@@ -110,6 +111,18 @@ class BuchungSerializer(serializers.ModelSerializer):
             )
             try:
                 pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(
+                    attrs['objekt'] if 'objekt' in attrs else getattr(self.instance, 'objekt', None),
+                    attrs['soll_konto'] if 'soll_konto' in attrs else getattr(self.instance, 'soll_konto', None),
+                    attrs['haben_konto'] if 'haben_konto' in attrs else getattr(self.instance, 'haben_konto', None),
+                )
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(exc.messages)
+            # Stufe 4f-8a: das Kautionskonto 1650 bebucht die manuelle Journal-/Dialogbuchung in ZH/SEV weder im Soll noch im Haben.
+            from apps.buchhaltung.services.miet_kaution_sperre_service import (
+                pruefe_manuelle_buchung_nicht_auf_kautionskonto,
+            )
+            try:
+                pruefe_manuelle_buchung_nicht_auf_kautionskonto(
                     attrs['objekt'] if 'objekt' in attrs else getattr(self.instance, 'objekt', None),
                     attrs['soll_konto'] if 'soll_konto' in attrs else getattr(self.instance, 'soll_konto', None),
                     attrs['haben_konto'] if 'haben_konto' in attrs else getattr(self.instance, 'haben_konto', None),

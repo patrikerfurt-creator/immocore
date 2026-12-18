@@ -162,11 +162,14 @@ def pruefe_buchung_nicht_vorsteuer_ausgleich(buchung) -> None:
 
 def pruefe_buchung_nicht_ust_verrechnung(buchung) -> None:
     """Alle Guards: Verrechnungsbuchung einer Voranmeldung, Buchung einer Finanzamt-Zahlung, Buchung einer Eingangsrechnung,
-    Berichtigungsbuchung eines Vorsteuer-Jahresausgleichs."""
+    Berichtigungsbuchung eines Vorsteuer-Jahresausgleichs, Buchung einer Mietkaution (Stufe 4f-8a)."""
     pruefe_buchung_nicht_ust_voranmeldung(buchung)
     pruefe_buchung_nicht_ust_finanzamt_zahlung(buchung)
     pruefe_buchung_nicht_eingangsrechnung(buchung)
     pruefe_buchung_nicht_vorsteuer_ausgleich(buchung)
+    # Stufe 4f-8a: Buchungen einer Mietkaution (Konto 1650) nur ueber die Mietkaution bearbeiten/stornieren.
+    from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_buchung_nicht_miet_kaution
+    pruefe_buchung_nicht_miet_kaution(buchung)
 
 
 def pruefe_kein_aktiver_ausgleich(objekt_id, datum, was: str) -> None:

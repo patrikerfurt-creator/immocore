@@ -30,6 +30,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import Buchung, Buchungsart, KreditorOP
+from apps.buchhaltung.services.miet_kaution_sperre_service import pruefe_manuelle_buchung_nicht_auf_kautionskonto
 from apps.buchhaltung.services.ust_voranmeldung_sperre_service import (
     pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten,
 )
@@ -69,6 +70,8 @@ def _belegnr(buchungsdatum: date) -> str:
 def _pruefe_gegenkonto(gegenkonto, objekt):
     # Stufe 5c-6a: in ZH/SEV-Objekten nie 1576/1780 als Gegenkonto (wie die manuelle Journalbuchung)
     pruefe_manuelle_buchung_nicht_auf_ust_verrechnungskonten(objekt, gegenkonto, None)
+    # Stufe 4f-8a: nie das Kautionskonto 1650 als Gegenkonto (ZH/SEV)
+    pruefe_manuelle_buchung_nicht_auf_kautionskonto(objekt, gegenkonto, None)
     if gegenkonto is None:
         raise ValidationError('Kein Gegenkonto gewählt.')
     if not gegenkonto.aktiv:

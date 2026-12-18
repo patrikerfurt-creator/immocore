@@ -1047,10 +1047,25 @@ class ErkennungRueckbuchungsSperreTest(ErkennungsBasis):
         self.assertEqual((ku.erkennungs_quelle, ku.status), ('bank_match_regel', 'verbucht'))
 
     def test_anderer_betrag_mieter_iban_unveraendert_automatisch(self):
-        self.regel(P_IBAN_NORM, 'Kautionsrueckzahlung')
-        ku = self.erkenne(betrag='-50.00', iban=P_IBAN_NORM, vz='Kautionsrueckzahlung')
+        # Stufe 4f-8a: das Stichwort "Kaution" an einen Mieter ist NICHT mehr automatisch (siehe naechster Test); ein anderer
+        # Ausgang an dieselbe IBAN (hier: Erstattung) bleibt wie bisher automatisch, solange keine Kaution mit Bestand existiert.
+        self.regel(P_IBAN_NORM, 'Erstattung Guthaben')
+        ku = self.erkenne(betrag='-50.00', iban=P_IBAN_NORM, vz='Erstattung Guthaben')
         ku.refresh_from_db()
         self.assertEqual((ku.erkennungs_quelle, ku.status), ('bank_match_regel', 'verbucht'))
+
+    def test_kautionsrueckzahlung_mieter_iban_nicht_mehr_automatisch(self):
+        # Stufe 4f-8a (Luecke aus 4b geschlossen): Ausgang an Mieter-IBAN mit Stichwort Kaution wird nie ueber eine gelernte
+        # Regel gebucht, der Umsatz bleibt offen (Rueckzahlung nur ueber die Mietkaution, 4f-8b).
+        regel = self.regel(P_IBAN_NORM, 'Kautionsrueckzahlung')
+        anzahl = Buchung.objects.count()
+        ku = self.erkenne(betrag='-50.00', iban=P_IBAN_NORM, vz='Kautionsrueckzahlung')
+        ku.refresh_from_db()
+        self.assertNotEqual(ku.status, 'verbucht')
+        self.assertNotEqual(ku.erkennungs_quelle, 'bank_match_regel')
+        self.assertEqual(Buchung.objects.count(), anzahl)
+        regel.refresh_from_db()
+        self.assertEqual(regel.trefferzahl, 2)
 
     def test_weg_objekt_ohne_mieter_lastschriften_unveraendert(self):
         weg = Objekt.objects.create(
