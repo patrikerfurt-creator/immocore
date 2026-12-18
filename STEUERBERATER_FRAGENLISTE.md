@@ -201,10 +201,82 @@ Hintergrund: Beim Wechsel vom Altsystem wird der offene Saldo eines Mieters als 
 
 ---
 
-## Teil E – Weitere offene Punkte (nicht in der Anfrage, nur zur Info)
+## Anhang – Weitere offene Punkte (nicht in der Anfrage, nur zur Info)
 
 Aus dem Mahnwesen (Stufe 4d, hinter `MIET_MAHNWESEN_AKTIV`; in der Spec mit „*“ gekennzeichnet, Abschnitt Mahnwesen Mieter):
 - **M2\*** Verzugszinsen: Zinsertragskonto 49800 – Einkunftsart (V+V oder Kapitalvermögen)?
 - **M15\*** Nebenforderungen (siehe Q7).
 - **M1\*, M4\*, M6\*** Tilgungsreihenfolge, Mahngebühr, Zinssatz-Schuldnertyp (§ 367, § 288 BGB): **Rechtsanwalt**, nicht Steuerberater.
 - Rücklastschrift (4f-2): USt-Minderung im Zeitraum des Rücklastschrift-Datums (siehe Q5); **C8** Verzugszinsen nach Rücklastschrift rückwirkend: Anwalt.
+
+---
+
+## Teil E – Mietkaution (Stufe 4f-8, Steuerberater)
+
+Hintergrund: Die Mietkaution (Konto 1650 „Erhaltene Mietkautionen (Treuhand)“) wird als Durchlaufposten/Verbindlichkeit geführt, nicht als Erlös. Eingang, Zinsen und Rückzahlung sind im System ohne USt. Gesperrt hinter dem Schalter `MIET_KAUTION_AKTIV` (Standard aus); die Verrechnung gegen steuerpflichtige Mieten zusätzlich hinter `MIET_KAUTION_VERRECHNUNG_UST_AKTIV` (Standard aus).
+
+**Q44 · Kaution bei Eingang nicht steuerbar? (Kaution-SB1)** – §§ 1, 10 UStG (Sicherheitsleistung ist kein Entgelt; zu verifizieren)
+*Bedarf:* Ist die vom Mieter gezahlte Kaution bei Eingang umsatzsteuerlich ohne Bedeutung (keine USt, kein Eintrag in der Voranmeldung), und gilt das auch bei Gewerbemietverträgen mit Option zur USt (§ 9 UStG)?
+*Default im System:* Ja. Eingang, Zinsgutschrift und Rückzahlung werden ohne Steuerschlüssel und ohne USt gebucht (Soll Bank / Haben 1650).
+
+**Q45 · Verrechnung der Kaution mit steuerpflichtiger Miete (Kaution-SB2)** – § 13 Abs. 1 Nr. 1b, § 20 UStG
+*Bedarf (besonders wichtig):* Wenn nach Vertragsende (oder bei einem Einbehalt) die Kaution mit einer offenen **steuerpflichtigen** Miete verrechnet wird, gilt die Verrechnung als Zahlung des Mieters? Bei **Ist-Versteuerung** hieße das: Die USt auf diese Miete entsteht erst im Monat der Verrechnung und gehört in die Voranmeldung dieses Monats. Bei **Soll-Versteuerung** wäre die USt bereits mit der Miete entstanden und die Verrechnung steuerlich neutral. Stimmt das? Und bei **steuerfreien** Mieten: Gehört der verrechnete Betrag im Verrechnungsmonat in Kz 48?
+*Default im System:* Behandlung wie eine Mieterzahlung zum Verrechnungsdatum (Ist: USt im Verrechnungsmonat; Soll: keine neue USt; steuerfrei: Schlüssel „§ 4 Nr. 12“, Kz 48). Für **steuerpflichtige** Verträge ist die Verrechnung **gesperrt**, bis diese Frage beantwortet ist.
+
+**Q46 · Einbehalt für Schadensersatz (Kaution-SB3)** – § 1 Abs. 1 Nr. 1 UStG (Schadensersatz ohne Leistungsaustausch, zu verifizieren)
+*Bedarf:* Wird ein Teil der Kaution wegen Schäden an der Mietsache einbehalten, ist das nicht steuerbarer Schadensersatz? Auf welches Ertragskonto soll das gebucht werden?
+*Default im System:* In 4f-8 **nicht gebaut**. Einbehalte sind nur gegen vorhandene Mietforderungen möglich (siehe Q45).
+
+**Q47 · Kautionszinsen beim Vermieter (Kaution-SB4)** – § 20 EStG
+*Bedarf:* Bestätigung, dass die Zinsen auf die Kaution dem Mieter zustehen, beim Vermieter keinen Ertrag darstellen und deshalb nicht in Anlage V/EÜR erscheinen.
+*Default im System:* Zinsen erhöhen den Kautionsbestand (Haben 1650) und sind kein Ertrag des Vermieters.
+
+**Q48 · Netto- oder Bruttozins, Kapitalertragsteuer (Kaution-SB5)** – §§ 43 ff. EStG (soweit bekannt)
+*Bedarf:* Bei einem Sammel-Treuhandkonto: Wird dem Mieter der Netto- oder der Bruttozins gutgeschrieben, und wer erhält die Steuerbescheinigung?
+*Default im System:* Gebucht wird der von der Bank gutgeschriebene Nettobetrag; Kapitalertragsteuer und Solidaritätszuschlag nur als Info-Feld, ohne Buchung.
+
+**Q49 · Nachweis zum Jahresabschluss (Kaution-SB6)**
+*Bedarf:* Reicht eine Kautionsliste zum Stichtag (je Mietvertrag: Soll, Bestand, Zinsen, Anlageart) mit Abstimmung zum Konto 1650 als Nachweis für Treuhandkonto und Jahresabschluss? Das System führt keinen Jahresvortrag auf Sachkonten, der Bestand ergibt sich aus der Summe über alle Wirtschaftsjahre.
+*Default im System:* Kautionsliste mit CSV; Abstimmung „Hauptbuch 1650 über alle Jahre = Nebenbuch“ (Fehler bei Abweichung, aber ohne Sperre).
+
+**Q50 · Gegenkonto für die Übernahme von Altkautionen (Kaution-SB7)**
+*Bedarf:* Beim Start werden bestehende Kautionen aus dem Altsystem als Eröffnungsbestand übernommen. Ist das Saldenvortragskonto 90000 das richtige Gegenkonto?
+*Default im System:* Soll 90000 / Haben 1650, je Vertrag mit Vorschau und Pflichtbestätigung.
+
+---
+
+## Teil F — Rechtsanwalt (Kaution)
+
+Diese Fragen gehören **nicht** zum Steuerberater. Alle rechtlichen Aussagen sind Annahmen der Entwicklung, keine Rechtsberatung. **RA1 und RA2 blockieren das Einschalten** von `MIET_KAUTION_AKTIV`.
+
+**RA1 · Höhe und Raten der Kaution** – § 551 Abs. 1, 2 BGB (soweit bekannt)
+*Bedarf:* Gilt bei Wohnraum die Obergrenze von drei Nettokaltmieten (ohne Betriebskostenvorauszahlung, bei Staffel die Anfangsmiete) und die Zahlung in bis zu drei gleichen Monatsraten? Gilt bei Gewerbe keine Grenze?
+*Default im System:* Nur Warnung (nicht blockierend) bei Wohnraum: mehr als drei Nettokaltmieten, mehr als drei oder ungleiche Raten, erste Rate vor Mietbeginn. Bei Gewerbe keine Warnung.
+
+**RA2 · Verwertung im laufenden Mietverhältnis**
+*Bedarf:* Darf die Kaution im laufenden Mietverhältnis nur wegen unstreitiger oder rechtskräftig festgestellter Forderungen verwertet werden?
+*Default im System:* Verrechnung nur in der Phase „Abrechnung“ (nach Vertragsende, per Nutzeraktion) und nur gegen vorhandene offene Mietposten.
+
+**RA3 · Abrechnungs- und Prüffrist nach Vertragsende**
+*Bedarf:* Welche Frist gilt für die Rückgabe/Abrechnung der Kaution, und ist ein Teil-Einbehalt bis zur Betriebskostenabrechnung zulässig?
+*Default im System:* Keine Frist hinterlegt; Teilrückzahlung und Rest in der Phase „Abrechnung“ sind manuell möglich.
+
+**RA4 · Zinsverteilung beim Sammel-Treuhandkonto** – § 551 Abs. 3 BGB (soweit bekannt)
+*Bedarf:* Ist die Verteilung der Zinsen eines Sammelkontos anteilig nach Tagesbestand je Mieter zulässig?
+*Default im System:* Verteilung pro rata nach Bestand × Tagen, Restcent an den größten Rest, mit Vorschau.
+
+**RA5 · Wiederauffüllung nach Verwertung**
+*Bedarf:* Wie ist der Anspruch auf Auffüllung der Kaution nach einer Verwertung während des Mietverhältnisses zu behandeln?
+*Default im System:* Nicht modelliert.
+
+**RA6 · Eigentümer- oder Verwalterwechsel** – § 566a BGB (soweit bekannt)
+*Bedarf:* Was gilt für die Kaution beim Eigentümer- oder Verwalterwechsel (Übergang auf den Erwerber, Haftung)?
+*Default im System:* Nicht modelliert; Warnung im Design vermerkt.
+
+**RA7 · Anlage- und Trennungsgebot bei Gewerbe**
+*Bedarf:* Gilt die getrennte, verzinsliche Anlage der Kaution bei Gewerbemietverträgen nur, wenn sie vereinbart ist?
+*Default im System:* Hinweis „Barkaution ohne Anlagekonto“ nur bei Wohnraum.
+
+**RA8 · Kautionsverzug als Kündigungsgrund** – § 569 Abs. 2a BGB (soweit bekannt)
+*Bedarf:* Welchen Hinweistext soll das System bei Verzug mit der Kaution anzeigen, und gilt die Regel auch für Raten?
+*Default im System:* Raten sind nicht mahnbar, nur eine Rückstandsanzeige; kein Kündigungshinweis.
