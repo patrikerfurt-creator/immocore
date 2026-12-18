@@ -3569,3 +3569,148 @@ class MietKautionBewegung(models.Model):
 
     def __str__(self):
         return f"Kaution {self.typ} {self.datum} | {self.betrag} €"
+
+
+# ---------------------------------------------------------------------------
+# Auto-Buchung Mieterzahlungen ZH/SEV (Stufe 4f-9a): Protokoll von Laeufen, Entscheidungen je Kontoumsatz und Moduswechseln.
+# In 4f-9a wird NICHTS gebucht (nur Probelauf); die Fachlogik liegt in ``services/miet_autobuchung_service``.
+# ---------------------------------------------------------------------------
+
+class MietAutobuchungLauf(models.Model):
+    """Protokoll eines Auto-Buchungs-Laufs je Objekt. Wird nur angelegt, wenn mindestens ein Umsatz geprueft wurde."""
+    AUSLOESER_CHOICES = [
+        ('import',   'Nach Kontoauszug-Import'),
+        ('manuell',  'Manuell (Lauf jetzt)'),
+        ('zeitplan', 'Zeitplan (Nachzuegler)'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_autobuchung_laeufe')
+    ausloeser = models.CharField(max_length=10, choices=AUSLOESER_CHOICES)
+    modus = models.CharField(max_length=10, help_text='Modus des Objekts zu Beginn des Laufs (probelauf|scharf).')
+    regel_version = models.CharField(max_length=20, blank=True)
+    gestartet_am = models.DateTimeField()
+    beendet_am = models.DateTimeField(null=True, blank=True)
+    ausgeloest_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+        help_text='Nur bei manuellem Lauf.',
+    )
+    anzahl_geprueft = models.PositiveIntegerField(default=0)
+    anzahl_wuerde_buchen = models.PositiveIntegerField(default=0)
+    anzahl_gebucht = models.PositiveIntegerField(default=0)
+    anzahl_abgelehnt = models.PositiveIntegerField(default=0)
+    anzahl_fehler = models.PositiveIntegerField(default=0)
+    abgebrochen = models.BooleanField(default=False, help_text='Schutzschalter: zu viele Fehler, der Lauf fuer das Objekt wurde abgebrochen.')
+    abbruch_grund = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        verbose_name        = 'Auto-Buchung Lauf (Miete)'
+        verbose_name_plural = 'Auto-Buchung Laeufe (Miete)'
+        ordering            = ['-gestartet_am']
+        indexes = [
+            models.Index(fields=['objekt', 'gestartet_am'], name='idx_autobuchung_lauf_obj_start'),
+        ]
+
+    def __str__(self):
+        return f"Auto-Buchung-Lauf {self.gestartet_am:%Y-%m-%d %H:%M} [{self.ausloeser}] geprueft {self.anzahl_geprueft}"
+
+
+class MietAutobuchungEntscheid(models.Model):
+    """Entscheidung der Auto-Buchung zu EINEM Kontoumsatz (OneToOne; eine Neupruefung aktualisiert die Zeile, es entsteht keine neue).
+
+    ``ergebnis``: ``wuerde_buchen`` (Probelauf), ``gebucht`` (ab 4f-9b), ``abgelehnt`` (``gruende`` nennt die maschinenlesbaren Grundcodes),
+    ``fehler``, ``rueckgaengig`` (ab 4f-9b). ``gesperrt``: dieser Umsatz wird nie wieder automatisch gebucht.
+    """
+    MODUS_CHOICES = [('probelauf', 'Probelauf'), ('scharf', 'Scharf')]
+    ERGEBNIS_CHOICES = [
+        ('wuerde_buchen', 'Würde buchen (Probelauf)'),
+        ('gebucht',       'Automatisch gebucht'),
+        ('abgelehnt',     'Abgelehnt (bleibt Vorschlag)'),
+        ('fehler',        'Fehler'),
+        ('rueckgaengig',  'Rückgängig gemacht'),
+    ]
+    ABGLEICH_CHOICES = [
+        ('',               'Noch nicht verglichen'),
+        ('gleich',         'Manuelle Buchung entspricht dem Plan'),
+        ('anderes_konto',  'Manuell auf ein anderes Konto gebucht'),
+        ('anderer_betrag', 'Manuelle Tilgung weicht vom Plan ab'),
+        ('nicht_gebucht',  'Noch nicht manuell gebucht'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    kontoumsatz = models.OneToOneField(Kontoumsatz, on_delete=models.PROTECT, related_name='autobuchung_entscheid')
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_autobuchung_entscheide')
+    personenkonto = models.ForeignKey(
+        Personenkonto, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+        help_text='Vorgeschlagenes Mieterkonto zum Zeitpunkt der letzten Pruefung.',
+    )
+    lauf = models.ForeignKey(MietAutobuchungLauf, on_delete=models.SET_NULL, null=True, blank=True, related_name='entscheide')
+    modus = models.CharField(max_length=10, choices=MODUS_CHOICES)
+    ergebnis = models.CharField(max_length=15, choices=ERGEBNIS_CHOICES)
+    gruende = models.JSONField(default=list, blank=True, help_text='Liste maschinenlesbarer Grundcodes (leer bei wuerde_buchen/gebucht).')
+    signale = models.JSONField(default=list, blank=True)
+    plan = models.JSONField(null=True, blank=True, help_text='Tilgungsplan: Sollstellungen, Netto/USt je Position, Datum, Wirtschaftsjahr.')
+    regel_version = models.CharField(max_length=20, blank=True)
+    miet_zahlung = models.OneToOneField(
+        MietZahlung, on_delete=models.PROTECT, null=True, blank=True, related_name='autobuchung_entscheid',
+        help_text='Die automatisch erzeugte Zahlung (ab 4f-9b).',
+    )
+    zuletzt_geprueft_am = models.DateTimeField()
+    anzahl_pruefungen = models.PositiveIntegerField(default=1)
+    geprueft_am = models.DateTimeField(null=True, blank=True, help_text='Menschlicher Pruefvermerk (ab 4f-9b).')
+    geprueft_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    rueckgaengig_am = models.DateTimeField(null=True, blank=True)
+    rueckgaengig_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    gesperrt = models.BooleanField(default=False, help_text='True: dieser Umsatz wird nie wieder automatisch gebucht.')
+    abgleich = models.CharField(max_length=15, choices=ABGLEICH_CHOICES, blank=True, default='')
+    abgleich_am = models.DateTimeField(null=True, blank=True)
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Auto-Buchung Entscheid (Miete)'
+        verbose_name_plural = 'Auto-Buchung Entscheide (Miete)'
+        ordering            = ['-zuletzt_geprueft_am']
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(ergebnis='gebucht') | Q(miet_zahlung__isnull=False), name='ck_autobuchung_gebucht_zahlung',
+            ),
+            models.CheckConstraint(
+                condition=~Q(ergebnis='rueckgaengig') | Q(rueckgaengig_am__isnull=False), name='ck_autobuchung_rueckgaengig_am',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['objekt', 'ergebnis'], name='idx_autobuchung_ent_obj_erg'),
+            models.Index(fields=['objekt', 'zuletzt_geprueft_am'], name='idx_autobuchung_ent_obj_zeit'),
+        ]
+
+    def __str__(self):
+        return f"Auto-Buchung {self.kontoumsatz_id} [{self.modus}/{self.ergebnis}]"
+
+
+class MietAutobuchungEinstellungsprotokoll(models.Model):
+    """Unveraenderliches Protokoll jeder Aenderung des Auto-Buchungs-Modus eines Objekts (wer, wann, von/nach, warum)."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_autobuchung_einstellungen')
+    modus_alt = models.CharField(max_length=10)
+    modus_neu = models.CharField(max_length=10)
+    geaendert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    geaendert_am = models.DateTimeField(auto_now_add=True)
+    begruendung = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name        = 'Auto-Buchung Einstellungsprotokoll (Miete)'
+        verbose_name_plural = 'Auto-Buchung Einstellungsprotokolle (Miete)'
+        ordering            = ['-geaendert_am']
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.miet_autobuchung_service import pruefe_protokoll_unveraenderlich
+        pruefe_protokoll_unveraenderlich(self)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.miet_autobuchung_service import pruefe_protokoll_nicht_loeschbar
+        pruefe_protokoll_nicht_loeschbar()
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"Auto-Buchung {self.modus_alt} -> {self.modus_neu} ({self.geaendert_am:%Y-%m-%d %H:%M})"

@@ -565,6 +565,11 @@ class KontoumsatzViewSet(viewsets.ModelViewSet):
                 erkannt += 1
             importiert += 1
 
+        if importiert:
+            # Auto-Buchung Mieter (Stufe 4f-9a): Lauf nach dem Import planen (nur bei Schalter an UND Objekt-Modus ungleich aus).
+            from .tasks import stosse_miet_autobuchung_an
+            stosse_miet_autobuchung_an([objekt.pk])
+
         return Response({
             'importiert': importiert,
             'duplikate':  duplikate,

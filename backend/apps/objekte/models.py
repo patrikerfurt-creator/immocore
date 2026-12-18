@@ -81,6 +81,22 @@ class Objekt(models.Model):
                   'Prozentpunkte nur, wenn Vermieter UND Mieter Unternehmer sind (§ 288 Abs. 2 BGB). '
                   'Private Vermögensverwaltung kann Verbraucherhandeln sein - im Zweifel anwaltlich klären.',
     )
+    # Auto-Buchung Mieterzahlungen (Stufe 4f-9a): Opt-in je Objekt, NUR ueber den eigenen Endpunkt aenderbar (im ObjektSerializer
+    # read-only). 'scharf' ist in 4f-9a nicht freigeschaltet (der Endpunkt lehnt den Wechsel ab). Logik: services/miet_autobuchung_service.
+    MIET_AUTOBUCHUNG_MODUS_CHOICES = [
+        ('aus',       'Aus'),
+        ('probelauf', 'Probelauf (nichts wird gebucht)'),
+        ('scharf',    'Scharf (bucht automatisch)'),
+    ]
+    miet_autobuchung_modus   = models.CharField(
+        max_length=10, choices=MIET_AUTOBUCHUNG_MODUS_CHOICES, default='aus',
+        verbose_name='Auto-Buchung Mieter: Modus',
+        help_text='Nur ZH/SEV. Aenderung ausschliesslich ueber POST /objekte/<id>/miet-autobuchung/.',
+    )
+    miet_autobuchung_seit    = models.DateTimeField(
+        null=True, blank=True, verbose_name='Auto-Buchung Mieter: aktiv seit',
+        help_text='Nur Kontoumsaetze, die ab diesem Zeitpunkt importiert wurden, sind Kandidaten (kein Rueckstau).',
+    )
     # String-Referenzen statt Import, um einen zyklischen Import zwischen
     # apps.objekte und apps.handwerker/apps.rechnungen zu vermeiden.
     handwerker = models.ManyToManyField(
@@ -102,6 +118,10 @@ class Objekt(models.Model):
                 condition=~Q(objekt_typ='WEG') | Q(umsatzsteuer_pflichtig=False),
                 name='ck_objekt_weg_ohne_ust',
             ),
+            models.CheckConstraint(
+                condition=Q(miet_autobuchung_modus='aus') | Q(objekt_typ__in=['ZH', 'SEV']),
+                name='ck_objekt_autobuchung_nur_miet',
+            ),
         ]
 
     def __str__(self):
@@ -121,6 +141,12 @@ class Objekt(models.Model):
             fehler['umsatzsteuer_pflichtig'] = (
                 'WEG-Objekte können nicht umsatzsteuerpflichtig sein '
                 '(keine Mieter-USt im WEG-Modul).'
+            )
+
+        if self.objekt_typ == 'WEG' and self.miet_autobuchung_modus != 'aus':
+            fehler['objekt_typ'] = (
+                'Die Auto-Buchung Mieter ist eingeschaltet: ein WEG-Objekt kann nicht in diesem Modus sein '
+                '(zuerst die Auto-Buchung ausschalten).'
             )
 
         if gespeichert is not None:

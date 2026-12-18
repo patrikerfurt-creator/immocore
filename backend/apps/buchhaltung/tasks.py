@@ -121,6 +121,19 @@ def _naechste_periode(heute: date) -> date:
     return date(heute.year, heute.month + 1, 1)
 
 
+def stosse_miet_autobuchung_an(objekt_ids) -> None:
+    """Ende eines camt.053-Imports (Scan und Upload): plant den Auto-Buchungs-Lauf Mieter (Stufe 4f-9a).
+
+    Wirkt nur bei eingeschaltetem globalem Schalter und mindestens einem Objekt im Modus probelauf/scharf (sonst weder Task noch
+    Abfrage). Ein Fehler hier darf den Import nie beeintraechtigen; der Nachzuegler (30 Min) holt Versaeumtes nach.
+    """
+    try:
+        from .services.miet_autobuchung_service import loese_lauf_nach_import_aus
+        loese_lauf_nach_import_aus(objekt_ids)
+    except Exception:
+        logger.exception('Auto-Buchung Mieter: Ausloesung nach dem Import fehlgeschlagen')
+
+
 def scan_camt_einstellung(einst) -> dict:
     """
     Scannt den Import-Ordner einer CamtImportEinstellung, importiert alle
@@ -160,6 +173,7 @@ def scan_camt_einstellung(einst) -> dict:
     importiert = duplikate = erkannt = fehler_count = 0
     letzte_datei = ''
     fehler_details = []
+    importierte_objekte = set()     # Auto-Buchung Mieter (4f-9a): Objekte mit neu importierten Umsaetzen
 
     for datei in dateien:
         try:
@@ -197,6 +211,7 @@ def scan_camt_einstellung(einst) -> dict:
                 )
 
                 if objekt is not None:
+                    importierte_objekte.add(objekt.pk)
                     try:
                         fuehre_erkennung_aus(ku)
                     except Exception as exc:
@@ -235,6 +250,7 @@ def scan_camt_einstellung(einst) -> dict:
         anzahl_fehler=fehler_count,
         fehler_details=fehler_details,
     )
+    stosse_miet_autobuchung_an(importierte_objekte)
 
     return {
         'importiert': importiert,
@@ -281,3 +297,19 @@ def camt_ordner_scan(einstellung_id: str | None = None):
 
     logger.info("CAMT-Scan abgeschlossen: %s", gesamt)
     return gesamt
+
+
+@shared_task(name='buchhaltung.miet_autobuchung')
+def task_miet_autobuchung(objekt_ids=None, ausloeser: str = 'zeitplan'):
+    """Auto-Buchung Mieterzahlungen (Stufe 4f-9a, nur Probelauf): Lauf fuer die Objekte (``None`` = alle mit aktivem Modus).
+
+    Ausgeloest nach jedem camt.053-Import (``on_commit``) und als Nachzuegler alle 30 Minuten (Beat). Ohne eingeschalteten
+    globalen Schalter ein No-op (keine Datenbankabfrage). Ein Celery-Ausfall ist ungefaehrlich: es wird nichts gebucht.
+    """
+    from .services import miet_autobuchung_service as service
+
+    if not service.autobuchung_aktiv():
+        return {'aktiv': False, 'objekte': []}
+    ergebnis = service.fuehre_lauf_aus(objekt_ids, ausloeser)
+    logger.info('Auto-Buchung Mieter (%s): %s', ausloeser, ergebnis)
+    return ergebnis

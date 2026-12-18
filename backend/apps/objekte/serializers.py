@@ -39,7 +39,8 @@ class ObjektSerializer(serializers.ModelSerializer):
     class Meta:
         model = Objekt
         fields = '__all__'
-        read_only_fields = ['id', 'objektnummer']
+        # Auto-Buchung Mieter (Stufe 4f-9a): nur ueber POST /objekte/<id>/miet-autobuchung/ aenderbar (mit Protokoll).
+        read_only_fields = ['id', 'objektnummer', 'miet_autobuchung_modus', 'miet_autobuchung_seit']
 
     def validate(self, attrs):
         """Wendet die Modellregeln (`Objekt.clean()`) auf den zusammengeführten Stand an.

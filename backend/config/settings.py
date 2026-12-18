@@ -1,5 +1,6 @@
 from pathlib import Path
 from datetime import timedelta
+from decimal import Decimal
 import os
 from dotenv import load_dotenv
 
@@ -253,6 +254,27 @@ MIET_KAUTION_VERRECHNUNG_UST_AKTIV = os.environ.get(
     'MIET_KAUTION_VERRECHNUNG_UST_AKTIV', 'False'
 ).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
 
+# Auto-Buchung Mieterzahlungen ZH/SEV (Stufe 4f-9): eigenes Opt-in, mehrstufig (Design 4f-9). Dieser globale Schalter ist die erste Ebene:
+# solange False, wird nach einem Kontoauszug-Import KEIN Lauf angestossen (keine Task, keine Abfrage) und der Nachzuegler ist ein No-op;
+# das Verhalten ist exakt das bisherige. Weitere Ebenen: Objekt-Modus (aus|probelauf|scharf), Vertrags-Opt-out. In 4f-9a wird NIE gebucht
+# (nur Probelauf). Nur per Umgebungsvariable schaltbar, Default AUS; je Instanz separat (Prod erst nach Steuerberater/Anwalt).
+def _env_bool(name, default='False'):
+    return os.environ.get(name, default).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
+
+MIET_AUTOBUCHUNG_AKTIV = _env_bool('MIET_AUTOBUCHUNG_AKTIV')
+# Steuerpflichtige Vertraege (USt-Option) werden nur automatisch gebucht, wenn dieser Schalter an ist (Steuerberater-Frage SB-A). Default AUS.
+MIET_AUTOBUCHUNG_UST_AKTIV = _env_bool('MIET_AUTOBUCHUNG_UST_AKTIV')
+# Limits (Design 4f-9, N7): Betrag je Umsatz (EUR), Anzahl und Summe je Objekt und Tag, Hoechstalter des Umsatzes (Tage ab Buchungsdatum),
+# Vorlauf (Tage): eine Sollstellung darf bis zu so viele Tage NACH dem Zahlungsdatum faellig werden (nur bei steuerfreien Vertraegen).
+MIET_AUTOBUCHUNG_MAX_BETRAG = Decimal(os.environ.get('MIET_AUTOBUCHUNG_MAX_BETRAG', '5000'))
+MIET_AUTOBUCHUNG_MAX_ANZAHL_TAG = int(os.environ.get('MIET_AUTOBUCHUNG_MAX_ANZAHL_TAG', '100'))
+MIET_AUTOBUCHUNG_MAX_SUMME_TAG = Decimal(os.environ.get('MIET_AUTOBUCHUNG_MAX_SUMME_TAG', '50000'))
+MIET_AUTOBUCHUNG_MAX_ALTER_TAGE = int(os.environ.get('MIET_AUTOBUCHUNG_MAX_ALTER_TAGE', '45'))
+MIET_AUTOBUCHUNG_VORLAUF_TAGE = int(os.environ.get('MIET_AUTOBUCHUNG_VORLAUF_TAGE', '7'))
+# Version des Regelwerks; wird in jedem Entscheid protokolliert (bei fachlicher Aenderung der Kriterien erhoehen).
+MIET_AUTOBUCHUNG_REGEL_VERSION = os.environ.get('MIET_AUTOBUCHUNG_REGEL_VERSION', '1')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:
@@ -329,6 +351,12 @@ CELERY_BEAT_SCHEDULE = {
     'camt-ordner-scan-alle-2h': {
         'task': 'buchhaltung.camt_ordner_scan',
         'schedule': int(os.environ.get('CAMT_SCAN_INTERVAL_SEC', '7200')),
+    },
+    # Auto-Buchung Mieterzahlungen (Stufe 4f-9a): Nachzuegler fuer Umsaetze, die beim Import-Lauf nicht verarbeitet wurden (Objekt gesperrt,
+    # Celery-Ausfall, neu erkannte Sollstellungen). No-op ohne MIET_AUTOBUCHUNG_AKTIV bzw. ohne Objekt im Modus probelauf/scharf.
+    'miet-autobuchung-nachzuegler-alle-30min': {
+        'task': 'buchhaltung.miet_autobuchung',
+        'schedule': 1800,
     },
     'rechnungen-ordner-scan-alle-5min': {
         'task': 'rechnungen.ordner_scan',

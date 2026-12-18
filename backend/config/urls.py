@@ -46,6 +46,7 @@ def reset_testdaten(request):
         KreditorOP, SollstellungZahlung, OffenerPosten,
         MietZahlung, MietZahlungZuordnung, MietSollstellung, MietSollstellungPosition,
         MietSollstellungslauf, MietKaution, MietKautionBewegung, MietKautionRate,
+        MietAutobuchungEntscheid, MietAutobuchungLauf,
     )
     from apps.abrechnung_wp.models import Wirtschaftsplan
     from apps.rechnungen.models import Rechnung
@@ -78,6 +79,10 @@ def reset_testdaten(request):
         counts['miet_kaution_bewegungen'], _ = MietKautionBewegung.objects.all().delete()
         counts['miet_kaution_raten'],      _ = MietKautionRate.objects.all().delete()
         counts['miet_kautionen'],          _ = MietKaution.objects.all().delete()
+        # Auto-Buchung Mieter (Stufe 4f-9a): Entscheid → PROTECT → Kontoumsatz / MietZahlung; Lauf → PROTECT → Objekt. Zuerst loeschen.
+        # (Das unveraenderliche Einstellungsprotokoll bleibt bewusst bestehen: Objekte werden nicht geloescht.)
+        counts['miet_autobuchung_entscheide'], _ = MietAutobuchungEntscheid.objects.all().delete()
+        counts['miet_autobuchung_laeufe'],     _ = MietAutobuchungLauf.objects.all().delete()
         # Mietmodelle vor Buchung / LastschriftLauf / Kontoumsatz (Mietvertraege, Personenkonten bleiben)
         counts['miet_zahlung_zuordnungen'], _ = MietZahlungZuordnung.objects.all().delete()
         Buchung.objects.filter(Q(miet_zahlung__isnull=False) | Q(miet_sollstellung__isnull=False)).update(

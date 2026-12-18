@@ -617,6 +617,15 @@ class Mietvertrag(models.Model):
                   'Bestand wurde aus dem Einheitentyp vorbelegt (Gewerbe = Unternehmer) und ist zu bestätigen.',
     )
 
+    # Auto-Buchung Mieterzahlungen (Stufe 4f-9a): Opt-OUT je Vertrag (Entscheidung N3).
+    autobuchung_ausgeschlossen = models.BooleanField(
+        default=False, verbose_name='Von der Auto-Buchung ausgeschlossen',
+        help_text='True: Zahlungen dieses Vertrags werden nie automatisch (auch nicht im Probelauf als „würde buchen“) gebucht.',
+    )
+    autobuchung_ausgeschlossen_grund = models.TextField(
+        blank=True, verbose_name='Grund des Ausschlusses von der Auto-Buchung',
+    )
+
     class Meta:
         verbose_name = 'Mietvertrag'
         verbose_name_plural = 'Mietverträge'

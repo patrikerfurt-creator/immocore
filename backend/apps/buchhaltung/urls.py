@@ -24,6 +24,9 @@ from .views import (
     UStVoranmeldungViewSet,
     UStFinanzamtZahlungViewSet,
 )
+from .views_miet_autobuchung import (
+    MietAutobuchungEntscheidViewSet, MietAutobuchungLaufViewSet, ObjektMietAutobuchungLaufView, ObjektMietAutobuchungView,
+)
 from .views_miet_kaution import MietKautionViewSet
 from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
 from .views_vorsteuer_schluessel import VorsteuerSchluesselViewSet
@@ -65,6 +68,8 @@ router.register(r'miet-sollstellungen',     MietSollstellungViewSet,           b
 router.register(r'miet-saldovortraege',     MietSaldovortragViewSet,           basename='miet-saldovortraege')
 router.register(r'miet-zahlungen',          MietZahlungViewSet,                basename='miet-zahlungen')
 router.register(r'miet-kautionen',          MietKautionViewSet,                basename='miet-kautionen')
+router.register(r'miet-autobuchung/entscheide', MietAutobuchungEntscheidViewSet, basename='miet-autobuchung-entscheide')
+router.register(r'miet-autobuchung/laeufe',     MietAutobuchungLaufViewSet,      basename='miet-autobuchung-laeufe')
 router.register(r'ust-voranmeldungen',      UStVoranmeldungViewSet,            basename='ust-voranmeldungen')
 router.register(r'ust-finanzamt-zahlungen', UStFinanzamtZahlungViewSet,        basename='ust-finanzamt-zahlungen')
 router.register(r'vorsteuer-schluessel',    VorsteuerSchluesselViewSet,        basename='vorsteuer-schluessel')
@@ -80,6 +85,9 @@ router.register(r'wkz-ops', WKZOPViewSet, basename='wkz-ops')
 
 urlpatterns = router.urls + [
     path('miet-mahnlaeufe/status/', MietMahnlaufStatusView.as_view(), name='miet-mahnlauf-status'),
+    # Auto-Buchung Mieterzahlungen (Stufe 4f-9a): Status/Moduswechsel und „Lauf jetzt“ je Objekt
+    path('objekte/<str:pk>/miet-autobuchung/', ObjektMietAutobuchungView.as_view(), name='objekt-miet-autobuchung'),
+    path('objekte/<str:pk>/miet-autobuchung/lauf/', ObjektMietAutobuchungLaufView.as_view(), name='objekt-miet-autobuchung-lauf'),
     # Nested: /objekte/{objekt_pk}/wkz-vorlagen/ und /objekte/{objekt_pk}/wkz-forecast/
     path(
         'objekte/<str:objekt_pk>/wkz-vorlagen/',
