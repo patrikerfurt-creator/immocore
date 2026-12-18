@@ -849,6 +849,16 @@ def _gehoert_zur_kaution(z) -> bool:
     ).exists()
 
 
+def _sperre_autobuchung(zahlung, weg: str, user, kontoumsatz=None) -> None:
+    """Storno-Sperre der Auto-Buchung Mieter (Stufe 4f-9b, Design B3): expliziter Service-Aufruf (KEIN Signal) nach jedem Storno, jedem
+    Aufheben der Zuordnung und jeder Ruecklastschrift. Eine automatisch gebuchte Zahlung sperrt ihren Entscheid atomar ('rueckgaengig' +
+    gesperrt); eine stornierte manuelle E-Banking-Zahlung sperrt den Umsatz gegen sofortiges Neubuchen. Laeuft in der Transaktion des
+    Aufrufers (ein Fehler rollt den Storno zurueck, fail-closed)."""
+    from apps.buchhaltung.services.miet_autobuchung_service import sperre_nach_storno
+
+    sperre_nach_storno(zahlung, weg, user, kontoumsatz=kontoumsatz)
+
+
 @transaction.atomic
 def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung=None):
     """Storniert eine aktive Mietzahlung vollstaendig.
@@ -893,6 +903,7 @@ def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung
         z.kontoumsatz = None     # Verknuepfung loesen: der Umsatz kann neu zugeordnet werden
         felder.append('kontoumsatz')
     z.save(update_fields=felder)
+    _sperre_autobuchung(z, 'storno', user, ku)
     zahlung.refresh_from_db()
     return z
 
@@ -917,6 +928,7 @@ def hebe_zuordnung_auf(zahlung, grund: str, user):
     _gegenbuchungen_zahlung(z, user, _heute(), mit_kopf=False)
     z.betrag_zugeordnet = _NULL
     z.save(update_fields=['betrag_zugeordnet'])
+    _sperre_autobuchung(z, 'zuordnung_aufgehoben', user)
     zahlung.refresh_from_db()
     return z
 
@@ -1006,6 +1018,7 @@ def ruecklastschrift_miet_zahlung(zahlung, user, grund: str, ruecklastschrift_da
     ])
     if ku is not None:
         _verbuche_kontoumsatz(ku, kopf_gegen, user)
+    _sperre_autobuchung(z, 'ruecklastschrift', user)
     zahlung.refresh_from_db()
     return z
 

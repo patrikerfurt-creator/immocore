@@ -272,6 +272,8 @@ MIET_AUTOBUCHUNG_MAX_ANZAHL_TAG = int(os.environ.get('MIET_AUTOBUCHUNG_MAX_ANZAH
 MIET_AUTOBUCHUNG_MAX_SUMME_TAG = Decimal(os.environ.get('MIET_AUTOBUCHUNG_MAX_SUMME_TAG', '50000'))
 MIET_AUTOBUCHUNG_MAX_ALTER_TAGE = int(os.environ.get('MIET_AUTOBUCHUNG_MAX_ALTER_TAGE', '45'))
 MIET_AUTOBUCHUNG_VORLAUF_TAGE = int(os.environ.get('MIET_AUTOBUCHUNG_VORLAUF_TAGE', '7'))
+# Scharfschaltung: Mindestzahl verglichener Probelauf-Umsaetze (zusaetzlich zu 28 Tagen, 2 Kalendermonaten und Quote 100 %).
+MIET_AUTOBUCHUNG_SCHARF_MIN_VERGLEICHE = int(os.environ.get('MIET_AUTOBUCHUNG_SCHARF_MIN_VERGLEICHE', '10'))
 # Version des Regelwerks; wird in jedem Entscheid protokolliert (bei fachlicher Aenderung der Kriterien erhoehen).
 MIET_AUTOBUCHUNG_REGEL_VERSION = os.environ.get('MIET_AUTOBUCHUNG_REGEL_VERSION', '1')
 

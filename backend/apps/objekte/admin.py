@@ -28,6 +28,8 @@ class ObjektAdmin(admin.ModelAdmin):
     search_fields = ['bezeichnung', 'strasse', 'ort', 'plz']
     ordering = ['bezeichnung']
     inlines = [ObjektHandwerkerInline, MahnEinstellungInline]
+    # Auto-Buchung Mieter: Modus und Beginn aendern sich NUR ueber den Service (Einstellungsprotokoll, Voraussetzungen, Superuser), nie im Admin.
+    readonly_fields = ['miet_autobuchung_modus', 'miet_autobuchung_seit']
 
 
 @admin.register(Eingang)

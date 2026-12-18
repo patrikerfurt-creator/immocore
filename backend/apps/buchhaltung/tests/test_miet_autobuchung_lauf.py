@@ -1,5 +1,5 @@
 """Stufe 4f-9a: Lauf der Auto-Buchung (nur Probelauf): schreibt NUR Entscheid/Lauf, Neupruefung statt neuer Zeile, Fehlerisolation,
-Schutzschalter, Schalter aus, Modus scharf (nichts buchen), Abgleich/Quote, Task und Import-Hook, Constraints.
+Schutzschalter, Schalter aus, Abgleich/Quote, Task und Import-Hook, Constraints.
 """
 from datetime import date
 from unittest import mock
@@ -175,16 +175,7 @@ class SchalterTest(AutobuchungBasis):
         self.assertEqual(MietAutobuchungEntscheid.objects.filter(kontoumsatz=ku1).count(), 1)
         self.assertEqual(MietAutobuchungEntscheid.objects.filter(kontoumsatz=ku2).count(), 0)
 
-    def test_modus_scharf_bucht_in_9a_nichts(self):
-        self.sollstellung()
-        ku = self.ku()
-        self.objekt_probelauf('scharf')
-        vorher, felder_vorher = self.zustand(), felder(ku)
-        svc.fuehre_lauf_aus([self.objekt.pk], 'manuell')
-        e = MietAutobuchungEntscheid.objects.get(kontoumsatz=ku)
-        self.assertEqual((e.modus, e.ergebnis, e.gruende), ('scharf', 'abgelehnt', ['scharf_nicht_gebaut']))
-        self.assertEqual(self.zustand(), vorher)
-        self.assertEqual(felder(ku), felder_vorher)
+    # Modus 'scharf' (bucht ab 4f-9b): siehe test_miet_autobuchung_9b_*.py
 
     def test_weg_objekt_wird_nie_bearbeitet(self):
         weg = Objekt.objects.create(objektnummer='990777', objekt_typ='WEG', bezeichnung='WEG', strasse='X 1', plz='60000', ort='T',
@@ -330,7 +321,7 @@ class AbgleichUndQuoteTest(AutobuchungBasis):
         MietAutobuchungEntscheid.objects.bulk_create([
             MietAutobuchungEntscheid(
                 kontoumsatz=self.ku(erkennen=False, vz=f'q{i}'), objekt=self.objekt, modus='probelauf', ergebnis='wuerde_buchen',
-                zuletzt_geprueft_am=timezone.now(), abgleich=a,
+                zuletzt_geprueft_am=timezone.now(), abgleich=a, regel_version='1',          # nur Entscheide der aktuellen Regelversion zaehlen
             ) for i, a in enumerate(['gleich', 'gleich', 'gleich', 'anderer_betrag', 'nicht_gebucht'])
         ])
         q = svc.probelauf_quote(self.objekt)

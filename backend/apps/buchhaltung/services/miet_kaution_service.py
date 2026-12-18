@@ -1424,6 +1424,12 @@ def storniere_bewegung(bewegung, user, grund: str):
     if ku is not None:
         for b in buchungen:
             _gib_kontoumsatz_frei(ku, b.pk)
+        if ku.status != 'verbucht' and ku.betrag > 0:
+            # Der Umsatz ist wieder offen/erkannt/vorschlag (Eingang, Split, Zins): die Auto-Buchung Mieter darf ihn nie automatisch als Miete neu
+            # buchen (Storno-Sperre B3, explizit aus dem Buchungspfad; auch beim Split, dessen Mietanteil-Zahlung keinen Kontoumsatz traegt).
+            from apps.buchhaltung.services.miet_autobuchung_service import sperre_kontoumsatz_nach_storno
+
+            sperre_kontoumsatz_nach_storno(ku)
     for k in kautionen.values():
         _oeffne_phase_nach_storno(k)
     return stornos[0]

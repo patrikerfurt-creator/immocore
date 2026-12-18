@@ -1,4 +1,4 @@
-"""Stufe 4f-9a: REST der Auto-Buchung - Moduswechsel (aus <-> probelauf, scharf hart abgelehnt), Protokoll, Status, „Lauf jetzt“,
+"""Stufe 4f-9a: REST der Auto-Buchung - Moduswechsel (aus <-> probelauf; scharf nur Superuser mit Voraussetzungen: siehe 9b), Protokoll, Status, „Lauf jetzt“,
 read-only Entscheide/Laeufe, Objekt-PATCH kann den Modus nicht aendern.
 """
 from datetime import date
@@ -68,22 +68,22 @@ class ModuswechselTest(ApiBasis):
             resp = self.client.post(self.url(), {'modus': 'aus'}, format='json')
         self.assertEqual(resp.status_code, 200, resp.content)
 
-    def test_scharf_wird_hart_abgelehnt(self):
+    def test_scharf_ist_nur_fuer_superuser_erlaubt(self):
         for start in ('aus', 'probelauf'):
             Objekt.objects.filter(pk=self.objekt.pk).update(miet_autobuchung_modus=start)
             resp = self.client.post(self.url(), {'modus': 'scharf', 'bestaetigung': True, 'begruendung': 'bitte'}, format='json')
-            self.assertEqual(resp.status_code, 400, resp.content)
-            self.assertIn('4f-9b', resp.json()['error'])
+            self.assertEqual(resp.status_code, 403, resp.content)
             self.objekt.refresh_from_db()
             self.assertEqual(self.objekt.miet_autobuchung_modus, start)
         self.assertFalse(MietAutobuchungEinstellungsprotokoll.objects.exists())
 
-    def test_scharf_auch_fuer_superuser_abgelehnt(self):
+    def test_scharf_auch_fuer_superuser_nur_mit_erfuellten_voraussetzungen(self):
         from django.contrib.auth import get_user_model
         chef = get_user_model().objects.create_superuser('chef', 'c@example.org', 'x')
         self.client.force_authenticate(chef)
         resp = self.client.post(self.url(), {'modus': 'scharf', 'bestaetigung': True, 'begruendung': 'bitte'}, format='json')
         self.assertEqual(resp.status_code, 400)
+        self.assertIn('Scharfschaltung nicht möglich', resp.json()['error'])
 
     def test_globaler_schalter_aus_wechsel_nach_probelauf_409(self):
         self.ausschalten_ohne_protokoll()

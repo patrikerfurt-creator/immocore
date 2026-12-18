@@ -1,11 +1,11 @@
 """
-Auto-Buchung Mieterzahlungen ZH/SEV (Stufe 4f-9a) - Backend-Kern OHNE Buchung (nur Probelauf).
+Auto-Buchung Mieterzahlungen ZH/SEV (Stufe 4f-9a Probelauf, 4f-9b scharf).
 
 Eine eindeutig erkannte Mieter-Ueberweisung (Pipeline-Stufe 1m, Status 'vorschlag') wird nach einem Kontoauszug-Import gegen ein
-strenges Regelwerk geprueft. In 4f-9a wird dabei NIE gebucht: der Probelauf schreibt ausschliesslich ``MietAutobuchungEntscheid`` und
-``MietAutobuchungLauf`` (keine Buchung, keine ``MietZahlung``, keine Aenderung am Kontoumsatz). Der Modus ``scharf`` ist nicht
-freigeschaltet (Moduswechsel wird abgelehnt; ein trotzdem gesetzter Modus erzeugt nur einen abgelehnten Entscheid
-``scharf_nicht_gebaut``).
+strenges Regelwerk geprueft. Im Modus ``probelauf`` schreibt der Lauf ausschliesslich ``MietAutobuchungEntscheid`` und
+``MietAutobuchungLauf`` (keine Buchung, keine ``MietZahlung``, keine Aenderung am Kontoumsatz). Im Modus ``scharf`` (4f-9b) bucht er
+einen Umsatz, der ALLE Kriterien erfuellt, ueber denselben Weg wie der Klick (``erfasse_miet_zahlung``, ``quelle='ebanking'``,
+Standard-Tilgung) im Namen des System-Users ``immocore-autopilot``, mit Nachkontrolle in derselben Transaktion.
 
 Die bestehende Erkennungs-Pipeline (``fuehre_erkennung_aus``) und ``Objekt.auto_verbuchen_aktiv`` bleiben unberuehrt: dieses Modul
 liest ``auto_verbuchen_aktiv`` nicht, nutzt weder ``BankMatchRegel`` noch ``verbuche()`` und lernt nichts.
@@ -15,8 +15,12 @@ Aufbau (eine Funktion = eine Aufgabe):
 * ``pruefe``                 REINE Kriterienfunktion (kein Schreiben): ``Ergebnis`` mit Grundcodes, Signalen und Tilgungsplan.
 * ``kandidaten``             Kontoumsaetze eines Objekts, die ein Lauf pruefen soll (kein Rueckstau, Altersgrenze, nicht gesperrt).
 * ``fuehre_lauf_aus``        Lauf je Objekt (Modus/Schalter/Typ, je Umsatz eigene Transaktion mit Sperren, Entscheid, Protokoll).
-* ``abgleich_aktualisieren`` / ``probelauf_quote``  Probelauf-Entscheid gegen spaeter manuell gebuchte Zahlung (Kriterium fuer 4f-9b).
-* ``wechsle_modus``          Moduswechsel (aus <-> probelauf) mit unveraenderlichem Einstellungsprotokoll; ``scharf`` kommt in 4f-9b.
+* ``_buche_unter_sperren``   Buchungsweg (scharf): Idempotenz, ``erfasse_miet_zahlung``, ``_nachkontrolle``, Entscheid 'gebucht'.
+* ``sperre_nach_storno``     Storno-Sperre B3: explizit aus ``storniere_miet_zahlung``/``hebe_zuordnung_auf``/``ruecklastschrift_miet_zahlung``
+                             aufgerufen (keine Signals); der Umsatz wird nie wieder automatisch gebucht.
+* ``markiere_geprueft``, ``markiere_geprueft_sammel``, ``mache_rueckgaengig``, ``buche_um``   Pruefliste (Aktionen).
+* ``abgleich_aktualisieren`` / ``abgleich_fuer_umsatz`` / ``probelauf_quote``  Probelauf-Entscheid gegen spaeter manuell gebuchte Zahlung.
+* ``scharf_voraussetzungen`` / ``wechsle_modus``  Moduswechsel (aus/probelauf/scharf) mit unveraenderlichem Einstellungsprotokoll.
 * ``loese_lauf_nach_import_aus``  Hook am Ende eines camt.053-Imports (``transaction.on_commit``, nur bei Schalter an UND Objekt aktiv).
 
 Grundcodes (``GRUND_TEXTE``), nach den NIE-Regeln des Designs gruppiert:
@@ -33,16 +37,18 @@ Grundcodes (``GRUND_TEXTE``), nach den NIE-Regeln des Designs gruppiert:
 11 Limits/Zeit:   limit_betrag, limit_tag, zu_alt, vor_seit
 12 Status:         bereits_storniert, status_ungeeignet
  + Signalpaar:     nur_referenz, kein_iban_signal, kein_betragssignal, kein_vorschlag, quelle_ungeeignet, veraendert
- + Rahmen:         nicht_mietobjekt, anderes_objekt, kein_eingang, plan_fehler, scharf_nicht_gebaut
+ + Rahmen:         nicht_mietobjekt, anderes_objekt, kein_eingang, plan_fehler
+ + Buchungsweg (9b): plan_abweichend, buchung_abgelehnt (Ergebnis 'fehler'/'abgelehnt'), rueckgaengig_*, umgebucht, manuell_storniert
 
-Hook-Punkte fuer 4f-9b: ``_bearbeite_umsatz_gesperrt`` (nach ``pruefe`` unter den Sperren Objekt -> Personenkonto -> Kontoumsatz: hier
-folgt ``erfasse_miet_zahlung`` im selben Savepoint samt Nachkontrolle), ``_schreibe_entscheid`` (Ergebnis 'gebucht' + ``miet_zahlung``),
-Storno-Sperre (``gesperrt=True``) im Service ``miet_zahlung_service`` (alle Storno-Wege), ``wechsle_modus`` (scharf: Superuser,
-voller Mietzyklus, Abgleich-Quote).
+Sperrreihenfolge im Buchungsweg: Objekt (no_key, skip_locked) -> Personenkonto (aus dem gespeicherten Vorschlag, skip_locked) ->
+Kontoumsatz (skip_locked) -> ``erfasse_miet_zahlung`` (Objekt/Personenkonto/Kontoumsatz erneut = dieselbe Transaktion, dann
+Sollstellungen). Die Storno-Wege sperren Personenkonto -> Kontoumsatz -> Zahlung -> Sollstellungen und schreiben den Entscheid ZULETZT.
 """
 from __future__ import annotations
 
 import logging
+import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -64,7 +70,14 @@ MODUS_AUS, MODUS_PROBELAUF, MODUS_SCHARF = 'aus', 'probelauf', 'scharf'
 AKTIVE_MODI = (MODUS_PROBELAUF, MODUS_SCHARF)
 QUELLEN = (erk.QUELLE_IBAN, erk.QUELLE_REFERENZ)
 AUSLOESER = ('import', 'manuell', 'zeitplan')
+AUTOPILOT_USERNAME = 'immocore-autopilot'     # System-User (Datenmigration buchhaltung 0025); nie ein echter Benutzer
+IDEMPOTENZ_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_DNS, 'miet-autobuchung.immocore')
+MIN_PROBELAUF_TAGE = 28                   # Scharfschaltung: Probelauf mindestens so lange (ein voller Mietzyklus, N5)
+MIN_ZYKLUS_MONATE = 2                     # ... UND verglichene Zahlungen aus mindestens so vielen Kalendermonaten (oder Spanne >= 28 Tage)
+MAX_SAMMEL = 500                          # Sammelaktion 'geprueft': hoechstens so viele IDs je Aufruf
 MAX_FEHLER_JE_LAUF = 3                    # Schutzschalter: mehr als 3 Fehler je Objekt und Lauf brechen den Objekt-Lauf ab
+MAX_FEHLER_JE_UMSATZ = 3                  # Dauerfehler: nach so vielen aufeinanderfolgenden Fehlern wird der Umsatz gesperrt (nur manuell buchbar)
+MIN_VERGLEICHE_STANDARD = 10              # Scharfschaltung: mindestens so viele verglichene Probelauf-Umsaetze (Setting ...SCHARF_MIN_VERGLEICHE)
 FORDERUNGSFALL_ENDSTATI = ('erfolgreich', 'uneinbringlich', 'abschreibung')
 _SIGNALE_IBAN = (erk.SIGNAL_IBAN, erk.SIGNAL_IBAN_MANDAT)
 _SIGNALE_BETRAG = (erk.SIGNAL_BETRAG_EINZEL, erk.SIGNAL_BETRAG_SUMME)
@@ -74,10 +87,7 @@ _NULL = Decimal('0.00')
 MSG_SCHALTER_AUS = (
     'Die Auto-Buchung Mieter ist auf diesem System nicht freigeschaltet (Einstellung MIET_AUTOBUCHUNG_AKTIV ist aus).'
 )
-MSG_SCHARF_NICHT_GEBAUT = (
-    'Der Modus „scharf“ ist noch nicht verfügbar: automatisches Buchen kommt erst in Stufe 4f-9b. '
-    'Zulässig sind „aus“ und „probelauf“ (der Probelauf bucht nichts).'
-)
+MSG_NUR_SUPERUSER = 'Die Scharfschaltung der Auto-Buchung ist nur Superusern vorbehalten.'
 
 GRUND_TEXTE = {
     'kaution': 'Kaution (Stichwort, Kautionserkennung oder Betrag = offene Kaution/Rate)',
@@ -116,7 +126,19 @@ GRUND_TEXTE = {
     'anderes_objekt': 'Der Kontoumsatz gehört nicht zu diesem Objekt',
     'kein_eingang': 'Der Kontoumsatz ist kein Zahlungseingang',
     'plan_fehler': 'Der Tilgungsplan konnte nicht berechnet werden',
-    'scharf_nicht_gebaut': 'Der Modus „scharf“ ist in dieser Version noch nicht verfügbar (nichts gebucht)',
+    'scharf_ohne_protokoll': 'Der Modus „scharf“ ist am Objekt gesetzt, aber nicht durch eine protokollierte Scharfschaltung gedeckt (nichts gebucht)',
+    'system_user_unsicher': 'Der System-User der Auto-Buchung ist unsicher konfiguriert (Superuser/Mitarbeiter oder mit Passwort): nichts gebucht',
+    'bankkonto_ruecklage': 'Das Bank-Sachkonto ist nicht das Bewirtschaftungskonto 18000 (z. B. Rücklagen-Bankkonto 18911): bleibt manuell',
+    'fehler_gesperrt': 'Wiederholter Fehler bei diesem Umsatz: gesperrt, nur noch manuell buchbar',
+    'scharf_nicht_gebaut': 'Der Modus „scharf“ war in Stufe 4f-9a noch nicht verfügbar (nichts gebucht)',
+    'plan_abweichend': 'Die Nachkontrolle hat eine Abweichung zwischen Plan und tatsächlicher Buchung gefunden: alles zurückgerollt, nichts gebucht; der Umsatz ist gesperrt (nur manuell buchbar)',
+    'buchung_abgelehnt': 'Die Buchung wurde von der Buchungs-Engine abgelehnt (nichts gebucht)',
+    'fehler': 'Unerwarteter Fehler (nichts gebucht)',
+    'rueckgaengig_storno': 'Rückgängig gemacht: Mietzahlung storniert (nie wieder automatisch)',
+    'rueckgaengig_zuordnung_aufgehoben': 'Rückgängig gemacht: Zuordnung der Mietzahlung aufgehoben (nie wieder automatisch)',
+    'rueckgaengig_ruecklastschrift': 'Rückgängig gemacht: Rücklastschrift (nie wieder automatisch)',
+    'umgebucht': 'Rückgängig gemacht und manuell einem anderen Mieter zugeordnet',
+    'manuell_storniert': 'Eine manuelle Mietzahlung zu diesem Umsatz wurde storniert: nie automatisch buchen',
 }
 
 
@@ -126,6 +148,18 @@ class MietAutobuchungFehler(ValidationError):
 
 class MietAutobuchungKonflikt(MietAutobuchungFehler):
     """Zustandskonflikt (REST 409): Schalter aus."""
+
+
+class MietAutobuchungVerboten(MietAutobuchungFehler):
+    """Fehlende Berechtigung (REST 403): Scharfschaltung nur Superuser."""
+
+
+class SystemUserUnsicher(Exception):
+    """Der System-User ``immocore-autopilot`` ist nicht fail-closed konfiguriert (Superuser/Mitarbeiter oder nutzbares Passwort)."""
+
+
+class PlanAbweichung(Exception):
+    """Die Nachkontrolle nach der Buchung weicht vom Plan ab: die Transaktion wird zurueckgerollt (Savepoint)."""
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +178,11 @@ def ust_aktiv() -> bool:
 
 def regel_version() -> str:
     return str(getattr(settings, 'MIET_AUTOBUCHUNG_REGEL_VERSION', '1'))
+
+
+def min_vergleiche() -> int:
+    """Mindestzahl verglichener Probelauf-Umsaetze fuer die Scharfschaltung (Setting ``MIET_AUTOBUCHUNG_SCHARF_MIN_VERGLEICHE``, Standard 10)."""
+    return max(1, int(getattr(settings, 'MIET_AUTOBUCHUNG_SCHARF_MIN_VERGLEICHE', MIN_VERGLEICHE_STANDARD)))
 
 
 def limits() -> dict:
@@ -335,11 +374,14 @@ def _vertrag_codes(ku, pk, mv) -> list:
 
 
 def _tageszaehler(objekt, ausser_ku) -> tuple:
-    """(Anzahl, Summe) der heute bewerteten 'wuerde_buchen'/'gebucht'-Entscheide des Objekts, ohne den Umsatz selbst."""
+    """(Anzahl, Summe) der heute bewerteten 'wuerde_buchen'/'gebucht'-Entscheide des Objekts, ohne den Umsatz selbst.
+
+    Heute automatisch gebuchte und danach rueckgaengig gemachte Umsaetze zaehlen weiter mit (das Limit ist ein Laufschutz).
+    """
     from apps.buchhaltung.models import MietAutobuchungEntscheid
 
     qs = MietAutobuchungEntscheid.objects.filter(
-        objekt=objekt, ergebnis__in=['wuerde_buchen', 'gebucht'], zuletzt_geprueft_am__date=timezone.localdate(_jetzt()),
+        objekt=objekt, ergebnis__in=['wuerde_buchen', 'gebucht', 'rueckgaengig'], zuletzt_geprueft_am__date=timezone.localdate(_jetzt()),
     ).exclude(kontoumsatz_id=ausser_ku.pk)
     summe = qs.aggregate(s=Sum('kontoumsatz__betrag'))['s'] or _NULL
     return qs.count(), summe
@@ -506,8 +548,11 @@ def _buchhaltungs_codes(ku, objekt, plan) -> list:
     if wj.status != 'offen':
         return ['wj_geschlossen']
     codes = []
-    if _ermittle_bank_sachkonto(ku) is None:
+    bank = _ermittle_bank_sachkonto(ku)
+    if bank is None:
         codes.append('konto_fehlt')
+    elif bank.kontonummer != '18000':                 # Ruecklagen-Bankkonto (18911) oder Fallback auf ein anderes Konto: nie automatisch
+        codes.append('bankkonto_ruecklage')
     if plan is None:
         return codes
     ist_methode = any(e['buchungsmethode'] == 'ist' for e in plan['sollstellungen'])
@@ -587,6 +632,8 @@ def kandidaten(objekt):
     """
     from apps.buchhaltung.models import Kontoumsatz
 
+    from django.db.models import Case, IntegerField, Value, When
+
     seit = objekt.miet_autobuchung_seit
     if seit is None:
         return Kontoumsatz.objects.none()
@@ -598,7 +645,9 @@ def kandidaten(objekt):
         )
         .exclude(autobuchung_entscheid__gesperrt=True)
         .exclude(autobuchung_entscheid__ergebnis__in=['gebucht', 'rueckgaengig'])
-        .order_by('buchungsdatum', 'importiert_am', 'pk')
+        # Umsaetze mit frueherem Fehler zuletzt: ein haengender alter Umsatz blockiert weder neue Umsaetze noch loest er dauerhaft den Schutzschalter aus
+        .annotate(fehler_rang=Case(When(autobuchung_entscheid__ergebnis='fehler', then=Value(1)), default=Value(0), output_field=IntegerField()))
+        .order_by('fehler_rang', 'buchungsdatum', 'importiert_am', 'pk')
     )
 
 
@@ -610,6 +659,8 @@ ERG_UEBERSPRUNGEN = 'uebersprungen'
 ERG_OBJEKT_GESPERRT = 'objekt_gesperrt'
 ERG_MODUS_GEAENDERT = 'modus_geaendert'
 ERG_FEHLER = 'fehler'
+ERG_BEREITS_VERBUCHT = 'uebersprungen_bereits_verbucht'      # paralleler Klick/Lauf war schneller oder Idempotenzschluessel existiert
+_UEBERSPRUNGEN = (ERG_UEBERSPRUNGEN, ERG_BEREITS_VERBUCHT)
 
 
 def _sperre_objekt(objekt_id):
@@ -631,14 +682,18 @@ def _sperre_kontoumsatz_skip(ku_id):
     return Kontoumsatz.objects.select_for_update(of=('self',), skip_locked=True).select_related('objekt', 'bankkonto').filter(pk=ku_id).first()
 
 
-def _schreibe_entscheid(ku, objekt, modus: str, ergebnis: Ergebnis, lauf):
-    """Legt den Entscheid an oder aktualisiert ihn (OneToOne ``kontoumsatz``): keine neue Zeile bei Neupruefung."""
+def _schreibe_entscheid(ku, objekt, modus: str, ergebnis: Ergebnis, lauf, miet_zahlung=None, **extra):
+    """Legt den Entscheid an oder aktualisiert ihn (OneToOne ``kontoumsatz``): keine neue Zeile bei Neupruefung.
+
+    ``miet_zahlung`` nur beim Ergebnis 'gebucht' (die automatisch erzeugte Zahlung); ``extra``: weitere Felder (z.B. ``gesperrt``,
+    ``rueckgaengig_am``), die zusammen mit dem Ergebnis geschrieben werden muessen (CheckConstraints).
+    """
     from apps.buchhaltung.models import MietAutobuchungEntscheid
 
     werte = dict(
         objekt=objekt, personenkonto_id=ergebnis.personenkonto_id, lauf=lauf, modus=modus, ergebnis=ergebnis.ergebnis,
         gruende=list(ergebnis.gruende), signale=list(ergebnis.signale), plan=ergebnis.plan, regel_version=regel_version(),
-        zuletzt_geprueft_am=_jetzt(),
+        zuletzt_geprueft_am=_jetzt(), miet_zahlung=miet_zahlung, **extra,
     )
     entscheid = MietAutobuchungEntscheid.objects.filter(kontoumsatz_id=ku.pk).first()
     if entscheid is None:
@@ -657,10 +712,11 @@ def _geschuetzter_entscheid(ku) -> bool:
 
 
 def _bearbeite_umsatz_gesperrt(ku_id, objekt_id, lauf) -> str:
-    """Prueft einen Umsatz unter den Sperren Objekt (no_key) -> Personenkonto -> Kontoumsatz (nichts wartet: skip_locked).
+    """Prueft (und im Modus 'scharf' bucht) einen Umsatz unter den Sperren Objekt (no_key) -> Personenkonto -> Kontoumsatz.
 
-    Modus, Status und Entscheid werden erst UNTER der Sperre geprueft. Der Probelauf schreibt nur den Entscheid. Rueckgabe:
-    Ergebniscode ('wuerde_buchen' | 'abgelehnt' | ERG_*).
+    Nichts wartet (skip_locked). Modus, Status und Entscheid-Sperre werden erst UNTER den Sperren gelesen. Der Probelauf schreibt nur
+    den Entscheid, der Modus 'scharf' bucht bei ``wuerde_buchen`` ueber ``_buche_unter_sperren``. Rueckgabe: Ergebniscode
+    ('wuerde_buchen' | 'gebucht' | 'abgelehnt' | ERG_*).
     """
     objekt = _sperre_objekt(objekt_id)
     if objekt is None:
@@ -675,15 +731,192 @@ def _bearbeite_umsatz_gesperrt(ku_id, objekt_id, lauf) -> str:
     ku = _sperre_kontoumsatz_skip(ku_id)
     if ku is None or _geschuetzter_entscheid(ku):
         return ERG_UEBERSPRUNGEN
+    if ku.erkannt_personenkonto_id != vorschlag_pk:        # Erkennung zwischen Lesen und Sperre geaendert: gesperrt wurde das falsche Konto
+        return ERG_UEBERSPRUNGEN
+    if ku.status != 'vorschlag':                           # paralleler Klick (oder anderer Weg) war schneller: nichts schreiben, nichts buchen
+        return ERG_BEREITS_VERBUCHT if ku.status == 'verbucht' else ERG_UEBERSPRUNGEN
 
     modus = objekt.miet_autobuchung_modus
-    if modus == MODUS_SCHARF:
-        # 4f-9a: nichts buchen. 4f-9b ersetzt diesen Zweig durch den Buchungsweg (erfasse_miet_zahlung + Nachkontrolle).
-        ergebnis = _abgelehnt(['scharf_nicht_gebaut'])
-    else:
-        ergebnis = pruefe(ku, objekt)
+    ergebnis = pruefe(ku, objekt)
+    if modus == MODUS_SCHARF and ergebnis.wuerde_buchen:
+        return _buche_unter_sperren(ku, objekt, ergebnis, lauf)
     _schreibe_entscheid(ku, objekt, modus, ergebnis, lauf)
     return ergebnis.ergebnis
+
+
+# ---------------------------------------------------------------------------
+# Buchungsweg (Modus scharf)
+# ---------------------------------------------------------------------------
+
+def _system_user():
+    """Der System-User ``immocore-autopilot`` (Datenmigration 0025), FAIL-CLOSED: ist der vorhandene Benutzer Superuser/Mitarbeiter oder hat er ein
+    nutzbares Passwort, wird nicht gebucht (``SystemUserUnsicher``). Fehlt er (z.B. nach einem Flush), wird er inaktiv und ohne nutzbares Passwort
+    angelegt (``erstellt_von``/``verbucht_von`` sind Fremdschluessel und verlangen keinen aktiven Benutzer). Nie wird ein echter Benutzer verwendet."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.hashers import make_password
+
+    user, _neu = get_user_model().objects.get_or_create(
+        username=AUTOPILOT_USERNAME,
+        defaults=dict(
+            first_name='IMMOCORE', last_name='Autopilot', email='autopilot@noreply.immocore.local', is_active=False,
+            is_staff=False, is_superuser=False, password=make_password(None),
+        ),
+    )
+    if user.is_superuser or user.is_staff or user.has_usable_password():
+        raise SystemUserUnsicher(f'Der Benutzer {AUTOPILOT_USERNAME} ist Superuser/Mitarbeiter oder hat ein nutzbares Passwort.')
+    return user
+
+
+def _scharf_protokolliert(objekt) -> bool:
+    """Fail-closed-Netz gegen eine Umgehung der Scharfschaltung (Admin, Shell, QuerySet.update): der juengste Eintrag des Einstellungsprotokolls
+    muss 'scharf' sein, und ``miet_autobuchung_seit`` darf nicht VOR dessen Zeitpunkt liegen (kein Rueckdatieren)."""
+    from apps.buchhaltung.models import MietAutobuchungEinstellungsprotokoll
+
+    letzter = MietAutobuchungEinstellungsprotokoll.objects.filter(objekt=objekt).order_by('-geaendert_am').first()
+    seit = objekt.miet_autobuchung_seit
+    return letzter is not None and letzter.modus_neu == MODUS_SCHARF and seit is not None and seit >= letzter.geaendert_am
+
+
+def idempotenz_schluessel(ku) -> uuid.UUID:
+    """Deterministischer Idempotenzschluessel der Auto-Buchung eines Umsatzes (genau eine Zahlung je Umsatz)."""
+    return uuid.uuid5(IDEMPOTENZ_NAMESPACE, f'miet-auto:{ku.pk}')
+
+
+def _buchungstext(ku) -> str:
+    return f"{ku.verwendungszweck or 'E-Banking Zahlungseingang'} — Auto-Buchung, Regel v{regel_version()}"
+
+
+def _plan_positionen_soll(plan) -> list:
+    """Geplante Positionen als sortierte Tupel (Sollstellung, BA, Betrag, Netto, USt) fuer den Vergleich mit der echten Tilgung."""
+    ergebnis = []
+    for eintrag in plan['sollstellungen']:
+        for t in eintrag['positionen']:
+            ergebnis.append((eintrag['sollstellung_id'], t['ba'], Decimal(t['betrag']), Decimal(t['netto']), Decimal(t['ust'])))
+    return sorted(ergebnis)
+
+
+def _nachkontrolle(zahlung, ku, ergebnis: Ergebnis) -> None:
+    """Prueft die gebuchte Zahlung gegen den Plan (dieselbe Transaktion): Abweichung => ``PlanAbweichung`` => Rollback.
+
+    Kontrolliert: Zahlung aktiv/ebanking/richtiges Konto, Betrag und Datum = Umsatz, Guthaben 0 (Cache UND Summe der Zuordnungen),
+    getilgte Positionen (Sollstellung, BA, Betrag, Netto, USt) exakt = Plan, jede getilgte Sollstellung voll bezahlt, Umsatz verbucht.
+    """
+    from apps.buchhaltung.models import Kontoumsatz, MietSollstellung, MietZahlung, MietZahlungZuordnung
+
+    z = MietZahlung.objects.get(pk=zahlung.pk)
+    plan = ergebnis.plan or {}
+    if (z.status != 'aktiv' or z.quelle != 'ebanking' or z.kontoumsatz_id != ku.pk or z.personenkonto_id != ergebnis.personenkonto_id
+            or z.betrag != ku.betrag or z.zahlungsdatum != ku.buchungsdatum):
+        raise PlanAbweichung('Die Zahlung entspricht nicht dem Kontoumsatz oder dem geplanten Mieterkonto.')
+    zuordnungen = list(MietZahlungZuordnung.objects.select_related('position__ba').filter(zahlung=z, storniert_am__isnull=True))
+    if z.guthaben != 0 or z.betrag_zugeordnet != z.betrag or sum(zu.betrag for zu in zuordnungen) != z.betrag:
+        raise PlanAbweichung('Es ist Guthaben entstanden oder die Zuordnung deckt den Betrag nicht voll ab.')
+    ist = sorted((str(zu.sollstellung_id), zu.position.ba.nr, zu.betrag, zu.netto_teil, zu.ust_teil) for zu in zuordnungen)
+    if ist != _plan_positionen_soll(plan):
+        raise PlanAbweichung('Die getilgten Positionen weichen vom Tilgungsplan ab.')
+    if sum(zu.netto_teil for zu in zuordnungen) != Decimal(plan['netto_summe']) or sum(zu.ust_teil for zu in zuordnungen) != Decimal(plan['ust_summe']):
+        raise PlanAbweichung('Netto/USt der Tilgung weichen vom Plan ab.')
+    for ss in MietSollstellung.objects.filter(pk__in={zu.sollstellung_id for zu in zuordnungen}):
+        if ss.ist_betrag != ss.summe_brutto:
+            raise PlanAbweichung(f'Die Sollstellung {ss.opos_nr} ist nach der Tilgung nicht voll bezahlt.')
+    ku_neu = Kontoumsatz.objects.get(pk=ku.pk)
+    if ku_neu.status != 'verbucht' or ku_neu.buchung_id != z.buchung_id:
+        raise PlanAbweichung('Der Kontoumsatz ist nach der Buchung nicht verbucht.')
+    _nachkontrolle_hauptbuch(z, ku, ergebnis)
+
+
+def _nachkontrolle_hauptbuch(zahlung, ku, ergebnis: Ergebnis) -> None:
+    """Hauptbuch-Pruefung der gebuchten Zahlung (reine Pruefung im Auto-Pfad): Kopfbuchung Soll = Bank-Sachkonto des Umsatzes (genau eine
+    Bank-Soll-Buchung), Betrag = Umsatz, Mieterkonto-Bein; Teilbuchungen-Haben (Ist-Erloes/USt) = Summe der Ist-Sollstellungen des Plans."""
+    from apps.buchhaltung.models import Buchung
+    from apps.buchhaltung.services.ebanking_buchungs_service import _ermittle_bank_sachkonto
+
+    bank = _ermittle_bank_sachkonto(ku)
+    kopf = Buchung.objects.filter(pk=zahlung.buchung_id).first()
+    if (bank is None or kopf is None or kopf.soll_konto_id != bank.pk or kopf.haben_konto_id is not None or kopf.betrag != ku.betrag
+            or kopf.personenkonto_id != zahlung.personenkonto_id or kopf.buchungsdatum != ku.buchungsdatum):
+        raise PlanAbweichung('Die Kopfbuchung entspricht nicht dem Umsatz (Bank-Sachkonto, Betrag, Mieterkonto oder Datum).')
+    if Buchung.objects.filter(miet_zahlung_id=zahlung.pk, soll_konto_id=bank.pk).count() != 1:
+        raise PlanAbweichung('Es gibt nicht genau eine Bank-Buchung zu dieser Zahlung.')
+    ist_haben = sum(b.betrag for b in Buchung.objects.filter(parent_buchung_id=kopf.pk, haben_konto__isnull=False))
+    erwartet = sum(Decimal(e['vorgesehen']) for e in (ergebnis.plan or {}).get('sollstellungen', []) if e['buchungsmethode'] == 'ist')
+    if ist_haben != erwartet:
+        raise PlanAbweichung(f'Die Ist-Erlös-/USt-Teilbuchungen ({ist_haben}) weichen vom Plan ({erwartet}) ab.')
+
+
+def _sperre_entscheid_zu_vorhandener_zahlung(ku, objekt, zahlung, lauf) -> None:
+    """Der Idempotenzschluessel existiert schon, der Umsatz ist aber wieder offen: die vorhandene Zahlung wurde storniert/zurueckgegeben
+    ohne dass die Storno-Sperre gesetzt wurde. Nichts buchen; den Entscheid auf 'rueckgaengig' + gesperrt ziehen (nie wieder automatisch)."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    if zahlung.status == 'aktiv' or MietAutobuchungEntscheid.objects.filter(miet_zahlung_id=zahlung.pk).exists():
+        return
+    ergebnis = Ergebnis('rueckgaengig', ['bereits_storniert'], [], None, zahlung.personenkonto_id, '')
+    _schreibe_entscheid(
+        ku, objekt, MODUS_SCHARF, ergebnis, lauf, miet_zahlung=zahlung, gesperrt=True,
+        rueckgaengig_am=zahlung.storniert_am or _jetzt(), rueckgaengig_von=zahlung.storniert_von,
+    )
+
+
+def _fehler_ergebnis(ergebnis: Ergebnis, code: str, art: str = 'fehler') -> Ergebnis:
+    return Ergebnis(art, [code], ergebnis.signale, ergebnis.plan, ergebnis.personenkonto_id, ergebnis.quelle)
+
+
+def _buche_unter_sperren(ku, objekt, ergebnis: Ergebnis, lauf) -> str:
+    """Bucht einen Umsatz, der ``pruefe`` bestanden hat. Aufruf NUR unter den Sperren Objekt -> Personenkonto -> Kontoumsatz.
+
+    Dieselbe Engine wie der Klick (``erfasse_miet_zahlung``, ``quelle='ebanking'``, ``sollstellungs_ids=None`` = Standard-Tilgung), User =
+    System-User, Idempotenzschluessel je Umsatz. Buchung + ``_nachkontrolle`` laufen in einem Savepoint: jede Abweichung rollt ALLES
+    zurueck (nichts gebucht, Entscheid 'fehler' mit Grundcode, zaehlt fuer den Schutzschalter). Engine-Ablehnung (ValidationError, z.B.
+    zwischenzeitlich geschlossenes WJ) => 'abgelehnt'. Bereits verbucht (paralleler Klick) => ``ERG_BEREITS_VERBUCHT``.
+    """
+    from apps.buchhaltung.models import MietZahlung
+    from apps.buchhaltung.services.ebanking_buchungs_service import _ermittle_bank_sachkonto
+    from apps.buchhaltung.services.miet_zahlung_service import KontoumsatzBereitsVerbucht, erfasse_miet_zahlung
+    from apps.konten.models import Personenkonto
+
+    if not _scharf_protokolliert(objekt):              # Fail-closed: Modus 'scharf' ohne protokollierte Freigabe wirkt wie Probelauf
+        logger.error('Auto-Buchung Mieter: Objekt %s steht auf scharf ohne passenden Protokolleintrag - nichts gebucht', objekt.pk)
+        _schreibe_entscheid(ku, objekt, MODUS_SCHARF, _fehler_ergebnis(ergebnis, 'scharf_ohne_protokoll', 'abgelehnt'), lauf)
+        return 'abgelehnt'
+    try:
+        user = _system_user()
+    except SystemUserUnsicher as exc:
+        logger.error('Auto-Buchung Mieter: %s - nichts gebucht', exc)
+        _schreibe_entscheid(ku, objekt, MODUS_SCHARF, _fehler_ergebnis(ergebnis, 'system_user_unsicher', 'abgelehnt'), lauf)
+        return 'abgelehnt'
+    schluessel = idempotenz_schluessel(ku)
+    vorhanden = MietZahlung.objects.filter(idempotenz_schluessel=schluessel).first()
+    if vorhanden is not None:
+        _sperre_entscheid_zu_vorhandener_zahlung(ku, objekt, vorhanden, lauf)
+        return ERG_BEREITS_VERBUCHT
+    pk = Personenkonto.objects.select_related('mietvertrag').filter(pk=ergebnis.personenkonto_id).first()
+    bank = _ermittle_bank_sachkonto(ku)
+    if pk is None or pk.objekt_id != objekt.pk or bank is None:
+        _schreibe_entscheid(ku, objekt, MODUS_SCHARF, _fehler_ergebnis(ergebnis, 'konto_fehlt', 'abgelehnt'), lauf)
+        return 'abgelehnt'
+    try:
+        with transaction.atomic():
+            zahlung = erfasse_miet_zahlung(
+                pk, bank, ku.betrag, ku.buchungsdatum, user, buchungstext=_buchungstext(ku), sollstellungs_ids=None,
+                idempotenz_schluessel=schluessel, kontoumsatz=ku, quelle='ebanking',
+            )
+            _nachkontrolle(zahlung, ku, ergebnis)
+    except KontoumsatzBereitsVerbucht:
+        return ERG_BEREITS_VERBUCHT
+    except PlanAbweichung as exc:
+        logger.error('Auto-Buchung Mieter: Nachkontrolle fuer Kontoumsatz %s fehlgeschlagen (zurueckgerollt): %s', ku.pk, exc)
+        # Dauerfehler vermeiden: der Umsatz wird gesperrt (nur noch manuell buchbar), sonst wuerde jeder Lauf ihn erneut buchen und zurückrollen
+        _schreibe_entscheid(ku, objekt, MODUS_SCHARF, _fehler_ergebnis(ergebnis, f'plan_abweichend:{exc}'[:200]), lauf, gesperrt=True)
+        return ERG_FEHLER
+    except ValidationError as exc:
+        text = ' '.join(getattr(exc, 'messages', None) or [str(exc)])
+        logger.warning('Auto-Buchung Mieter: Engine lehnt Kontoumsatz %s ab (nichts gebucht): %s', ku.pk, text)
+        _schreibe_entscheid(ku, objekt, MODUS_SCHARF, _fehler_ergebnis(ergebnis, f'buchung_abgelehnt:{text}'[:200], 'abgelehnt'), lauf)
+        return 'abgelehnt'
+    gebucht = Ergebnis('gebucht', [], ergebnis.signale, ergebnis.plan, ergebnis.personenkonto_id, ergebnis.quelle)
+    _schreibe_entscheid(ku, objekt, MODUS_SCHARF, gebucht, lauf, miet_zahlung=zahlung)
+    return 'gebucht'
 
 
 def _speichere_fehler(ku_id, objekt_id, lauf, exc) -> None:
@@ -697,7 +930,13 @@ def _speichere_fehler(ku_id, objekt_id, lauf, exc) -> None:
         if ku is None or objekt is None or _geschuetzter_entscheid(ku):
             return
         modus = objekt.miet_autobuchung_modus if objekt.miet_autobuchung_modus in AKTIVE_MODI else MODUS_PROBELAUF
-        _schreibe_entscheid(ku, objekt, modus, Ergebnis('fehler', [f'fehler:{type(exc).__name__}']), lauf)
+        vorher = _entscheid_von(ku)
+        fruehere = [g for g in (vorher.gruende or []) if str(g).startswith('fehler:')] if vorher is not None and vorher.ergebnis == 'fehler' else []
+        gruende = fruehere + [f'fehler:{type(exc).__name__}']          # Zaehler = Zahl der Eintraege 'fehler:...' (aufeinanderfolgende Fehler)
+        sperren = len(gruende) >= MAX_FEHLER_JE_UMSATZ
+        if sperren:
+            gruende.append('fehler_gesperrt')
+        _schreibe_entscheid(ku, objekt, modus, Ergebnis('fehler', gruende), lauf, gesperrt=sperren)
 
 
 def _bearbeite_umsatz(ku_id, objekt_id, lauf) -> str:
@@ -761,7 +1000,7 @@ def _lauf_fuer_objekt(objekt, ausloeser: str, user) -> dict:
         if code == ERG_MODUS_GEAENDERT:
             status = 'modus_geaendert'
             break
-        if code != ERG_UEBERSPRUNGEN:
+        if code not in _UEBERSPRUNGEN:
             _zaehle(lauf, code)
         if lauf.anzahl_fehler > MAX_FEHLER_JE_LAUF:
             lauf.abgebrochen = True
@@ -771,7 +1010,7 @@ def _lauf_fuer_objekt(objekt, ausloeser: str, user) -> dict:
     antwort = {
         'objekt_id': str(objekt.pk), 'status': status, 'kandidaten': len(ku_ids),
         'geprueft': lauf.anzahl_geprueft if lauf else 0, 'wuerde_buchen': lauf.anzahl_wuerde_buchen if lauf else 0,
-        'abgelehnt': lauf.anzahl_abgelehnt if lauf else 0, 'fehler': lauf.anzahl_fehler if lauf else 0,
+        'gebucht': lauf.anzahl_gebucht if lauf else 0, 'abgelehnt': lauf.anzahl_abgelehnt if lauf else 0, 'fehler': lauf.anzahl_fehler if lauf else 0,
         'lauf_id': str(lauf.pk) if lauf is not None and lauf.anzahl_geprueft else None,
     }
     _schliesse_lauf(lauf)
@@ -782,8 +1021,9 @@ def fuehre_lauf_aus(objekt_ids=None, ausloeser: str = 'zeitplan', user=None) -> 
     """Fuehrt den Auto-Buchungs-Lauf fuer die Objekte aus (``None`` = alle mit aktivem Modus).
 
     Bearbeitet nur Objekte mit Modus ungleich 'aus' UND ZH/SEV, und nur bei eingeschaltetem globalem Schalter (sonst sofort leer).
-    Je Objekt ein Lauf-Protokoll (nur bei mindestens einem geprueften Umsatz), je Umsatz eine eigene Transaktion. In 4f-9a bucht der
-    Lauf NICHTS (Probelauf: nur Entscheide). Danach wird der Abgleich der Probelauf-Entscheide mit manuellen Buchungen aktualisiert.
+    Je Objekt ein Lauf-Protokoll (nur bei mindestens einem geprueften Umsatz), je Umsatz eine eigene Transaktion. Im Probelauf werden
+    nur Entscheide geschrieben, im Modus 'scharf' wird gebucht. Danach wird der Abgleich der Probelauf-Entscheide mit manuellen
+    Buchungen aktualisiert.
     Rueckgabe: JSON-faehiges Dict ``{'aktiv': bool, 'objekte': [...]}``.
     """
     from apps.objekte.models import Objekt
@@ -803,7 +1043,7 @@ def fuehre_lauf_aus(objekt_ids=None, ausloeser: str = 'zeitplan', user=None) -> 
         except Exception:
             logger.exception('Auto-Buchung Mieter: Lauf fuer Objekt %s fehlgeschlagen', objekt.pk)
             ergebnisse.append({'objekt_id': str(objekt.pk), 'status': 'fehler', 'kandidaten': 0, 'geprueft': 0,
-                               'wuerde_buchen': 0, 'abgelehnt': 0, 'fehler': 0, 'lauf_id': None})
+                               'wuerde_buchen': 0, 'gebucht': 0, 'abgelehnt': 0, 'fehler': 0, 'lauf_id': None})
     return {'aktiv': True, 'objekte': ergebnisse}
 
 
@@ -850,23 +1090,301 @@ def abgleich_aktualisieren(objekt=None) -> int:
     return geaendert
 
 
-def probelauf_quote(objekt) -> dict:
-    """Probelauf-Quote eines Objekts (Kriterium der Scharfschaltung, 4f-9b): Anteil 'gleich' an den bereits manuell gebuchten Entscheiden."""
-    from collections import Counter
+def abgleich_nach_manueller_buchung(kontoumsatz) -> None:
+    """Hook nach einer erfolgreichen manuellen (Klick-)Buchung eines Umsatzes: aktualisiert den Abgleich eines Probelauf-Entscheids dieses
+    Umsatzes. Ohne Entscheid ein No-op; ein Fehler hier darf die Buchung nie beeintraechtigen (eigener Savepoint, Fehler nur geloggt)."""
     from apps.buchhaltung.models import MietAutobuchungEntscheid
 
-    zaehler = Counter(MietAutobuchungEntscheid.objects.filter(
-        objekt=objekt, modus=MODUS_PROBELAUF, ergebnis='wuerde_buchen',
-    ).values_list('abgleich', flat=True))
-    bewertet = zaehler['gleich'] + zaehler['anderes_konto'] + zaehler['anderer_betrag']
-    quote = (Decimal(zaehler['gleich']) * 100 / bewertet).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP) if bewertet else None
+    try:
+        with transaction.atomic():
+            entscheid = MietAutobuchungEntscheid.objects.select_related('kontoumsatz').filter(
+                kontoumsatz_id=kontoumsatz.pk, modus=MODUS_PROBELAUF, ergebnis='wuerde_buchen',
+            ).first()
+            if entscheid is None:
+                return
+            neu = berechne_abgleich(entscheid)
+            if neu != entscheid.abgleich:
+                MietAutobuchungEntscheid.objects.filter(pk=entscheid.pk).update(abgleich=neu, abgleich_am=_jetzt())
+    except Exception:
+        logger.exception('Auto-Buchung Mieter: Abgleich nach manueller Buchung (Kontoumsatz %s) fehlgeschlagen', kontoumsatz.pk)
+
+
+_ABWEICHUNG_TEXT_NICHT_GEBUCHT = 'ignoriert oder manuell gebucht und wieder storniert'
+
+
+def _vergleichsklasse(entscheid) -> str:
+    """'gleich' | 'abweichung' | 'offen' fuer einen Probelauf-Entscheid. 'nicht_gebucht' ist eine Abweichung, wenn der Umsatz ignoriert wurde oder die
+    manuelle Zahlung wieder storniert wurde (Entscheid ``gesperrt``) - er faellt nie still aus dem Nenner; sonst ist er noch offen (kein Vergleich)."""
+    if entscheid.abgleich == 'gleich':
+        return 'gleich'
+    if entscheid.abgleich in ('anderes_konto', 'anderer_betrag'):
+        return 'abweichung'
+    if entscheid.abgleich == 'nicht_gebucht' and (entscheid.gesperrt or entscheid.kontoumsatz.status == 'ignoriert'):
+        return 'abweichung'
+    return 'offen'
+
+
+def _abweichung_text(entscheid) -> str:
+    ku = entscheid.kontoumsatz
+    art = _ABWEICHUNG_TEXT_NICHT_GEBUCHT if entscheid.abgleich == 'nicht_gebucht' else entscheid.get_abgleich_display()
+    return f'{ku.buchungsdatum:%d.%m.%Y} {ku.betrag} € ({art})'
+
+
+def probelauf_quote(objekt, abweichungen_limit: int = 3) -> dict:
+    """Probelauf-Quote eines Objekts (Kriterium der Scharfschaltung, 4f-9b), in EINEM Durchgang berechnet (einmal je Aufruf von Status/Freigabe).
+
+    Es zaehlen nur Probelauf-Entscheide 'wuerde_buchen' der AKTUELLEN Regelversion und der AKTUELLEN Probelaufphase
+    (``zuletzt_geprueft_am >= miet_autobuchung_seit``). Verglichen (``bewertet``) = gleich + Abweichungen; Abweichungen sind 'anderes_konto',
+    'anderer_betrag' und 'nicht_gebucht' bei ignoriertem Umsatz bzw. manuell gebuchter und wieder stornierter Zahlung. Zusaetzlich: Zahl der
+    Kalendermonate und Spanne (Tage) der verglichenen Zahlungsdaten sowie die ersten Abweichungen als Text.
+    """
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
     seit = objekt.miet_autobuchung_seit
+    entscheide = [] if seit is None else list(MietAutobuchungEntscheid.objects.filter(
+        objekt=objekt, modus=MODUS_PROBELAUF, ergebnis='wuerde_buchen', regel_version=regel_version(), zuletzt_geprueft_am__gte=seit,
+    ).select_related('kontoumsatz').order_by('kontoumsatz__buchungsdatum', 'pk'))
+    klassen = [(e, _vergleichsklasse(e)) for e in entscheide]
+    gleich = sum(1 for _e, k in klassen if k == 'gleich')
+    abweichend = [e for e, k in klassen if k == 'abweichung']
+    verglichen = [e.kontoumsatz.buchungsdatum for e, k in klassen if k != 'offen']
+    bewertet = gleich + len(abweichend)
+    quote = (Decimal(gleich) * 100 / bewertet).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP) if bewertet else None
+    je_abgleich = Counter(e.abgleich for e in entscheide)
+    text = '; '.join(_abweichung_text(e) for e in abweichend[:abweichungen_limit]) + (' …' if len(abweichend) > abweichungen_limit else '')
     return {
-        'gesamt_wuerde_buchen': sum(zaehler.values()), 'gleich': zaehler['gleich'], 'anderes_konto': zaehler['anderes_konto'],
-        'anderer_betrag': zaehler['anderer_betrag'], 'nicht_gebucht': zaehler['nicht_gebucht'], 'noch_nicht_verglichen': zaehler[''],
+        'gesamt_wuerde_buchen': len(entscheide), 'gleich': gleich, 'anderes_konto': je_abgleich['anderes_konto'],
+        'anderer_betrag': je_abgleich['anderer_betrag'], 'nicht_gebucht': je_abgleich['nicht_gebucht'],
+        'nicht_gebucht_abweichend': sum(1 for e in abweichend if e.abgleich == 'nicht_gebucht'),
+        'abweichungen': len(abweichend), 'abweichungen_text': text, 'noch_nicht_verglichen': je_abgleich[''],
         'bewertet': bewertet, 'quote_prozent': None if quote is None else str(quote),
+        'monate': len({(d.year, d.month) for d in verglichen}), 'spanne_tage': (max(verglichen) - min(verglichen)).days if verglichen else 0,
+        'mindestens_vergleiche': min_vergleiche(),
         'seit': seit.isoformat() if seit else None, 'tage_im_probelauf': (_jetzt() - seit).days if seit else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Storno-Sperre B3 (explizit aus dem Buchungspfad, KEINE Signals)
+# ---------------------------------------------------------------------------
+
+WEG_STORNO, WEG_ZUORDNUNG_AUFGEHOBEN, WEG_RUECKLASTSCHRIFT = 'storno', 'zuordnung_aufgehoben', 'ruecklastschrift'
+
+
+def _setze_rueckgaengig(entscheid, weg: str, user) -> None:
+    """Entscheid 'rueckgaengig' + gesperrt (atomar mit dem Storno): der Umsatz wird nie wieder automatisch gebucht."""
+    jetzt = _jetzt()
+    entscheid.ergebnis = 'rueckgaengig'
+    entscheid.gesperrt = True
+    entscheid.rueckgaengig_am = entscheid.rueckgaengig_am or jetzt
+    entscheid.rueckgaengig_von = entscheid.rueckgaengig_von or user
+    entscheid.gruende = _dedupe(list(entscheid.gruende or []) + [f'rueckgaengig_{weg}'])
+    entscheid.save()
+
+
+def _entscheid_gesperrt_holen(**filter):
+    """Entscheid (FOR UPDATE) nach Filter, oder None. Existiert keiner, wird NICHT gesperrt (kein zusaetzliche Sperre fuer Objekte ohne
+    Auto-Buchung, die Sperrreihenfolge der Storno-Wege bleibt unveraendert); ein Entscheid zu einer Zahlung/einem Umsatz entsteht nur
+    unter der Kontoumsatz-Sperre, die der Aufrufer haelt."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    qs = MietAutobuchungEntscheid.objects.filter(**filter)
+    if not qs.exists():
+        return None
+    return qs.select_for_update().first()
+
+
+def _sperre_umsatz_nach_manuellem_storno(kontoumsatz) -> None:
+    """Eine MANUELL gebuchte E-Banking-Mietzahlung wurde storniert, der Umsatz ist wieder 'Vorschlag': die Automatik darf ihn nicht
+    sofort neu buchen. Vorhandener Entscheid => gesperrt; sonst (nur bei Modus ungleich 'aus') ein gesperrter, abgelehnter Entscheid."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    entscheid = _entscheid_gesperrt_holen(kontoumsatz_id=kontoumsatz.pk)
+    if entscheid is not None:
+        if not entscheid.gesperrt:
+            entscheid.gesperrt = True
+            entscheid.save(update_fields=['gesperrt'])
+        return
+    objekt = kontoumsatz.objekt
+    if objekt is None or objekt.miet_autobuchung_modus not in AKTIVE_MODI:
+        return
+    MietAutobuchungEntscheid.objects.create(
+        kontoumsatz=kontoumsatz, objekt=objekt, modus=objekt.miet_autobuchung_modus, ergebnis='abgelehnt', gruende=['manuell_storniert'],
+        regel_version=regel_version(), zuletzt_geprueft_am=_jetzt(), gesperrt=True,
+    )
+
+
+def sperre_kontoumsatz_nach_storno(kontoumsatz) -> None:
+    """Oeffentlicher Einstieg fuer Storno-Wege OHNE Mietzahlung am Umsatz (Kautions-Storno: Eingang, Split, Zins, Rueckzahlung): der Umsatz faellt
+    auf offen/erkannt/vorschlag zurueck und darf nicht automatisch als Miete neu gebucht werden. Aufrufer haelt die Kontoumsatz-Sperre."""
+    _sperre_umsatz_nach_manuellem_storno(kontoumsatz)
+
+
+def sperre_nach_storno(zahlung, weg: str, user, kontoumsatz=None) -> None:
+    """Storno-Sperre (Design B3): nach JEDEM Storno/Aufheben einer Mietzahlung explizit aus dem Service aufgerufen.
+
+    * Gehoert die Zahlung zu einem Entscheid (automatisch gebucht): Entscheid atomar auf 'rueckgaengig' + ``gesperrt`` (+ am/von, Weg als
+      Grundcode). Das gilt unabhaengig vom globalen Schalter (eine Sperre darf nie an einem ausgeschalteten Schalter scheitern).
+    * Sonst, bei einer E-Banking-Zahlung mit Kontoumsatz (``kontoumsatz``, nur der Storno loest den Umsatz): der Umsatz wird gegen
+      automatisches Neubuchen gesperrt (siehe ``_sperre_umsatz_nach_manuellem_storno``).
+
+    Muss in der Transaktion des Stornos laufen (Aufrufer sind ``transaction.atomic``): ein Fehler hier rollt den Storno zurueck.
+    Sperrreihenfolge: der Aufrufer haelt Personenkonto -> Kontoumsatz -> Zahlung; der Entscheid wird ZULETZT gesperrt.
+    """
+    entscheid = _entscheid_gesperrt_holen(miet_zahlung_id=zahlung.pk)
+    if entscheid is not None:
+        _setze_rueckgaengig(entscheid, weg, user)
+        return
+    if kontoumsatz is not None and zahlung.quelle == 'ebanking':
+        _sperre_umsatz_nach_manuellem_storno(kontoumsatz)
+
+
+# ---------------------------------------------------------------------------
+# Pruefliste: geprueft, rueckgaengig, umbuchen, Zaehler
+# ---------------------------------------------------------------------------
+
+def _gebuchter_entscheid(entscheid):
+    """Aktuelle Zeile eines Entscheids; muss 'gebucht' mit aktiver Zahlung sein (sonst Fehler)."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    e = MietAutobuchungEntscheid.objects.select_related('kontoumsatz', 'miet_zahlung').get(pk=entscheid.pk)
+    if e.ergebnis != 'gebucht' or e.miet_zahlung_id is None:
+        raise MietAutobuchungFehler('Nur automatisch gebuchte Umsätze (Ergebnis „gebucht“) können bearbeitet werden.')
+    if e.miet_zahlung.status != 'aktiv':
+        raise MietAutobuchungFehler('Die automatisch erzeugte Mietzahlung ist nicht mehr aktiv.')
+    return e
+
+
+def markiere_geprueft(entscheid, user):
+    """Menschlicher Pruefvermerk (geprueft_am/-von) fuer EINEN automatisch gebuchten Entscheid. Idempotent (bereits geprueft: unveraendert)."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    if user is None:
+        raise MietAutobuchungFehler('Für den Prüfvermerk ist ein Benutzer erforderlich.')
+    with transaction.atomic():
+        e = MietAutobuchungEntscheid.objects.select_for_update().get(pk=entscheid.pk)
+        if e.ergebnis != 'gebucht':
+            raise MietAutobuchungFehler('Nur automatisch gebuchte Umsätze (Ergebnis „gebucht“) können als geprüft markiert werden.')
+        if e.geprueft_am is None:
+            e.geprueft_am = _jetzt()
+            e.geprueft_von = user
+            e.save(update_fields=['geprueft_am', 'geprueft_von'])
+    return e
+
+
+def markiere_geprueft_sammel(ids, user) -> dict:
+    """Sammelaktion 'geprueft': nur Entscheide mit Ergebnis 'gebucht' werden markiert, alle anderen (und unbekannte IDs) werden mit Grund
+    gemeldet, nicht als Fehler. Hoechstens ``MAX_SAMMEL`` IDs. Zeilen werden in fester Reihenfolge (pk) gesperrt."""
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    if user is None:
+        raise MietAutobuchungFehler('Für den Prüfvermerk ist ein Benutzer erforderlich.')
+    if not isinstance(ids, (list, tuple)) or not ids:
+        raise MietAutobuchungFehler('ids muss eine nicht leere Liste von Entscheid-IDs sein.')
+    if len(ids) > MAX_SAMMEL:
+        raise MietAutobuchungFehler(f'Höchstens {MAX_SAMMEL} Entscheide je Aufruf.')
+    try:
+        gewuenscht = list(dict.fromkeys(uuid.UUID(str(i)) for i in ids))
+    except ValueError:
+        raise MietAutobuchungFehler('ids enthält eine ungültige ID.')
+    geprueft, bereits, uebersprungen = [], [], []
+    with transaction.atomic():
+        zeilen = list(MietAutobuchungEntscheid.objects.select_for_update().filter(pk__in=gewuenscht).order_by('pk'))
+        jetzt = _jetzt()
+        for e in zeilen:
+            if e.ergebnis != 'gebucht':
+                uebersprungen.append({'id': str(e.pk), 'grund': 'Ergebnis ist nicht „gebucht“.'})
+            elif e.geprueft_am is not None:
+                bereits.append(str(e.pk))
+            else:
+                MietAutobuchungEntscheid.objects.filter(pk=e.pk).update(geprueft_am=jetzt, geprueft_von=user)
+                geprueft.append(str(e.pk))
+        uebersprungen += [{'id': str(i), 'grund': 'Entscheid nicht gefunden.'} for i in gewuenscht if i not in {z.pk for z in zeilen}]
+    return {'geprueft': len(geprueft), 'bereits_geprueft': len(bereits), 'uebersprungen': uebersprungen, 'geprueft_ids': geprueft}
+
+
+def _grund_pflicht(grund) -> str:
+    grund = (grund or '').strip()
+    if not grund:
+        raise MietAutobuchungFehler('Ein Grund ist erforderlich.')
+    return grund
+
+
+def mache_rueckgaengig(entscheid, grund: str, user):
+    """„Rueckgaengig“ einer Auto-Buchung: ``storniere_miet_zahlung`` (alle Gegenbuchungen, Umsatz wieder offen) und - atomar im selben
+    Service-Aufruf (``sperre_nach_storno``) - Entscheid 'rueckgaengig' + gesperrt. Jeder Fehler rollt alles zurueck (nichts geaendert)."""
+    from apps.buchhaltung.services.miet_zahlung_service import storniere_miet_zahlung
+
+    grund = _grund_pflicht(grund)
+    if user is None:
+        raise MietAutobuchungFehler('Für das Rückgängigmachen ist ein Benutzer erforderlich.')
+    with transaction.atomic():
+        e = _gebuchter_entscheid(entscheid)
+        storniere_miet_zahlung(e.miet_zahlung, f'Auto-Buchung rückgängig: {grund}', user)
+        e.refresh_from_db()
+        if e.ergebnis != 'rueckgaengig' or not e.gesperrt:        # Netz: die Sperre MUSS gesetzt sein, sonst Rollback
+            raise MietAutobuchungFehler('Interner Fehler: die Storno-Sperre wurde nicht gesetzt (alles zurückgerollt).')
+    return e
+
+
+def buche_um(entscheid, personenkonto, grund: str, user):
+    """„Rueckgaengig und anderem Mieter zuordnen“: Storno der Auto-Zahlung und manuelle (Klick-)Buchung desselben Umsatzes auf ein anderes
+    Mieterkonto in EINER Transaktion. Der Entscheid bleibt 'rueckgaengig' + gesperrt und dokumentiert die Umbuchung (``plan['umbuchung']``,
+    Grundcode 'umgebucht'). Fehler (z.B. Ziel ungueltig, WJ/Konto fehlt) => nichts geaendert."""
+    from apps.buchhaltung.models import Kontoumsatz
+    from apps.buchhaltung.services.ebanking_buchungs_service import _ermittle_bank_sachkonto
+    from apps.buchhaltung.services.miet_zahlung_service import (
+        _sperre_objekt_vor_personenkonto, erfasse_miet_zahlung, storniere_miet_zahlung,
+    )
+
+    grund = _grund_pflicht(grund)
+    if user is None:
+        raise MietAutobuchungFehler('Für die Umbuchung ist ein Benutzer erforderlich.')
+    with transaction.atomic():
+        e = _gebuchter_entscheid(entscheid)
+        alt = e.miet_zahlung
+        if personenkonto is None or not personenkonto.ist_mieterkonto or personenkonto.mietvertrag_id is None:
+            raise MietAutobuchungFehler('Das Zielkonto muss ein Mieterkonto mit Mietvertrag sein.')
+        if personenkonto.objekt_id != e.kontoumsatz.objekt_id:
+            raise MietAutobuchungFehler('Das Zielkonto gehört nicht zum Objekt des Kontoumsatzes.')
+        if personenkonto.pk == alt.personenkonto_id:
+            raise MietAutobuchungFehler('Das Zielkonto ist das bisherige Mieterkonto: bitte ein anderes wählen.')
+        _sperre_objekt_vor_personenkonto(personenkonto.pk)            # Objekt zuerst (wie erfasse_miet_zahlung)
+        storniere_miet_zahlung(alt, f'Auto-Buchung rückgängig und umgebucht: {grund}', user)
+        ku = Kontoumsatz.objects.get(pk=e.kontoumsatz_id)
+        bank = _ermittle_bank_sachkonto(ku)
+        if bank is None:
+            raise MietAutobuchungFehler('Kein Bank-Sachkonto (18xxx) im Wirtschaftsjahr des Umsatzdatums gefunden.')
+        neu = erfasse_miet_zahlung(
+            personenkonto, bank, ku.betrag, ku.buchungsdatum, user,
+            buchungstext=f"{ku.verwendungszweck or 'E-Banking Zahlungseingang'} — Umbuchung Auto-Entscheid {e.pk}",
+            kontoumsatz=ku, quelle='ebanking',
+        )
+        e.refresh_from_db()
+        if e.ergebnis != 'rueckgaengig' or not e.gesperrt:
+            raise MietAutobuchungFehler('Interner Fehler: die Storno-Sperre wurde nicht gesetzt (alles zurückgerollt).')
+        plan = dict(e.plan or {})
+        plan['umbuchung'] = {
+            'neue_zahlung_id': str(neu.pk), 'personenkonto_id': str(personenkonto.pk), 'kontonummer': personenkonto.kontonummer,
+            'am': _jetzt().isoformat(), 'von': user.get_username(), 'grund': grund,
+        }
+        e.plan = plan
+        e.gruende = _dedupe(list(e.gruende or []) + ['umgebucht'])
+        e.save(update_fields=['plan', 'gruende'])
+    return e
+
+
+def ungeprueft_zaehler(objekt=None) -> dict:
+    """Zaehler fuer das Badge „Automatisch gebucht - bitte pruefen“: automatisch gebuchte Entscheide ohne Pruefvermerk, gesamt und je Objekt."""
+    from django.db.models import Count
+
+    from apps.buchhaltung.models import MietAutobuchungEntscheid
+
+    qs = MietAutobuchungEntscheid.objects.filter(ergebnis='gebucht', geprueft_am__isnull=True)
+    if objekt is not None:
+        qs = qs.filter(objekt=objekt)
+    je_objekt = {str(o): n for o, n in qs.values_list('objekt_id').annotate(n=Count('id')).order_by()}
+    return {'gesamt': sum(je_objekt.values()), 'je_objekt': je_objekt}
 
 
 # ---------------------------------------------------------------------------
@@ -883,24 +1401,88 @@ def pruefe_protokoll_nicht_loeschbar() -> None:
     raise ValidationError('Das Einstellungsprotokoll der Auto-Buchung kann nicht gelöscht werden.')
 
 
-def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False, begruendung: str = ''):
-    """Aendert den Auto-Buchungs-Modus eines Objekts (aus <-> probelauf) und protokolliert die Aenderung unveraenderlich.
+def scharf_voraussetzungen(objekt, user=None, quote=None) -> list:
+    """Alle Voraussetzungen der Scharfschaltung als Liste ``{code, ok, text}`` (nur lesend; Grundlage von ``wechsle_modus`` und Status).
 
-    * 'scharf' wird in 4f-9a hart abgelehnt (MietAutobuchungFehler, Meldung „kommt in 4f-9b“).
+    Regeln (alle zugleich, konservativ, KEINE Ausnahme): globaler Schalter an; Benutzer ist Superuser (nur wenn ``user`` angegeben); Objekt steht im
+    Probelauf; Probelauf laeuft seit mindestens ``MIN_PROBELAUF_TAGE`` Tagen; mindestens ``min_vergleiche()`` verglichene Probelauf-Umsaetze UND diese
+    stammen aus mindestens ``MIN_ZYKLUS_MONATE`` Kalendermonaten UND spannen mindestens ``MIN_PROBELAUF_TAGE`` Tage; Quote 100 % (keine Abweichung).
+    ``quote``: bereits berechnetes ``probelauf_quote`` (damit es je Anfrage nur einmal berechnet wird).
+    """
+    quote = quote if quote is not None else probelauf_quote(objekt)
+    seit = objekt.miet_autobuchung_seit
+    tage = (_jetzt() - seit).days if seit else None
+    quote_text = (str(quote['quote_prozent']).replace('.', ',') + ' %') if quote['quote_prozent'] is not None else 'keine'
+    mindest = quote['mindestens_vergleiche']
+    liste = [
+        {'code': 'global_aktiv', 'ok': autobuchung_aktiv(), 'text': 'Der globale Schalter MIET_AUTOBUCHUNG_AKTIV ist eingeschaltet.'},
+    ]
+    if user is not None:
+        liste.append({'code': 'superuser', 'ok': bool(getattr(user, 'is_superuser', False)), 'text': MSG_NUR_SUPERUSER})
+    liste += [
+        {'code': 'im_probelauf', 'ok': objekt.miet_autobuchung_modus == MODUS_PROBELAUF,
+         'text': f'Das Objekt muss im Modus „probelauf“ stehen (aktuell „{objekt.miet_autobuchung_modus}“).'},
+        {'code': 'probelauf_dauer', 'ok': tage is not None and tage >= MIN_PROBELAUF_TAGE,
+         'text': f'Der Probelauf läuft erst seit {tage if tage is not None else 0} Tag(en); mindestens {MIN_PROBELAUF_TAGE} Tage (ein voller Mietzyklus) sind erforderlich.'},
+        {'code': 'probelauf_vergleiche', 'ok': quote['bewertet'] >= mindest,
+         'text': f'Es wurden erst {quote["bewertet"]} Probelauf-Umsätze mit einer manuellen Buchung verglichen; mindestens {mindest} sind erforderlich '
+                 '(nur Entscheide der aktuellen Regelversion und der aktuellen Probelaufphase zählen).'},
+        {'code': 'probelauf_zyklus', 'ok': quote['monate'] >= MIN_ZYKLUS_MONATE and quote['spanne_tage'] >= MIN_PROBELAUF_TAGE,
+         'text': f'Die verglichenen Zahlungen stammen aus {quote["monate"]} Kalendermonat(en) (Spanne {quote["spanne_tage"]} Tage); '
+                 f'erforderlich sind mindestens {MIN_ZYKLUS_MONATE} Kalendermonate UND {MIN_PROBELAUF_TAGE} Tage Spanne.'},
+        {'code': 'probelauf_quote', 'ok': quote['abweichungen'] == 0,
+         'text': f'Probelauf-Quote {quote_text} ({quote["gleich"]}/{quote["bewertet"]}), Abweichung: {quote["abweichungen_text"]}. '
+                 'Jede Abweichung blockiert die Scharfschaltung (100 % erforderlich, keine Ausnahme).'
+                 if quote['abweichungen'] else f'Probelauf-Quote {quote_text} ({quote["gleich"]}/{quote["bewertet"]}).'},
+    ]
+    return liste
+
+
+def _scharf_freigabe(objekt, user, bestaetigung: bool, begruendung: str) -> str:
+    """Prueft ALLE Voraussetzungen der Scharfschaltung (unter der Objektsperre) und liefert den Protokolltext; sonst Fehler mit allen
+    konkreten Gruenden."""
+    if not getattr(user, 'is_superuser', False):
+        raise MietAutobuchungVerboten(MSG_NUR_SUPERUSER)
+    if not autobuchung_aktiv():
+        raise MietAutobuchungKonflikt(MSG_SCHALTER_AUS)
+    if objekt.miet_autobuchung_modus != MODUS_PROBELAUF:
+        raise MietAutobuchungFehler('Die Scharfschaltung ist nur aus dem Probelauf möglich: zuerst den Probelauf starten und auswerten.')
+    if not bestaetigung:
+        raise MietAutobuchungFehler('Die Scharfschaltung muss ausdrücklich bestätigt werden (bestaetigung).')
+    if not begruendung:
+        raise MietAutobuchungFehler('Für die Scharfschaltung ist eine Begründung erforderlich.')
+    quote = probelauf_quote(objekt)
+    offen = [v['text'] for v in scharf_voraussetzungen(objekt, user, quote) if not v['ok']]
+    if offen:
+        raise MietAutobuchungFehler('Scharfschaltung nicht möglich: ' + ' | '.join(offen))
+    return (f'[Freigabe scharf: Probelauf seit {quote["tage_im_probelauf"]} Tagen, Quote {quote["quote_prozent"]} % '
+            f'({quote["gleich"]}/{quote["bewertet"]}, {quote["monate"]} Monate, Spanne {quote["spanne_tage"]} Tage), Regel v{regel_version()}]')
+
+
+def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False, begruendung: str = ''):
+    """Aendert den Auto-Buchungs-Modus eines Objekts (aus / probelauf / scharf) und protokolliert die Aenderung unveraenderlich.
+
     * Wechsel nach 'probelauf' nur bei eingeschaltetem globalem Schalter (sonst MietAutobuchungKonflikt = 409); aus -> probelauf
       verlangt ``bestaetigung=True`` und eine Begruendung und setzt ``miet_autobuchung_seit`` = jetzt (kein Rueckstau).
-    * Abschalten ('aus') ist jederzeit ohne Bestaetigung moeglich; der Lauf liest den Modus je Umsatz unter der Objektsperre neu.
+    * Wechsel nach 'scharf' (nur aus 'probelauf'): ``bestaetigung`` + ``begruendung`` Pflicht und ALLE Voraussetzungen von
+      ``scharf_voraussetzungen`` (Superuser, Schalter, Probelauf-Dauer/-Zyklus, Mindestzahl Vergleiche, Quote 100 %, keine Ausnahme).
+      ``miet_autobuchung_seit`` wird auf den Zeitpunkt des Protokolleintrags gesetzt (kein Rueckstau; der Lauf prueft genau diese Kopplung).
+      Der Protokolltext haelt die Freigabe-Kennzahlen fest. Nicht-Superuser => MietAutobuchungVerboten (403).
+    * Zurueck auf 'probelauf'/'aus' ist jederzeit ohne Bestaetigung moeglich (``seit`` bleibt); der Lauf liest den Modus je Umsatz unter
+      der Objektsperre neu.
     * Nur ZH/SEV. Gleicher Modus -> Fehler. Rueckgabe: das aktualisierte Objekt.
     """
     from apps.buchhaltung.models import MietAutobuchungEinstellungsprotokoll
     from apps.objekte.models import Objekt
 
     if neuer_modus not in (MODUS_AUS, MODUS_PROBELAUF, MODUS_SCHARF):
-        raise MietAutobuchungFehler('Ungültiger Modus (erlaubt: aus, probelauf).')
-    if neuer_modus == MODUS_SCHARF:
-        raise MietAutobuchungFehler(MSG_SCHARF_NICHT_GEBAUT)
+        raise MietAutobuchungFehler('Ungültiger Modus (erlaubt: aus, probelauf, scharf).')
     if user is None:
         raise MietAutobuchungFehler('Für den Moduswechsel ist ein Benutzer erforderlich.')
+    if neuer_modus == MODUS_SCHARF:
+        if not getattr(user, 'is_superuser', False):
+            raise MietAutobuchungVerboten(MSG_NUR_SUPERUSER)
+        abgleich_aktualisieren(objekt)        # vor der Objektsperre: der Abgleich schreibt Entscheid-Zeilen, die Pruefung unten nur liest
     begruendung = (begruendung or '').strip()
     with transaction.atomic():
         gesperrt = Objekt.objects.select_for_update(no_key=True).get(pk=objekt.pk)
@@ -910,6 +1492,7 @@ def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False,
         if alt == neuer_modus:
             raise MietAutobuchungFehler(f'Der Modus ist bereits „{alt}“.')
         felder = {'miet_autobuchung_modus': neuer_modus}
+        seit_neu = False
         if neuer_modus == MODUS_PROBELAUF:
             if not autobuchung_aktiv():
                 raise MietAutobuchungKonflikt(MSG_SCHALTER_AUS)
@@ -918,29 +1501,40 @@ def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False,
                     raise MietAutobuchungFehler('Das Einschalten muss ausdrücklich bestätigt werden (bestaetigung).')
                 if not begruendung:
                     raise MietAutobuchungFehler('Für das Einschalten ist eine Begründung erforderlich.')
-                felder['miet_autobuchung_seit'] = _jetzt()
-        Objekt.objects.filter(pk=gesperrt.pk).update(**felder)
-        MietAutobuchungEinstellungsprotokoll.objects.create(
+                seit_neu = True
+        elif neuer_modus == MODUS_SCHARF:
+            zusatz = _scharf_freigabe(gesperrt, user, bestaetigung, begruendung)
+            begruendung = f'{begruendung} {zusatz}'
+            seit_neu = True
+        protokoll = MietAutobuchungEinstellungsprotokoll.objects.create(
             objekt=gesperrt, modus_alt=alt, modus_neu=neuer_modus, geaendert_von=user, begruendung=begruendung,
         )
+        if seit_neu:
+            felder['miet_autobuchung_seit'] = protokoll.geaendert_am       # exakt der Protokollzeitpunkt (Netz ``_scharf_protokolliert``)
+        Objekt.objects.filter(pk=gesperrt.pk).update(**felder)
     objekt.refresh_from_db()
     return objekt
 
 
-def status_des_objekts(objekt) -> dict:
-    """Status der Auto-Buchung eines Objekts: Modus, globale Schalter, Limits, Probelauf-Quote, letzter Lauf, letzte Aenderungen."""
+def status_des_objekts(objekt, user=None) -> dict:
+    """Status der Auto-Buchung eines Objekts: Modus, globale Schalter, Limits, Probelauf-Quote, Voraussetzungen der Scharfschaltung,
+    Zaehler 'ungeprueft', letzter Lauf, letzte Aenderungen."""
     from apps.buchhaltung.models import MietAutobuchungEinstellungsprotokoll, MietAutobuchungLauf
 
     grenzen = limits()
     letzter = MietAutobuchungLauf.objects.filter(objekt=objekt).first()
     protokoll = MietAutobuchungEinstellungsprotokoll.objects.filter(objekt=objekt).select_related('geaendert_von')[:20]
+    quote = probelauf_quote(objekt)                                   # nur EINMAL je Anfrage
+    voraussetzungen = scharf_voraussetzungen(objekt, user, quote) if objekt.objekt_typ in MIETOBJEKT_TYPEN else []
     return {
         'objekt_id': str(objekt.pk), 'objekt_typ': objekt.objekt_typ, 'modus': objekt.miet_autobuchung_modus,
         'seit': objekt.miet_autobuchung_seit.isoformat() if objekt.miet_autobuchung_seit else None,
-        'global_aktiv': autobuchung_aktiv(), 'ust_aktiv': ust_aktiv(), 'scharf_verfuegbar': False,
+        'global_aktiv': autobuchung_aktiv(), 'ust_aktiv': ust_aktiv(),
+        'scharf_verfuegbar': bool(voraussetzungen) and all(v['ok'] for v in voraussetzungen), 'scharf_voraussetzungen': voraussetzungen,
+        'ungeprueft': ungeprueft_zaehler(objekt)['gesamt'],
         'moeglich': objekt.objekt_typ in MIETOBJEKT_TYPEN, 'regel_version': regel_version(),
         'limits': {k: str(v) for k, v in grenzen.items()},
-        'probelauf_quote': probelauf_quote(objekt),
+        'probelauf_quote': quote,
         'letzter_lauf': None if letzter is None else {
             'id': str(letzter.pk), 'gestartet_am': letzter.gestartet_am.isoformat(), 'ausloeser': letzter.ausloeser,
             'modus': letzter.modus, 'anzahl_geprueft': letzter.anzahl_geprueft, 'anzahl_wuerde_buchen': letzter.anzahl_wuerde_buchen,

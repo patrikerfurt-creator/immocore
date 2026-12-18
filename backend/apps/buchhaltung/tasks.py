@@ -301,10 +301,11 @@ def camt_ordner_scan(einstellung_id: str | None = None):
 
 @shared_task(name='buchhaltung.miet_autobuchung')
 def task_miet_autobuchung(objekt_ids=None, ausloeser: str = 'zeitplan'):
-    """Auto-Buchung Mieterzahlungen (Stufe 4f-9a, nur Probelauf): Lauf fuer die Objekte (``None`` = alle mit aktivem Modus).
+    """Auto-Buchung Mieterzahlungen (Stufe 4f-9a Probelauf, 4f-9b scharf): Lauf fuer die Objekte (``None`` = alle mit aktivem Modus).
 
     Ausgeloest nach jedem camt.053-Import (``on_commit``) und als Nachzuegler alle 30 Minuten (Beat). Ohne eingeschalteten
-    globalen Schalter ein No-op (keine Datenbankabfrage). Ein Celery-Ausfall ist ungefaehrlich: es wird nichts gebucht.
+    globalen Schalter ein No-op (keine Datenbankabfrage). Im Probelauf wird nichts gebucht, im Modus 'scharf' nur, was alle Kriterien
+    erfuellt (Sperren, Idempotenz und Nachkontrolle im Service). Ein Celery-Ausfall ist ungefaehrlich: der Nachzuegler holt es nach.
     """
     from .services import miet_autobuchung_service as service
 

@@ -27,8 +27,21 @@ SERVICE = 'apps.buchhaltung.services.miet_sollstellung_service'
 
 __all__ = [
     'D', 'FEB', 'MAERZ', 'P_IBAN', 'P_IBAN_NORM', 'FREMD_IBAN', 'DATUM', 'HEUTE_AB', 'AutobuchungBasis', 'AutobuchungUstBasis', 'svc', 'Buchung',
-    'Kontoumsatz', 'MietZahlung', 'MietZahlungZuordnung', 'date', 'timedelta', 'timezone', 'mock',
+    'Kontoumsatz', 'MietZahlung', 'MietZahlungZuordnung', 'date', 'timedelta', 'timezone', 'mock', 'lege_scharf_protokoll',
 ]
+
+
+def lege_scharf_protokoll(objekt, user, seit):
+    """Testhelfer: der Protokolleintrag einer ordnungsgemaessen Scharfschaltung (``wechsle_modus``), auf ``seit`` zurueckdatiert (die Tests setzen
+    ``miet_autobuchung_seit`` per QuerySet.update; der Lauf verlangt ``seit >= Protokollzeitpunkt``). ``geaendert_am`` ist ``auto_now_add`` und das
+    Modell unveraenderlich - daher QuerySet.update."""
+    from apps.buchhaltung.models import MietAutobuchungEinstellungsprotokoll
+
+    protokoll = MietAutobuchungEinstellungsprotokoll.objects.create(
+        objekt=objekt, modus_alt='probelauf', modus_neu='scharf', geaendert_von=user, begruendung='Testfreigabe',
+    )
+    MietAutobuchungEinstellungsprotokoll.objects.filter(pk=protokoll.pk).update(geaendert_am=seit - timedelta(minutes=1))
+    return protokoll
 
 
 class AutobuchungMixin:
@@ -50,9 +63,10 @@ class AutobuchungMixin:
 
     # --- Aufbau -----------------------------------------------------------------------------
     def objekt_probelauf(self, modus='probelauf'):
-        Objekt.objects.filter(pk=self.objekt.pk).update(
-            miet_autobuchung_modus=modus, miet_autobuchung_seit=timezone.now() - timedelta(days=1),
-        )
+        seit = timezone.now() - timedelta(days=1)
+        Objekt.objects.filter(pk=self.objekt.pk).update(miet_autobuchung_modus=modus, miet_autobuchung_seit=seit)
+        if modus == 'scharf':
+            lege_scharf_protokoll(self.objekt, self.user, seit)          # ohne protokollierte Freigabe bucht der Lauf nie (Fail-closed-Netz)
         self.objekt.refresh_from_db()
 
     def ku(self, betrag='1200.00', iban=P_IBAN, vz='Miete', e2e='', datum=DATUM, objekt=None, erkennen=True):

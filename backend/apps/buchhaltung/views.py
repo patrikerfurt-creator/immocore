@@ -3168,6 +3168,10 @@ class EBankingBuchungViewSet(viewsets.ModelViewSet):
                     ku.save(update_fields=['notiz'])
         except DjValidationError as exc:
             return Response({'error': _miet_fehlertext(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        # Auto-Buchung Mieter (4f-9b): Abgleich eines Probelauf-Entscheids zu diesem Umsatz aktualisieren (ohne Entscheid ein No-op,
+        # Fehler werden nur geloggt und beeintraechtigen die Buchung nie).
+        from .services.miet_autobuchung_service import abgleich_nach_manueller_buchung
+        abgleich_nach_manueller_buchung(ku)
         ku.refresh_from_db()
         return Response(BankBuchungSerializer(ku, context={'request': request}).data)
 
