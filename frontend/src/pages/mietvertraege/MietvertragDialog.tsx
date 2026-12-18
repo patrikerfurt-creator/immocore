@@ -5,6 +5,7 @@ import {
 } from '../../api/mietvertraege'
 import { Button } from '../../components/ui/Button'
 import { MietvertragFelder } from './MietvertragFelder'
+import { MietKautionStammdaten, useHatMietKaution } from './MietKautionStammdaten'
 import { PersonAuswahl } from './PersonAuswahl'
 import { SchuldnerTypFeld, schuldnerTypVorschlag } from './SchuldnerTypFeld'
 import { fehlerTexte } from './mietvertragFormular'
@@ -42,6 +43,8 @@ export function MietvertragDialog({
   const bearbeiten = vertrag !== null
   // Backend erzwingt: mieter/einheit nicht mehr änderbar, sobald ein Personenkonto existiert.
   const gesperrt = !!vertrag?.personenkonto_id
+  // Mietkaution angelegt (Stufe 4f-8): `kaution` ist dann ein Spiegel des Soll-Betrags und schreibgeschützt.
+  const hatKaution = useHatMietKaution(vertrag?.id) === true
 
   const [werte, setWerte] = useState<MietvertragFelderWerte>(
     () => (vertrag ? werteAusMietvertrag(vertrag) : leereFelderWerte()),
@@ -88,6 +91,8 @@ export function MietvertragDialog({
     if (kopf.length || Object.keys(lokal).length) return
 
     const payload: MietvertragPayload = { ...baueFelderPayload(werte), mieter: mieterId }
+    // Mit Mietkaution lehnt das Backend jede Änderung von `kaution` ab: das Feld gar nicht erst senden.
+    if (bearbeiten && hatKaution) delete (payload as Partial<MietvertragPayload>).kaution
     if (bearbeiten) payload.status = status
     else payload.einheit = einheit.id
     // Schuldnertyp nur senden, wenn gesetzt (Anlegen) bzw. geändert (Bearbeiten).
@@ -176,7 +181,9 @@ export function MietvertragDialog({
 
               <MietvertragFelder value={werte} onChange={setWerte}
                 objektUmsatzsteuerPflichtig={objektUmsatzsteuerPflichtig}
-                fehler={feldFehler} endeErforderlich={status !== 'aktiv'} />
+                fehler={feldFehler} endeErforderlich={status !== 'aktiv'} kautionGesperrt={hatKaution} />
+
+              {bearbeiten && vertrag && <MietKautionStammdaten vertrag={vertrag} />}
 
               <SchuldnerTypFeld value={schuldnerTyp} onChange={setSchuldnerTyp} vorschlag={vorschlag}
                 fehler={fehlerTexte(feldFehler.schuldner_typ)} />

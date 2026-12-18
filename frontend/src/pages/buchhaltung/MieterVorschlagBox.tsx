@@ -1,6 +1,8 @@
 import type { BankBuchung, BankBuchungTilgungsvorschau } from '../../types'
 import { SOLLSTELLUNG_TYP_LABEL } from './NebenforderungBadge'
-import { AMPEL_LABELS, ampelFuer, type Ampel } from './mieterVorschlag'
+import {
+  AMPEL_LABELS, KAUTION_VERWENDUNGSZWECK_HINWEIS, KAUTION_VORSCHLAG_TEXT, ampelFuer, istKautionVorschlag, nenntKaution, type Ampel,
+} from './mieterVorschlag'
 
 const EUR = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
 
@@ -96,18 +98,21 @@ function Tilgungsvorschau({ v }: { v: BankBuchungTilgungsvorschau }) {
  * vorhandenen Debitor-Pfad (Bestaetigen & Verbuchen); die Erkennung bucht nie selbst.
  */
 export function MieterVorschlagBox({
-  buchung, selectedPKId, waehlbareKontoIds, onWaehle,
+  buchung, selectedPKId, waehlbareKontoIds, onWaehle, onWaehleKaution,
 }: {
   buchung: BankBuchung
   selectedPKId: string
   /** IDs der geladenen, aktiven Mieterkonten; undefined = Liste noch nicht geladen. */
   waehlbareKontoIds: string[] | undefined
   onWaehle: (personenkontoId: string) => void
+  /** Kautionsvorschlag (Quelle `miet_kaution`): wechselt zur Art „Mietkaution“ mit diesem Vertrag (ohne zu buchen). */
+  onWaehleKaution?: (mietvertragId: string) => void
 }) {
   const detail = buchung.erkannt_personenkonto_detail
   const alternativen = buchung.mieter_alternativen ?? []
   const vorschau = buchung.mieter_tilgungsvorschau
   const mehrdeutig = buchung.erkennungs_quelle === 'miet_mehrdeutig'
+  const kaution = istKautionVorschlag(buchung)
   const ampel = ampelFuer(buchung.erkennungs_konfidenz, buchung.erkennungs_quelle)
   // Bei mehrdeutiger Erkennung gehoert die Vorschau zur ersten Alternative: nur zeigen, wenn genau dieses Konto gewaehlt ist.
   const vorschauSichtbar = !!vorschau && (!mehrdeutig || selectedPKId === vorschau.personenkonto_id)
@@ -117,16 +122,32 @@ export function MieterVorschlagBox({
     <div className="mt-3 border border-blue-200 rounded-lg bg-white p-3 text-sm space-y-2" data-testid="mieter-vorschlag">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Mieter-Vorschlag</span>
-        <span
-          className={`px-2 py-0.5 rounded text-xs font-medium ${AMPEL_KLASSEN[ampel]}`}
-          data-testid="mieter-ampel"
-          data-ampel={ampel}
-        >
-          {AMPEL_LABELS[ampel]}
-        </span>
+        {kaution ? (
+          <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800" data-testid="mieter-kaution-badge">
+            Kaution (nur Vorschlag)
+          </span>
+        ) : (
+          <span
+            className={`px-2 py-0.5 rounded text-xs font-medium ${AMPEL_KLASSEN[ampel]}`}
+            data-testid="mieter-ampel"
+            data-ampel={ampel}
+          >
+            {AMPEL_LABELS[ampel]}
+          </span>
+        )}
       </div>
 
-      {mehrdeutig ? (
+      {nenntKaution(buchung) && (
+        <div
+          className="rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900"
+          data-testid="mieter-kaution-hinweis" role="note"
+        >
+          <p className="font-semibold">{KAUTION_VERWENDUNGSZWECK_HINWEIS}</p>
+          {kaution && <p>{KAUTION_VORSCHLAG_TEXT}</p>}
+        </div>
+      )}
+
+      {kaution ? null : mehrdeutig ? (
         <p className="text-xs text-red-700">
           Mehrere Mieterkonten kommen in Frage – bitte unten eines auswählen. Es wird nichts vorausgewählt.
         </p>
@@ -165,19 +186,22 @@ export function MieterVorschlagBox({
       {alternativen.length > 0 && (
         <div>
           <p className="text-xs font-medium text-gray-600 mb-1">
-            {mehrdeutig ? 'Mögliche Mieterkonten' : 'Alternativen'}
+            {kaution ? 'Mögliche Verträge (Mietkaution)' : mehrdeutig ? 'Mögliche Mieterkonten' : 'Alternativen'}
           </p>
           <ul className="border rounded divide-y" aria-label="Alternativen">
             {alternativen.map(a => {
-              const gewaehlt = selectedPKId === a.personenkonto_id
-              const waehlbar = !waehlbareKontoIds || waehlbareKontoIds.includes(a.personenkonto_id)
+              const gewaehlt = !kaution && selectedPKId === a.personenkonto_id
+              const waehlbar = kaution ? !!onWaehleKaution : !waehlbareKontoIds || waehlbareKontoIds.includes(a.personenkonto_id)
               return (
                 <li key={a.personenkonto_id}>
                   <button
                     type="button"
                     disabled={!waehlbar}
-                    onClick={() => onWaehle(a.personenkonto_id)}
-                    title={waehlbar ? 'Dieses Mieterkonto auswählen' : 'Kein aktives Mieterkonto – nicht auswählbar'}
+                    onClick={() => (kaution ? onWaehleKaution?.(a.mietvertrag_id) : onWaehle(a.personenkonto_id))}
+                    title={
+                      kaution ? 'Art „Mietkaution“ mit diesem Vertrag wählen (es wird noch nichts gebucht)'
+                        : waehlbar ? 'Dieses Mieterkonto auswählen' : 'Kein aktives Mieterkonto – nicht auswählbar'
+                    }
                     className={`w-full text-left px-2 py-1.5 text-xs flex justify-between gap-2 items-center ${
                       gewaehlt ? 'bg-blue-50' : 'hover:bg-gray-50'
                     } disabled:opacity-50 disabled:cursor-not-allowed`}
@@ -201,7 +225,7 @@ export function MieterVorschlagBox({
         </div>
       )}
 
-      {vorschauSichtbar && vorschau && <Tilgungsvorschau v={vorschau} />}
+      {!kaution && vorschauSichtbar && vorschau && <Tilgungsvorschau v={vorschau} />}
     </div>
   )
 }

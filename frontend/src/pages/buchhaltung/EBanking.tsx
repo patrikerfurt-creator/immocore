@@ -14,9 +14,12 @@ import type {
 import { istMieterkonto } from './mieterkonto'
 import { invalidiereMietZahlung } from './MietZahlungDialoge'
 import { MieterVorschlagBox } from './MieterVorschlagBox'
+import { EBankingMietKaution } from './EBankingMietKaution'
+import type { EBankingKautionBody } from './mietKaution'
 import { MietRuecklastschriftHinweise } from './MietRuecklastschriftHinweise'
 import { hatMieterVorschlag, vorgewaehltesMieterkonto } from './mieterVorschlag'
-import { UStFinanzamtAuswahl, UST_VERRECHNUNGSKONTEN } from './UStFinanzamtAuswahl'
+import { UStFinanzamtAuswahl } from './UStFinanzamtAuswahl'
+import { EBANKING_GESPERRTE_KONTEN } from './kontoSperren'
 import { istZhSev } from './ustVoranmeldungHilfen'
 
 const EUR   = (v: string | number) => Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
@@ -47,6 +50,7 @@ const QUELLE_LABELS: Record<string, string> = {
   miet_iban:       'Mieter: IBAN',
   miet_mehrdeutig: 'Mieter: mehrdeutig',
   miet_ls_einzel:  'Mieter-Lastschrift (Einzelgutschrift)',
+  miet_kaution:    'Mietkaution (nur Vorschlag)',
   // bisher ohne Label
   iban_ev_abweichend: 'Eigentümer-IBAN (Betrag weicht ab)',
   sammellastschrift:  'Sammellastschrift',
@@ -56,7 +60,7 @@ const QUELLE_LABELS: Record<string, string> = {
   zahllauf_clearing:  'Zahllauf-Clearing',
 }
 
-type BuchungsTyp = 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt'
+type BuchungsTyp = 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt' | 'mietkaution'
 
 const BUCHUNGSTYP_LABELS: Record<BuchungsTyp, string> = {
   sachkonto: 'Sachkontobuchung',
@@ -64,6 +68,8 @@ const BUCHUNGSTYP_LABELS: Record<BuchungsTyp, string> = {
   kreditor:  'Kreditorisch',
   // nur ZH/SEV (Stufe 5a-4)
   ust_finanzamt: 'USt-Zahlung/Erstattung Finanzamt',
+  // nur ZH/SEV (Stufe 4f-8c)
+  mietkaution: 'Mietkaution',
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +110,9 @@ export function DetailSlideOver({
   const [gegenkontoId,  setGegenkontoId]  = useState(buchung.erkannt_gegenkonto ?? '')
   const [selectedPKId,  setSelectedPKId]  = useState('')
   const [finanzamtZeitraum, setFinanzamtZeitraum] = useState('')
+  // Mietkaution: Body (erst mit aktueller Vorschau gesetzt) und der im Mieter-Vorschlag ausdrücklich gewählte Vertrag
+  const [kautionBody, setKautionBody] = useState<EBankingKautionBody | null>(null)
+  const [kautionVertrag, setKautionVertrag] = useState('')
   const [kreditorOPId,  setKreditorOPId]  = useState('')
   const [notiz,         setNotiz]         = useState(buchung.notiz ?? '')
   const [optOutLernen,  setOptOutLernen]  = useState(false)
@@ -153,8 +162,8 @@ export function DetailSlideOver({
   // Buchbar ist alles ausser Summierungskonten (50299 etc.) — deckt sich mit der
   // Backend-Regel in ebanking_buchungs_service.verbuche(). ARGE-Unterkonten wie
   // 50320 Gas/Oel/Waerme gehoeren dazu.
-  // In ZH/SEV sind 1776/1576/1780 gesperrt (nur Voranmeldung bzw. Finanzamt-Zahlung): nicht anbieten.
-  const nichtGesperrt = (k: Konto) => !(istMietobjekt && UST_VERRECHNUNGSKONTEN.includes(k.kontonummer))
+  // In ZH/SEV sind 1776/1576/1780 (nur Voranmeldung bzw. Finanzamt-Zahlung) und 1650 (nur Mietkaution) gesperrt: nicht anbieten.
+  const nichtGesperrt = (k: Konto) => !(istMietobjekt && EBANKING_GESPERRTE_KONTEN.includes(k.kontonummer))
   const buchbareKonten = (konten ?? []).filter((k: Konto) => k.kontoart !== 'summierung' && k.aktiv && nichtGesperrt(k))
   const alleKonten     = (konten ?? []).filter((k: Konto) => k.aktiv && nichtGesperrt(k))
   // Ein erkanntes (vorbelegtes) Gegenkonto, das gesperrt ist, gilt als nicht gewählt.
@@ -165,10 +174,14 @@ export function DetailSlideOver({
     qc.invalidateQueries({ queryKey: ['e-banking-buchungen'] })
     // Mietzahlungen (Verbuchen/Storno) ändern Kontoauszug, Salden, Posten und Zahlungen der Mieterkonten.
     invalidiereMietZahlung(qc)
+    qc.invalidateQueries({ queryKey: ['miet-kaution'] })
   }
 
   const verbuchenMut = useMutation({
     mutationFn: () => {
+      if (buchungsTyp === 'mietkaution') {
+        return buchhaltungApi.eBankingVerbuchen(buchung.id, { ...kautionBody!, notiz: notiz || undefined })
+      }
       if (buchungsTyp === 'ust_finanzamt') {
         return buchhaltungApi.eBankingVerbuchen(buchung.id, {
           buchungs_typ: 'ust_finanzamt',
@@ -225,6 +238,7 @@ export function DetailSlideOver({
   const kannVerbuchen =
     buchungsTyp === 'debitor' ? !!selectedPKId
     : buchungsTyp === 'ust_finanzamt' ? !!finanzamtZeitraum
+    : buchungsTyp === 'mietkaution' ? !!kautionBody
     : !!gegenkontoWahl
 
   const isPending = verbuchenMut.isPending || speichernMut.isPending || stornoMut.isPending || erkennungNeuMut.isPending
@@ -310,6 +324,7 @@ export function DetailSlideOver({
                     selectedPKId={selectedPKId}
                     waehlbareKontoIds={mieterKontoIds}
                     onWaehle={(id) => { setBuchungsTyp('debitor'); setSelectedPKId(id) }}
+                    onWaehleKaution={istMietobjekt ? (mietvertragId) => { setBuchungsTyp('mietkaution'); setKautionVertrag(mietvertragId) } : undefined}
                   />
                 )}
               </div>
@@ -334,7 +349,7 @@ export function DetailSlideOver({
               {/* Buchungstyp-Selektor */}
               <div className="flex gap-1 p-1 bg-gray-100 rounded-lg mb-4">
                 {(Object.keys(BUCHUNGSTYP_LABELS) as BuchungsTyp[])
-                  .filter(typ => typ !== 'ust_finanzamt' || istMietobjekt)
+                  .filter(typ => (typ !== 'ust_finanzamt' && typ !== 'mietkaution') || istMietobjekt)
                   .map(typ => (
                   <button
                     key={typ}
@@ -378,6 +393,16 @@ export function DetailSlideOver({
                   umsatzBetrag={buchung.betrag}
                   zeitraumVon={finanzamtZeitraum}
                   onWaehle={setFinanzamtZeitraum}
+                />
+              )}
+
+              {/* Mietkaution (nur ZH/SEV): Art, Vertragsauswahl, Pflicht-Vorschau */}
+              {buchungsTyp === 'mietkaution' && istMietobjekt && (
+                <EBankingMietKaution
+                  buchung={buchung}
+                  objektId={objektId}
+                  vorschlagVertragId={kautionVertrag || undefined}
+                  onBody={setKautionBody}
                 />
               )}
 
@@ -563,7 +588,7 @@ export function DetailSlideOver({
                 />
               </div>
 
-              {buchungsTyp !== 'debitor' && buchungsTyp !== 'ust_finanzamt' && (
+              {buchungsTyp !== 'debitor' && buchungsTyp !== 'ust_finanzamt' && buchungsTyp !== 'mietkaution' && (
                 <label className="flex items-center gap-2 text-sm cursor-pointer">
                   <input
                     type="checkbox"

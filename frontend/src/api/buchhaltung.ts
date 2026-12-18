@@ -306,10 +306,25 @@ export const buchhaltungApi = {
   eBankingBuchung: (id: string) =>
     client.get<BankBuchung>(`/e-banking/bank-buchungen/${id}/`).then(r => r.data),
   eBankingVerbuchen: (id: string, data: {
-    buchungs_typ?: 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt'
+    buchungs_typ?: 'sachkonto' | 'debitor' | 'kreditor' | 'ust_finanzamt' | 'mietkaution'
     /** Nur 'ust_finanzamt' (ZH/SEV): Beginn des Voranmeldungszeitraums (Pflicht) und Objekt (optional). */
     zeitraum_von?: string
     objekt?: string
+    /**
+     * Nur 'mietkaution' (ZH/SEV, Stufe 4f-8): Art (Standard: Eingang bei Betrag > 0, sonst Rückzahlung), `mietvertrag_id` (Pflicht außer
+     * bei 'zins_verteilung'), `vorschau_hash` (Pflicht bei 'split' und 'zins_verteilung'), `kaution_betrag` (split), `kapest_info` (zins),
+     * `zinszeitraum_von/_bis` + `kaution_ids` + `bestaetigt` (zins_verteilung), `sollstellungs_ids` (split, optional).
+     */
+    art?: 'eingang' | 'split' | 'zins' | 'zins_verteilung' | 'rueckzahlung'
+    mietvertrag_id?: string
+    vorschau_hash?: string
+    bestaetigt?: boolean
+    kaution_betrag?: string
+    kapest_info?: string
+    zinszeitraum_von?: string
+    zinszeitraum_bis?: string
+    kaution_ids?: string[]
+    sollstellungs_ids?: string[]
     gegenkonto_id?: string
     personenkonto_id?: string
     kreditor_op_id?: string

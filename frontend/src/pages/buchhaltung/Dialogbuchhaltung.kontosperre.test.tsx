@@ -38,6 +38,7 @@ function konto(id: string, nr: string, name: string): Konto {
 const KONTEN = [
   konto('k0', '18000', 'Bank'), konto('k1', '1776', 'Umsatzsteuer'), konto('k2', '1576', 'Vorsteuer'),
   konto('k3', '1780', 'Verrechnung Finanzamt'), konto('k4', '50100', 'Instandhaltung'), konto('k9', '90000', 'Saldovortrag'),
+  konto('k5', '1650', 'Erhaltene Mietkautionen'), konto('k6', '18100', 'Kautionskonto'),
 ]
 
 function rendere() {
@@ -79,7 +80,7 @@ beforeEach(() => {
 })
 
 describe('Dialogbuchhaltung — Kontosperre 1576/1780 in ZH/SEV', () => {
-  it.each(['ZH', 'SEV'])('%s: Soll und Haben bieten 1576 und 1780 nicht an; übrige Konten (auch 1776) bleiben', async typ => {
+  it.each(['ZH', 'SEV'])('%s: Soll und Haben bieten 1576, 1650 (Mietkaution) und 1780 nicht an; übrige Konten (auch 1776, 18100) bleiben', async typ => {
     setzeObjekt(typ)
     rendere()
     const [soll, haben] = await sachkontoSelects()
@@ -87,9 +88,10 @@ describe('Dialogbuchhaltung — Kontosperre 1576/1780 in ZH/SEV', () => {
       const o = optionen(sel)
       expect(o.some(t => t.startsWith('1576'))).toBe(false)
       expect(o.some(t => t.startsWith('1780'))).toBe(false)
-      for (const nr of ['18000', '1776', '50100']) expect(o.some(t => t.startsWith(nr))).toBe(true)
+      expect(o.some(t => t.startsWith('1650'))).toBe(false)
+      for (const nr of ['18000', '18100', '1776', '50100']) expect(o.some(t => t.startsWith(nr))).toBe(true)
     }
-    expect(screen.getByTestId('konto-gesperrt-hinweis')).toHaveTextContent(/1576.*1780/)
+    expect(screen.getByTestId('konto-gesperrt-hinweis')).toHaveTextContent(/1576.*1780.*1650/)
   })
 
   it('WEG: Kontoauswahl unverändert (inkl. 1576/1780), kein Sperr-Hinweis', async () => {
@@ -97,7 +99,7 @@ describe('Dialogbuchhaltung — Kontosperre 1576/1780 in ZH/SEV', () => {
     rendere()
     const [soll] = await sachkontoSelects()
     const o = optionen(soll)
-    for (const nr of ['1576', '1776', '1780']) expect(o.some(t => t.startsWith(nr))).toBe(true)
+    for (const nr of ['1576', '1650', '1776', '1780']) expect(o.some(t => t.startsWith(nr))).toBe(true)
     expect(screen.queryByTestId('konto-gesperrt-hinweis')).not.toBeInTheDocument()
   })
 

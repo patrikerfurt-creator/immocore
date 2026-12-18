@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Sidebar, buchhaltungItems, zahlungsverkehrItems } from './Sidebar'
+import { Sidebar, buchhaltungItems, menuepunktSichtbar, zahlungsverkehrItems } from './Sidebar'
 import client from '../api/client'
 import { VORSTEUER_AUFTEILUNG_PFAD } from '../pages/rechnungen/vorsteuerHilfen'
 
@@ -142,5 +142,22 @@ describe('Sidebar — Vorsteuer-Aufteilung', () => {
     const link = await screen.findByRole('link', { name: /Vorsteuer-Aufteilung/ })
     expect(link).toHaveAttribute('href', VORSTEUER_AUFTEILUNG_PFAD)
     expect(screen.getByRole('link', { name: /USt-Voranmeldung/ })).toHaveAttribute('href', '/buchhaltung/ust-voranmeldung')
+  })
+})
+
+describe('Sidebar — Mietkautionen (Stufe 4f-8c)', () => {
+  const item = buchhaltungItems.find(i => i.to === '/buchhaltung/mietkautionen')
+
+  it('ist unter Buchhaltung registriert, objektbezogen und nur für Mietobjekte', () => {
+    expect(item).toMatchObject({ label: 'Mietkautionen', objektAware: true, nurMietobjekt: true })
+  })
+
+  it('sichtbar bei ZH/SEV und ohne Objekt, ausgeblendet bei WEG', () => {
+    expect(menuepunktSichtbar(item!, 'ZH')).toBe(true)
+    expect(menuepunktSichtbar(item!, 'SEV')).toBe(true)
+    expect(menuepunktSichtbar(item!, null)).toBe(true)
+    expect(menuepunktSichtbar(item!, 'WEG')).toBe(false)
+    const andere = buchhaltungItems.find(i => i.to === '/buchhaltung/mietlauf')!
+    expect(menuepunktSichtbar(andere, 'WEG')).toBe(true)
   })
 })

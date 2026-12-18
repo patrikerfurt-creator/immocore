@@ -19,6 +19,7 @@ import { Mietlauf } from './pages/buchhaltung/Mietlauf'
 import { MieterOffenePosten } from './pages/buchhaltung/MieterOffenePosten'
 import { MietMahnwesen } from './pages/buchhaltung/MietMahnwesen'
 import { UStVoranmeldung } from './pages/buchhaltung/UStVoranmeldung'
+import { MietKautionen } from './pages/buchhaltung/MietKautionen'
 import { VorsteuerAufteilung } from './pages/buchhaltung/VorsteuerAufteilung'
 import { Basiszinssaetze } from './pages/buchhaltung/Basiszinssaetze'
 import { AutoPipeline } from './pages/buchhaltung/AutoPipeline'
@@ -150,6 +151,7 @@ export default function App() {
             <Route path="buchhaltung/mieter-offene-posten" element={<MieterOffenePosten />} />
             <Route path="buchhaltung/mahnwesen-mieter" element={<MietMahnwesen />} />
             <Route path="buchhaltung/ust-voranmeldung" element={<UStVoranmeldung />} />
+            <Route path="buchhaltung/mietkautionen" element={<MietKautionen />} />
             <Route path="buchhaltung/vorsteuer-aufteilung" element={<VorsteuerAufteilung />} />
             <Route path="buchhaltung/basiszinssaetze" element={<Basiszinssaetze />} />
             <Route path="buchhaltung/auto-pipeline" element={<AutoPipeline />} />

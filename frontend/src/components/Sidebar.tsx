@@ -5,7 +5,8 @@ import { useAuthStore } from '../stores/auth'
 import { useObjektStore } from '../stores/objekt'
 import { objekteApi } from '../api/objekte'
 
-type NavItemDef = { to: string; label: string; icon: string; objektAware?: boolean }
+/** `nurMietobjekt`: nur bei ZH/SEV-Objekten (oder noch nicht gewähltem Objekt) im Menü; bei einem gewählten WEG-Objekt ausgeblendet. */
+type NavItemDef = { to: string; label: string; icon: string; objektAware?: boolean; nurMietobjekt?: boolean }
 
 const stammdatenItems: NavItemDef[] = [
   { to: '/objekte',                        label: 'Objekte',            icon: '🏢' },
@@ -28,6 +29,7 @@ export const buchhaltungItems: NavItemDef[] = [
   { to: '/buchhaltung/basiszinssaetze', label: 'Basiszinssätze',    icon: '📉' },
   { to: '/buchhaltung/ust-voranmeldung', label: 'USt-Voranmeldung', icon: '🏛️', objektAware: true },
   { to: '/buchhaltung/vorsteuer-aufteilung', label: 'Vorsteuer-Aufteilung', icon: '➗', objektAware: true },
+  { to: '/buchhaltung/mietkautionen', label: 'Mietkautionen', icon: '🔐', objektAware: true, nurMietobjekt: true },
   { to: '/buchhaltung/auto-pipeline', label: 'Auto-Pipeline',     icon: '🤖' },
   { to: '/buchhaltung/kontoauszug',    label: 'Kontoauszug',       icon: '📋', objektAware: true },
   { to: '/buchhaltung/ebanking',       label: 'E-Banking',         icon: '🏦', objektAware: true },
@@ -85,6 +87,11 @@ const otherItems: NavItemDef[] = [
   { to: '/admin/vorgang-typen', label: 'Vorgangs-Typen (Admin)', icon: '🛠️' },
   { to: '/admin/gewerke',       label: 'Gewerke (Admin)', icon: '🛠️' },
 ]
+
+/** Menüpunkt sichtbar? `nurMietobjekt`-Punkte entfallen, sobald ein Objekt gewählt ist, das nicht ZH/SEV ist. */
+export function menuepunktSichtbar(item: NavItemDef, objektTyp: string | null): boolean {
+  return !item.nurMietobjekt || !objektTyp || objektTyp === 'ZH' || objektTyp === 'SEV'
+}
 
 const stammdatenPaths = stammdatenItems.map(i => i.to)
 const buchhaltungPaths = [...buchhaltungItems.map(i => i.to), '/rechnungen', '/buchhaltung/wkz-ops']
@@ -182,7 +189,7 @@ export function Sidebar() {
   const [korrespondenzOpen, setKorrespondenzOpen] = useState(isInKorrespondenz)
   const [dmsOpen, setDmsOpen] = useState(isInDms)
 
-  const { selectedId } = useObjektStore()
+  const { selectedId, selectedTyp } = useObjektStore()
 
   return (
     <aside className="flex flex-col w-56 h-screen sticky top-0 bg-primary-900 text-white">
@@ -238,7 +245,7 @@ export function Sidebar() {
 
           {buchhaltungOpen && (
             <div>
-              {buchhaltungItems.map(item => (
+              {buchhaltungItems.filter(item => menuepunktSichtbar(item, selectedTyp)).map(item => (
                 <SidebarLink key={item.to} item={item} selectedId={selectedId} indent />
               ))}
               {istFrontoffice && (

@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { mietvertraegeApi } from '../../api/mietvertraege'
 import { Button } from '../../components/ui/Button'
+import { KAUTION_GESPERRT_HINWEIS, KAUTION_WIZARD_HINWEIS } from './mietKautionFormular'
 import {
   baueWarnungenPayload, fehlerTexte, leereStaffelzeile, sortiereStaffeln, verzichtAufMaximum,
   type MietvertragFelderWerte,
@@ -24,6 +25,8 @@ interface Props {
   zusatzWarnungen?: string[]
   /** Vertragsende ist Pflicht (z. B. Status gekündigt/beendet). */
   endeErforderlich?: boolean
+  /** Mietkaution angelegt: das Feld „Kaution“ ist ein Spiegel des Soll-Betrags und schreibgeschützt (Backend lehnt die Änderung ab). */
+  kautionGesperrt?: boolean
 }
 
 function useVerzoegert<T>(wert: T, ms: number): T {
@@ -60,7 +63,7 @@ function FeldFehler({ wert }: { wert: unknown }) {
  * vom Backend (POST /mietvertraege/warnungen/) und sind nie blockierend.
  */
 export function MietvertragFelder({
-  value, onChange, objektUmsatzsteuerPflichtig, fehler = {}, zusatzWarnungen = [], endeErforderlich = false,
+  value, onChange, objektUmsatzsteuerPflichtig, fehler = {}, zusatzWarnungen = [], endeErforderlich = false, kautionGesperrt = false,
 }: Props) {
   const basisId = useId()
   const id = (name: string) => `${basisId}-${name}`
@@ -154,9 +157,13 @@ export function MietvertragFelder({
           <div>
             <Label name="kaution">Kaution</Label>
             <input id={id('kaution')} type="text" inputMode="decimal" placeholder="0,00"
-              className={`${cls('kaution')} text-right`} value={value.kaution}
+              className={`${cls('kaution')} text-right ${kautionGesperrt ? 'bg-gray-100 text-gray-500' : ''}`} value={value.kaution}
+              readOnly={kautionGesperrt}
               onChange={e => set({ kaution: e.target.value })} />
             <FeldFehler wert={fehler.kaution} />
+            <p className="text-xs text-gray-500 mt-1" data-testid="kaution-feld-hinweis">
+              {kautionGesperrt ? KAUTION_GESPERRT_HINWEIS : KAUTION_WIZARD_HINWEIS}
+            </p>
           </div>
         </div>
       </Abschnitt>

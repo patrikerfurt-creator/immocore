@@ -12,6 +12,7 @@ import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
 import { NebenforderungBadge } from './NebenforderungBadge'
 import { MieterMahnhistorie } from './MieterMahnhistorie'
 import { SaldovortragAktion, SaldovortragBox, useSaldovortraegeVertrag } from './MietSaldovortrag'
+import { MietKautionKarte } from './MietKautionKarte'
 import {
   GuthabenVerrechnenDialog, RuecklastschriftDialog, RuecklastschriftGebuehrDialog, ZahlungBegruendungDialog,
   ZahlungErfassenDialog,
@@ -528,6 +529,8 @@ export function KontoauszugView({
       </div>
 
       {mieterkonto && <SaldovortragBox konto={konto} />}
+
+      {mieterkonto && <MietKautionKarte konto={konto} />}
 
       {mieterkonto && <MieterMahnhistorie konto={konto} />}
 

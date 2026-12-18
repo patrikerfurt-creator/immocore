@@ -12,7 +12,8 @@ import { DialogRahmen, FehlerText } from '../../components/DialogRahmen'
 import { betragAlsString, neueUuid } from './mieterkonto'
 import type { Konto, PersonenkontoSaldo, Wirtschaftsjahr } from '../../types'
 
-export const ZAHLUNG_HINWEIS_KAUTION = 'Kaution nicht als Miete erfassen.'
+export const ZAHLUNG_HINWEIS_KAUTION =
+  'Kaution nicht als Miete erfassen: Kautionszahlungen buchen Sie über die Karte „Kaution“ am Mieterkonto bzw. im E-Banking mit der Art „Mietkaution“.'
 export const ZAHLUNG_HINWEIS_UEBERZAHLUNG = 'Überzahlung wird als Guthaben geführt.'
 export const ZAHLUNG_HINWEIS_UST =
   'Guthaben auf steuerpflichtigen Verträgen: USt entsteht ggf. bereits mit Vereinnahmung (Vorauszahlung) – bitte Folgeperiode direkt zuordnen / Steuerberater abstimmen.'
