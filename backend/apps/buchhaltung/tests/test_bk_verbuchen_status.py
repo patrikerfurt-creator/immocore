@@ -507,15 +507,6 @@ class HindernisseTest(VerbuchenBasis):
         self.assertEqual(ctx.exception.fehlercode, 'vorversion_inaktiv')
         nichts_gebucht(self)
 
-    def test_korrekturverbuchung_folgt_in_6c3(self):
-        abr1 = self.szenario()
-        self.setze_fest(abr1, 'verbucht')
-        abr2 = self.setze_fest(self.korrekturversion(abr1, '1500.00', '285.00'), 'geprueft')
-        with self.assertRaises(verbuchung.BKKorrekturFolgt) as ctx:
-            self.verbuche(abr2)
-        self.assertEqual(ctx.exception.fehlercode, 'korrektur_nicht_verfuegbar')
-        nichts_gebucht(self)
-
 
 class FristTest(VerbuchenBasis):
     """§ 556 Abs. 3 BGB: Frist = Zeitraumende + 12 Monate (31.12.2028); V1 ist Gewerbe, V2 Wohnraum."""

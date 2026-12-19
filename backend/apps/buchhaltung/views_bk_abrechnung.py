@@ -21,10 +21,13 @@ GET    /bk/abrechnungen/<id>/verbuchungsvorschau/  Buchungszeilen je Mieter, Hin
 POST   /bk/abrechnungen/<id>/verbuchen/            geprueft -> verbucht {vorschau_hash, abrechnungsdatum?, frist_ausnahme_begruendung?} (6c-2: Sollstellung/Gutschrift je Mieter;
                                                    400 Hindernisse, 403 Fristausnahme ohne Superuser, 409 schalter_aus|ust_schalter_aus|status|veraltet|kosten_veraltet|
                                                    kosten_nicht_ermittelt|vorversion_inaktiv; idempotent bei gleicher Pruefsumme)
+POST   /bk/abrechnungen/<id>/korrektur/            verbucht|versendet -> neue Version als Entwurf (201, Detail der neuen Version; 409 sonst oder bei vorhandener Folgeversion; bucht nichts)
+POST   /bk/abrechnungen/<id>/stornieren/           {grund >= 10 Zeichen} storniert die GANZE Kette der neuesten festen Version (409 schalter_aus|ust_schalter_aus|status|offener_nachfolger|
+                                                   storno_blockiert + Liste hindernisse bei bezahlten/gemahnten Nachzahlungen bzw. verrechneten Gutschriften)
 
 Fehler: 400 (Validierung; Hindernisse beim Berechnen mit ``hindernisse``-Liste), 404, 409 (aktive Abrechnung vorhanden, Abrechnung ab 'verbucht'
 gesperrt, falscher Status, veraltete Zahlen beim Pruefen; bei veralteten/nie ermittelten Kosten zusaetzlich ``code`` = kosten_veraltet|kosten_nicht_ermittelt). Berechtigung wie bei
-Mietkaution/BK-Stammdaten: nur ``IsAuthenticated``. Berechnen/Entwurf/Vorschau laufen immer (kein Schalter); NUR ``verbuchen`` bucht (hinter den Schaltern MIET_BK_ABRECHNUNG_AKTIV/_UST_AKTIV).
+Mietkaution/BK-Stammdaten: nur ``IsAuthenticated``. Berechnen/Entwurf/Vorschau laufen immer (kein Schalter); NUR ``verbuchen`` und ``stornieren`` buchen (hinter den Schaltern MIET_BK_ABRECHNUNG_AKTIV/_UST_AKTIV).
 """
 from datetime import date
 
@@ -42,7 +45,7 @@ from apps.objekte.models import Objekt
 from .models import MietBKAbrechnung, MietBKMieterabrechnung
 from .serializers_bk_abrechnung import (
     BKAbrechnungAnlegenSerializer, BKAbrechnungDetailSerializer, BKAbrechnungListeSerializer, BKAltsystemVorauszahlungSerializer,
-    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKVerbuchenSerializer,
+    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKStornoSerializer, BKVerbuchenSerializer,
 )
 from .services import bk_abrechnung_service as service
 from .services import bk_berechnung_service as berechnung
@@ -55,9 +58,9 @@ def _fehler(exc):
     """409 bei Zustandskonflikt, sonst 400; Meldung als {'error': ...}; bei Hindernissen zusaetzlich die Liste ``hindernisse``."""
     code = status.HTTP_409_CONFLICT if isinstance(exc, service.BKAbrechnungKonflikt) else status.HTTP_400_BAD_REQUEST
     daten = {'error': _miet_fehlertext(exc)}
-    if isinstance(exc, berechnung.BKAbrechnungHindernisse):
+    if isinstance(exc, berechnung.BKAbrechnungHindernisse) or hasattr(exc, 'hindernisse'):      # auch BKStornoBlockiert (Belege, die den Storno verhindern)
         daten['hindernisse'] = berechnung._json(exc.hindernisse)
-    if getattr(exc, 'fehlercode', None):             # BKAbrechnungVeraltet/-KostenVeraltet, BKVerbuchungGesperrt
+    if getattr(exc, 'fehlercode', None):             # BKAbrechnungVeraltet/-KostenVeraltet, BKVerbuchungGesperrt, BKStatusKonflikt, BKOffenerNachfolger, BKStornoBlockiert
         daten['code'] = exc.fehlercode
     return Response(daten, status=code)
 
@@ -235,6 +238,30 @@ class BKAbrechnungViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
             verbuchung.verbuche_abrechnung(abrechnung.pk, request.user, d['vorschau_hash'], d['abrechnungsdatum'], d['frist_ausnahme_begruendung'])
         except PermissionDenied as exc:
             return Response({'error': str(exc) or 'Keine Berechtigung.'}, status=status.HTTP_403_FORBIDDEN)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung)
+
+    @action(detail=True, methods=['post'], url_path='korrektur')
+    def korrektur(self, request, pk=None):
+        """verbucht|versendet -> neue Version (Korrekturentwurf, 201 mit dem Detail der NEUEN Version). Bucht nichts, braucht keinen Schalter. 409, wenn die Abrechnung nicht
+        verbucht/versendet ist oder schon eine Folgeversion hat."""
+        abrechnung = self.get_object()
+        try:
+            neu = service.neue_version(abrechnung, request.user)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(neu, status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='stornieren')
+    def stornieren(self, request, pk=None):
+        """Storniert die ganze Versionskette (nur die neueste feste Version) {grund}. 400 Grund < 10 Zeichen; 409 mit ``code`` (schalter_aus, ust_schalter_aus, status,
+        offener_nachfolger, storno_blockiert mit Liste ``hindernisse`` bei bezahlten/gemahnten Nachzahlungen bzw. verrechneten Gutschriften)."""
+        abrechnung = self.get_object()
+        eingabe = BKStornoSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        try:
+            verbuchung.storniere_abrechnung(abrechnung.pk, request.user, eingabe.validated_data['grund'])
         except DjVE as exc:
             return _fehler(exc)
         return _detail(abrechnung)

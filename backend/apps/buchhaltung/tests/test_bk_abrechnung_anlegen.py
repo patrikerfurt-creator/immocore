@@ -123,10 +123,10 @@ class AnlegenTest(AbrBasis):
                          [(date(2027, 1, 1), date(2027, 6, 14), False), (date(2027, 6, 15), date(2027, 12, 31), True)])
         self.assertEqual(MietBKNutzungsabschnitt.objects.filter(abrechnung=a, einheit=self.e2).count(), 1)
 
-    def test_neue_version_ist_nur_ein_rumpf(self):
+    def test_neue_version_nur_zu_verbuchter_abrechnung(self):
         a = self.anlegen()
-        with self.assertRaises(NotImplementedError):
-            service.neue_version(a)
+        with self.assertRaises(service.BKAbrechnungKonflikt):
+            service.neue_version(a, self.user)                         # Entwurf: 409 (die Korrektur selbst: test_bk_korrektur_*)
 
     def test_loeschen_nur_im_entwurf(self):
         a = self.anlegen()

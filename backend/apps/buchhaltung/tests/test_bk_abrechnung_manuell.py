@@ -233,6 +233,6 @@ class GoBDSperreTest(ManuellBasis):
         with self.assertRaises(service.BKAbrechnungKonflikt):
             service.pruefe_bk_aenderbar(abr.pk)
 
-    def test_neue_version_ist_in_6b1_ein_stub(self):
-        with self.assertRaises(NotImplementedError):
-            service.neue_version(self.abrechnung())
+    def test_neue_version_nur_zu_verbuchter_abrechnung(self):
+        with self.assertRaises(service.BKAbrechnungKonflikt):
+            service.neue_version(self.abrechnung(), self.user)         # Entwurf: 409 (die Korrektur selbst: test_bk_korrektur_*)

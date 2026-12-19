@@ -3,7 +3,7 @@
 6c-1: Schalter, Versionskette, bisher Verbuchtes. 6c-2 (hier): ``plane_verbuchung`` (alle Hindernisse VOR dem ersten Schreiben), ``verbuche_abrechnung``
 (EINE atomare Transaktion: Sollstellung ``typ='bk_abrechnung'`` bei Nachzahlung, Gutschrift ``MietZahlung quelle='bk_erstattung'`` bei Erstattung, danach der
 Statuswechsel auf 'verbucht'), ``verbuchungsvorschau`` (nur lesend) und die Vorauszahlungs-Guards ``pruefe_vz_storno_erlaubt``/``pruefe_vz_anlage_erlaubt``.
-Storno und Korrekturversion (V1 -> 'ersetzt') folgen in 6c-3.
+6c-3 (hier): ``verbuche_abrechnung`` einer Korrekturversion (Differenz, V1 -> 'ersetzt') und ``storniere_abrechnung`` (ganze Kette).
 
 Sperrreihenfolge von ``verbuche_abrechnung``: Objekt (no_key) -> MietBKAbrechnung -> Vorversion -> Personenkonten (nach ID); NIE der Mietvertrag. Gleiche
 Richtung wie ``erfasse_miet_zahlung`` (Objekt -> Personenkonto -> Sollstellungen) und die Kaution (Objekt -> Kaution -> Personenkonto).
@@ -209,9 +209,20 @@ class BKVorversionInaktiv(BKAbrechnungKonflikt):
     fehlercode = 'vorversion_inaktiv'
 
 
-class BKKorrekturFolgt(BKAbrechnungKonflikt):
-    """Die Verbuchung einer Korrekturversion (V2 ersetzt V1) kommt erst in 6c-3 (REST 409, ``fehlercode`` 'korrektur_nicht_verfuegbar')."""
-    fehlercode = 'korrektur_nicht_verfuegbar'
+class BKOffenerNachfolger(BKAbrechnungKonflikt):
+    """Storno nicht moeglich: es gibt einen offenen Korrekturentwurf (REST 409, ``fehlercode`` 'offener_nachfolger')."""
+    fehlercode = 'offener_nachfolger'
+
+
+class BKStornoBlockiert(BKAbrechnungKonflikt):
+    """Storno nicht moeglich: Nachzahlung bezahlt/gemahnt oder Gutschrift verrechnet (REST 409, ``fehlercode`` 'storno_blockiert', Liste ``hindernisse``)."""
+    fehlercode = 'storno_blockiert'
+
+    def __init__(self, hindernisse: list):
+        self.hindernisse = hindernisse
+        meldungen = '; '.join(h['meldung'] for h in hindernisse[:5])
+        mehr = f' (und {len(hindernisse) - 5} weitere)' if len(hindernisse) > 5 else ''
+        super().__init__(f'Die Abrechnung kann nicht storniert werden: {len(hindernisse)} Beleg(e) sind bereits bezahlt, gemahnt oder verrechnet. {meldungen}{mehr}')
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +401,26 @@ def _frist_eintraege(abrechnung: MietBKAbrechnung, datum: date, m: MieterPlan, m
     return [], []
 
 
+def _hindernisse_entfallen(abrechnung: MietBKAbrechnung, rows: list) -> list:
+    """Korrektur: Ein Vertrag, fuer den die Vorversion etwas verbucht hat (Netto oder USt <> 0), fehlt in dieser Version -> ``bk_korrektur_vertrag_entfallen``
+    (die Differenz waere nicht zu buchen; Weg: Storno der ganzen Abrechnung). Version 1 hat keine Vorversion."""
+    vorher = vorher_je_vertrag(abrechnung)
+    if not vorher:
+        return []
+    vorhanden = {r.mietvertrag_id for r in rows}
+    fehlende = [vid for vid, v in vorher.items() if vid not in vorhanden and (v.netto != 0 or v.ust != 0)]
+    if not fehlende:
+        return []
+    from apps.personen.models import Mietvertrag
+    nummern = dict(Mietvertrag.objects.filter(pk__in=fehlende).values_list('pk', 'vertragsnummer'))
+    return [
+        _hindernis('bk_korrektur_vertrag_entfallen',
+                   f'Vertrag {nummern.get(vid, vid)}: In der verbuchten Vorversion wurden {vorher[vid].brutto} € abgerechnet, die Korrektur enthält den Vertrag aber nicht mehr; '
+                   'eine Korrektur als Differenz ist so nicht möglich (Storno der Abrechnung).', mietvertrag_id=vid)
+        for vid in sorted(fehlende, key=str)
+    ]
+
+
 def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None, *, frist_ausnahme: bool = False) -> VerbuchungsPlan:
     """Prueft ALLES, was das Verbuchen verhindert, und liefert die Buchungszeilen je Mieter - ohne etwas zu schreiben (Basis von ``verbuche_abrechnung``
     und ``verbuchungsvorschau``). Gelesen werden die gespeicherten Mieterabrechnungen (``buchung_*``); ihre Aktualitaet sichert der Vorschau-Hash.
@@ -408,9 +439,11 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
     if abrechnung.status != 'geprueft':
         anzeige = abrechnung.get_status_display()
         plan.hindernisse.append(_hindernis('status_nicht_geprueft', f'Die Abrechnung hat den Status „{anzeige}“; verbucht werden kann nur eine geprüfte Abrechnung.'))
-    vorversion = abrechnung.ersetzt
-    if vorversion is not None and vorversion.status not in STATUS_FEST_AKTIV:
-        plan.hindernisse.append(_hindernis('vorversion_inaktiv', 'Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).'))
+    if abrechnung.ersetzt_id is not None:
+        # Status der Vorversion aus der Datenbank (in ``verbuche_abrechnung`` die gesperrte Zeile), nie aus einer evtl. veralteten ``select_related``-Instanz.
+        vorstatus = MietBKAbrechnung.objects.filter(pk=abrechnung.ersetzt_id).values_list('status', flat=True).first()
+        if vorstatus not in STATUS_FEST_AKTIV:
+            plan.hindernisse.append(_hindernis('vorversion_inaktiv', 'Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).'))
     plan.hindernisse += _hindernisse_datum(abrechnung, datum)
 
     rows = list(MietBKMieterabrechnung.objects.filter(abrechnung=abrechnung).select_related('mietvertrag__mieter', 'personenkonto')
@@ -424,6 +457,7 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
             steuerpflichtig=ma.umsatzsteuer_option, satz=ma.ust_satz, methode=ma.buchungsmethode,
             faellig_am=faellig if art == 'nachzahlung' else None,
         ))
+    plan.hindernisse += _hindernisse_entfallen(abrechnung, rows)
     zu_buchen = plan.zu_buchen
     for m in zu_buchen:
         nr = m.mieterabrechnung.mietvertrag.vertragsnummer
@@ -534,6 +568,13 @@ def _sperre_objekt_und_abrechnung(abrechnung_id) -> MietBKAbrechnung:
     return MietBKAbrechnung.objects.select_for_update(of=('self',)).select_related('objekt', 'wirtschaftsjahr', 'ersetzt').get(pk=abrechnung_id)
 
 
+def _sperre_vorversion(abrechnung: MietBKAbrechnung) -> Optional[MietBKAbrechnung]:
+    """Die Vorversion einer Korrektur (``ersetzt``), frisch gelesen und gesperrt (nach der Abrechnung); None bei Version 1."""
+    if abrechnung.ersetzt_id is None:
+        return None
+    return MietBKAbrechnung.objects.select_for_update(of=('self',)).get(pk=abrechnung.ersetzt_id)
+
+
 def _sperre_personenkonten(rows) -> None:
     from apps.konten.models import Personenkonto
 
@@ -604,7 +645,14 @@ def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatu
     ``frist_ausnahme_begruendung``: Ausnahme von der Abrechnungsfrist (§ 556 Abs. 3 BGB) - nur Superuser (``PermissionDenied``), mindestens 10 Zeichen; sie
     wird am Kopf festgehalten (+ Hinweis ``frist_ausnahme``) und hebt nur das Hindernis ``frist_abgelaufen`` auf; liegt keine Nachzahlung nach der Frist,
     ist sie nicht noetig und wird abgelehnt (``ValidationError``, nichts gespeichert). Mieter mit Differenz 0 bekommen weder
-    Sollstellung/Gutschrift noch eine OPOS-Nummer. Eine Korrekturversion (``ersetzt``) kann erst ab 6c-3 verbucht werden.
+    Sollstellung/Gutschrift noch eine OPOS-Nummer.
+
+    Korrekturversion (``ersetzt`` gesetzt, Differenzverfahren): gebucht wird je Mieter ``buchung_*`` = Ergebnis dieser Version minus Ergebnis der Vorversion (Netto und USt
+    getrennt; ein in der Vorversion fehlender Mieter hat vorher 0): positiv -> neue Sollstellung, negativ -> neue Gutschrift (Text 'Korrektur v<n>: ...'), 0 -> nichts. Die
+    Buchungen der Vorversion bleiben unveraendert. Zusaetzliche Hindernisse: ``bk_korrektur_steuerstatus_geaendert`` (Berechnung), ``bk_korrektur_vertrag_entfallen`` und
+    ``vorversion_inaktiv`` (Plan; 409 ``BKVorversionInaktiv``, wenn die gesperrte Vorversion nicht mehr verbucht/versendet ist). Die Frist gilt auch fuer eine positive Differenz.
+    Am Ende wird die Vorversion zu 'ersetzt' (zuerst, wegen des Teilindex) und diese Version zu 'verbucht' - in derselben Transaktion. Sperren: Objekt -> diese Version ->
+    Vorversion -> Personenkonten nach ID.
     """
     from . import bk_berechnung_service as berechnung
 
@@ -616,17 +664,14 @@ def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatu
     vorschau_hash = (vorschau_hash or '').strip()
 
     abrechnung = _sperre_objekt_und_abrechnung(getattr(abrechnung_id, 'pk', abrechnung_id))
-    if abrechnung.ersetzt_id is not None:
-        MietBKAbrechnung.objects.select_for_update(of=('self',)).get(pk=abrechnung.ersetzt_id)
+    vorversion = _sperre_vorversion(abrechnung)                                  # Korrektur: Objekt -> V2 -> V1 (gesperrte, frische Zeile)
     if abrechnung.status == 'verbucht' and vorschau_hash and vorschau_hash == abrechnung.vorschau_hash:
         return abrechnung                                                       # (1) idempotent: Doppelklick/Retry
     if abrechnung.status != 'geprueft':
         anzeige = abrechnung.get_status_display()
         raise BKStatusKonflikt(f'Die Abrechnung hat den Status „{anzeige}“; verbucht werden kann nur eine geprüfte Abrechnung.')
-    if abrechnung.ersetzt is not None:
-        if abrechnung.ersetzt.status not in STATUS_FEST_AKTIV:
-            raise BKVorversionInaktiv('Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).')
-        raise BKKorrekturFolgt('Die Verbuchung einer Korrekturversion ist noch nicht freigeschaltet (folgt in Stufe 6c-3).')
+    if vorversion is not None and vorversion.status not in STATUS_FEST_AKTIV:
+        raise BKVorversionInaktiv('Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).')
 
     rows = list(MietBKMieterabrechnung.objects.filter(abrechnung=abrechnung))
     _pruefe_schalter(rows)                                                       # (2)
@@ -652,6 +697,11 @@ def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatu
                               'Bitte ohne Begründung verbuchen.')
 
     _schreibe_buchungen(plan, user)
+    if vorversion is not None:
+        # Korrektur: ZUERST die Vorversion auf 'ersetzt' (Teilindex ``uniq_miet_bk_abr_fest`` je Anweisung: je Objekt und Zeitraum nur EINE verbucht/versendet),
+        # danach die neue Version auf 'verbucht'; beides in dieser Transaktion.
+        vorversion.status = 'ersetzt'
+        vorversion.save(update_fields=['status'])
     hinweise = list(berechnung._json(alle + plan.warnungen))
     jetzt = timezone.now()
     abrechnung.status = 'verbucht'
@@ -664,6 +714,126 @@ def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatu
         felder += ['frist_ausnahme_begruendung', 'frist_ausnahme_von', 'frist_ausnahme_am']
     abrechnung.hinweise = hinweise
     abrechnung.save(update_fields=felder)
+    return abrechnung
+
+
+# ---------------------------------------------------------------------------
+# Storno der Abrechnung (6c-3): immer die ganze Kette
+# ---------------------------------------------------------------------------
+
+MIN_STORNO_GRUND = 10
+
+
+def _kette_absteigend(abrechnung: MietBKAbrechnung) -> list:
+    """``abrechnung`` und alle Vorversionen (``ersetzt`` rueckwaerts), neueste zuerst. Der Aufrufer haelt die Objektsperre (Ketten aendern sich nur unter ihr)."""
+    kette, gesehen, aktuell = [abrechnung], {abrechnung.pk}, abrechnung
+    while aktuell.ersetzt_id is not None and aktuell.ersetzt_id not in gesehen:
+        aktuell = MietBKAbrechnung.objects.get(pk=aktuell.ersetzt_id)
+        gesehen.add(aktuell.pk)
+        kette.append(aktuell)
+    return kette
+
+
+def _sperre_kette(abrechnung: MietBKAbrechnung) -> list:
+    """Sperrt alle Vorversionen (absteigend nach Version; die neueste hat ``_sperre_objekt_und_abrechnung`` schon gesperrt) und liefert die frischen Zeilen."""
+    kette = [abrechnung]
+    for vorher in _kette_absteigend(abrechnung)[1:]:
+        kette.append(MietBKAbrechnung.objects.select_for_update(of=('self',)).get(pk=vorher.pk))
+    return kette
+
+
+def _hat_aktive_mahnung(ss) -> bool:
+    from apps.buchhaltung.models import MahnungMietPosten, MietVerzugszins
+
+    return (
+        MahnungMietPosten.objects.filter(miet_sollstellung=ss, storniert_am__isnull=True).exists()
+        or MietVerzugszins.objects.filter(haupt_sollstellung=ss, storniert_am__isnull=True).exists()
+    )
+
+
+def _storno_blockaden(sollstellungen: list, gutschriften: list) -> list:
+    """Alles, was den Storno verhindert (Hindernisse, nichts geschrieben): bezahlte/teilbezahlte/gemahnte Nachzahlungen, verrechnete oder nicht mehr aktive Gutschriften."""
+    from apps.buchhaltung.models import MietZahlungZuordnung
+
+    fehler = []
+    for ss in sollstellungen:
+        if ss.ist_betrag != 0:
+            fehler.append(_hindernis('storno_bezahlt', f'Nachzahlung {ss.opos_nr} ({ss.mietvertrag.vertragsnummer}): Es sind bereits {ss.ist_betrag} € Zahlungen/Verrechnungen '
+                                     'zugeordnet. Zuerst die Zahlung stornieren oder die Zuordnung aufheben.', sollstellung_id=ss.pk, mietvertrag_id=ss.mietvertrag_id))
+        if _hat_aktive_mahnung(ss):
+            fehler.append(_hindernis('storno_gemahnt', f'Nachzahlung {ss.opos_nr} ({ss.mietvertrag.vertragsnummer}) ist gemahnt bzw. verzinst. Zuerst die Mahnung stornieren.',
+                                     sollstellung_id=ss.pk, mietvertrag_id=ss.mietvertrag_id))
+    for z in gutschriften:
+        zugeordnet = MietZahlungZuordnung.objects.filter(zahlung=z, storniert_am__isnull=True).exists()
+        if z.status != 'aktiv' or z.betrag_zugeordnet != 0 or zugeordnet:
+            fehler.append(_hindernis('storno_verrechnet', f'Gutschrift {z.buchung.belegnr if z.buchung_id else z.pk} ({z.mietvertrag.vertragsnummer}) ist bereits verrechnet '
+                                     f'({z.betrag_zugeordnet} €) oder nicht mehr aktiv. Zuerst die Verrechnung am Mieterkonto aufheben.', zahlung_id=z.pk, mietvertrag_id=z.mietvertrag_id))
+    return fehler
+
+
+@transaction.atomic
+def storniere_abrechnung(abrechnung, user, grund: str) -> MietBKAbrechnung:
+    """Storniert die verbuchte/versendete BK-Abrechnung - IMMER die ganze Versionskette (alle Sollstellungen und Gutschriften aller Versionen).
+
+    Nur die NEUESTE feste Version (verbucht/versendet) und nur ohne offenen Korrekturentwurf (sonst ``BKOffenerNachfolger``, 409: erst den Entwurf loeschen).
+    ``grund`` mindestens 10 Zeichen (``ValidationError``, 400). Schalter wie beim Verbuchen (``BKVerbuchungGesperrt`` 'schalter_aus' inkl. Folgestellen-Sperre; 'ust_schalter_aus',
+    wenn eine aktive USt-Sollstellung/-Gutschrift storniert werden muesste). Vorab, vor dem ersten Schreiben: jede nicht stornierte Sollstellung braucht ``ist_betrag == 0`` und
+    keine aktive Mahnung/Verzinsung, jede Gutschrift Status 'aktiv' und ``betrag_zugeordnet == 0`` - sonst ``BKStornoBlockiert`` (409, Liste ``hindernisse``), nichts geaendert.
+    Dann je Beleg ``storniere_miet_sollstellung``/``storniere_miet_zahlung`` mit ``bk_erlaubt=True`` (Gegenbuchungen BA 098 mit gleichen Steuerschluesseln/Saetzen, Datum
+    max(Original, heute), Konten streng im Wirtschaftsjahr des Stornodatums; ein fehlendes Konto/geschlossenes Jahr bricht ALLES ab). Zuletzt wird die neueste Version
+    'storniert' (``storniert_von/_am``, ``storno_grund``); die Vorversionen bleiben 'ersetzt'. Danach kann fuer den Zeitraum mit ``lege_abrechnung_an`` neu abgerechnet werden.
+
+    Sperren: Objekt (no_key) -> Abrechnung -> Vorversionen (absteigend) -> Personenkonten (nach ID) -> Sollstellungen/Gutschriften (nach ID); nie der Mietvertrag.
+    """
+    from apps.buchhaltung.models import MietSollstellung, MietZahlung
+    from apps.konten.models import Personenkonto
+
+    from . import miet_zahlung_service as zahlung_service
+
+    if user is None:
+        raise ValidationError('Zum Stornieren ist ein Benutzer erforderlich.')
+    grund = (grund or '').strip()
+    if len(grund) < MIN_STORNO_GRUND:
+        raise ValidationError(f'Bitte einen Storno-Grund mit mindestens {MIN_STORNO_GRUND} Zeichen angeben.')
+
+    abrechnung = _sperre_objekt_und_abrechnung(getattr(abrechnung, 'pk', abrechnung))
+    kette = _sperre_kette(abrechnung)
+    if abrechnung.status not in STATUS_FEST_AKTIV:
+        anzeige = abrechnung.get_status_display()
+        zusatz = ' Storniert wird die neueste Version der Abrechnung.' if abrechnung.status == 'ersetzt' else ''
+        raise BKStatusKonflikt(f'Die Abrechnung hat den Status „{anzeige}“; storniert werden kann nur eine verbuchte oder versendete Abrechnung.{zusatz}')
+    pruefe_bk_aktiv()
+    nachfolger = MietBKAbrechnung.objects.filter(ersetzt_id=abrechnung.pk).order_by('-version').first()
+    if nachfolger is not None:
+        raise BKOffenerNachfolger(f'Es gibt einen offenen Korrekturentwurf (Version {nachfolger.version}, Status „{nachfolger.get_status_display()}“). '
+                                  'Bitte zuerst den Korrekturentwurf löschen; dann kann die Abrechnung storniert werden.')
+
+    rows = list(MietBKMieterabrechnung.objects.filter(abrechnung__in=[a.pk for a in kette]).select_related('mietvertrag'))
+    ss_ids = [r.sollstellung_id for r in rows if r.sollstellung_id is not None]
+    gs_ids = [r.gutschrift_id for r in rows if r.gutschrift_id is not None]
+    pk_ids = set(MietSollstellung.objects.filter(pk__in=ss_ids).values_list('personenkonto_id', flat=True))
+    pk_ids |= set(MietZahlung.objects.filter(pk__in=gs_ids).values_list('personenkonto_id', flat=True))
+    if pk_ids:
+        list(Personenkonto.objects.select_for_update(of=('self',)).filter(pk__in=pk_ids).order_by('id'))
+    sollstellungen = list(MietSollstellung.objects.select_for_update(of=('self',)).select_related('mietvertrag')
+                          .filter(pk__in=ss_ids, storniert_am__isnull=True).order_by('id'))
+    gutschriften = list(MietZahlung.objects.select_for_update(of=('self',)).select_related('mietvertrag', 'buchung')
+                        .filter(pk__in=gs_ids).exclude(status='storniert').order_by('id'))
+    if any(ss.umsatzsteuer_option and ss.summe_brutto != 0 for ss in sollstellungen) or any(
+            r.umsatzsteuer_option and r.gutschrift_id in {z.pk for z in gutschriften} for r in rows):
+        pruefe_bk_ust_aktiv()
+    blockaden = _storno_blockaden(sollstellungen, gutschriften)
+    if blockaden:
+        raise BKStornoBlockiert(blockaden)
+
+    for ss in sollstellungen:
+        ss_service.storniere_miet_sollstellung(ss, user, grund, bk_erlaubt=True)
+    for z in gutschriften:
+        zahlung_service.storniere_miet_zahlung(z, grund, user, bk_erlaubt=True)
+
+    abrechnung.status = 'storniert'
+    abrechnung.storniert_von, abrechnung.storniert_am, abrechnung.storno_grund = user, timezone.now(), grund
+    abrechnung.save(update_fields=['status', 'storniert_von', 'storniert_am', 'storno_grund'])
     return abrechnung
 
 

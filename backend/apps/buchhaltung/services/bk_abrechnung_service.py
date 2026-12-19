@@ -8,12 +8,14 @@ BUCHT NICHTS. Alles hier ist Entwurf/Rechen-Unterbau; die Verteilung auf Mieter 
   Nutzungsabschnitte gleich mit; 409-Konflikt bei aktiver Abrechnung (gleicher Beginn oder ueberlappender Zeitraum).
 * ``ermittle_kosten`` - ersetzt die automatisch ermittelten Positionen (``quelle='buchungen'``), laesst manuelle/externe stehen.
 * ``lege_kostenposition_manuell_an`` / ``loesche_kostenposition`` - manuelle/externe Positionen mit Pflichtbegruendung und Audit.
+* ``neue_version`` (6c-3) - Korrekturentwurf zu einer verbuchten/versendeten Abrechnung (Version + 1, ``ersetzt``; kopiert Kostenpositionen und Altsystem-Vorauszahlungen; bucht nichts, kein Schalter).
 * ``pruefe_bk_aenderbar`` - GoBD-Guard: ab Status 'verbucht' ist alles unveraenderlich (explizit aufgerufen, kein Signal).
 * Sperrreihenfolge: Objekt (no_key) -> MietBKAbrechnung -> Kinder.
 """
 from __future__ import annotations
 
 import calendar
+import copy
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Optional
@@ -299,9 +301,59 @@ def lege_abrechnung_an(objekt, zeitraum_von: Optional[date], zeitraum_bis: Optio
     return abrechnung
 
 
-def neue_version(abrechnung: MietBKAbrechnung):
-    """Korrektur einer verbuchten Abrechnung als neue Version (``ersetzt``): kommt mit der Verbuchung in Stufe 6c."""
-    raise NotImplementedError('Neue Version einer Abrechnung: Stufe 6c (Verbuchung/Korrektur).')
+_KOPIE_AUSGELASSEN = frozenset({'id', 'abrechnung', 'erstellt_am', 'erstellt_von', 'herkunft'})
+
+
+def _kopiere_kostenpositionen(vorversion: MietBKAbrechnung, neu: MietBKAbrechnung, user) -> int:
+    """Kopiert alle Kostenpositionen der Vorversion (neue IDs); ``herkunft`` bleibt erhalten (samt externer Verteilung) und bekommt ``kopiert_aus`` = ID der
+    Originalposition, ``erstellt_von`` ist der Benutzer der Korrektur. Gibt die Anzahl zurueck."""
+    felder = [f.name for f in MietBKKostenposition._meta.concrete_fields if f.name not in _KOPIE_AUSGELASSEN]
+    kopien = []
+    for p in MietBKKostenposition.objects.filter(abrechnung=vorversion).order_by('kontonummer', 'bezeichnung', 'id'):
+        herkunft = copy.deepcopy(p.herkunft or {})
+        herkunft['kopiert_aus'] = str(p.pk)
+        kopien.append(MietBKKostenposition(
+            abrechnung=neu, erstellt_von=user, herkunft=herkunft, **{f: getattr(p, f) for f in felder},
+        ))
+    MietBKKostenposition.objects.bulk_create(kopien)
+    return len(kopien)
+
+
+@transaction.atomic
+def neue_version(abrechnung: MietBKAbrechnung, user) -> MietBKAbrechnung:
+    """Korrektur einer verbuchten/versendeten Abrechnung als neue Version (Entwurf, ``ersetzt`` = Vorversion). BUCHT NICHTS und braucht keinen Schalter.
+
+    Sperre Objekt (no_key) -> Vorversion. 409 (``BKAbrechnungKonflikt``), wenn die Vorversion nicht verbucht/versendet ist oder schon eine Folgeversion hat
+    (offener Korrekturentwurf: erst loeschen oder weiterbearbeiten). Die neue Version hat denselben Zeitraum, dasselbe Wirtschaftsjahr und dieselbe Frist, Version + 1,
+    Status 'entwurf'; kopiert werden ``altsystem_vz``, ``kostenbasis_hash``, ``summe_kosten``, ``summe_nicht_umlagefaehig`` und ALLE Kostenpositionen (neue IDs, Quelle,
+    Betraege, Schluessel, Begruendung, ``herkunft`` + ``kopiert_aus``); die Nutzungsabschnitte werden neu ermittelt. Die Vorversion wird erst beim Verbuchen der
+    neuen Version zu 'ersetzt' (``bk_verbuchung_service.verbuche_abrechnung``); loescht man den Entwurf, ist sie wieder frei.
+    """
+    if user is None:
+        raise ValidationError('Für die Korrektur ist ein Benutzer erforderlich.')
+    vorversion = _sperre_abrechnung(abrechnung)
+    if vorversion.status not in ('verbucht', 'versendet'):
+        raise BKAbrechnungKonflikt(
+            f'Die Abrechnung hat den Status „{vorversion.get_status_display()}“; eine neue Version kann nur zu einer verbuchten oder versendeten Abrechnung '
+            'angelegt werden (bei einer ersetzten Abrechnung zur neuesten Version).'
+        )
+    nachfolger = MietBKAbrechnung.objects.filter(ersetzt_id=vorversion.pk).order_by('-version').first()
+    if nachfolger is not None:
+        raise BKAbrechnungKonflikt(
+            f'Zu dieser Abrechnung gibt es schon eine Folgeversion (Version {nachfolger.version}, Status „{nachfolger.get_status_display()}“). '
+            'Bitte diese bearbeiten oder, wenn sie ein offener Entwurf ist, zuerst löschen.'
+        )
+    objekt = vorversion.objekt
+    _pruefe_kollision(objekt, vorversion.zeitraum_von, vorversion.zeitraum_bis, ersetzt=vorversion)
+    neu = MietBKAbrechnung.objects.create(
+        objekt=objekt, wirtschaftsjahr=vorversion.wirtschaftsjahr, zeitraum_von=vorversion.zeitraum_von, zeitraum_bis=vorversion.zeitraum_bis,
+        version=vorversion.version + 1, ersetzt=vorversion, status='entwurf', frist_bis=vorversion.frist_bis, erstellt_von=user,
+        altsystem_vz=copy.deepcopy(vorversion.altsystem_vz or {}), kostenbasis_hash=vorversion.kostenbasis_hash,
+        summe_kosten=vorversion.summe_kosten, summe_nicht_umlagefaehig=vorversion.summe_nicht_umlagefaehig,
+    )
+    _kopiere_kostenpositionen(vorversion, neu, user)
+    speichere_nutzungsabschnitte(neu)
+    return neu
 
 
 @transaction.atomic

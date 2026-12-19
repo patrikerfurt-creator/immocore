@@ -188,3 +188,8 @@ class BKVerbuchenSerializer(serializers.Serializer):
     vorschau_hash = serializers.CharField(min_length=64, max_length=64)
     abrechnungsdatum = serializers.DateField(required=False, allow_null=True, default=None)
     frist_ausnahme_begruendung = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)
+
+
+class BKStornoSerializer(serializers.Serializer):
+    """Storno der Abrechnung (ganze Versionskette): Pflichtgrund mit mindestens 10 Zeichen (nach dem Trimmen). Alle Fachregeln prueft der Service."""
+    grund = serializers.CharField(min_length=10, max_length=2000)
