@@ -1,5 +1,6 @@
 from uuid import uuid4
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
@@ -97,6 +98,24 @@ class Objekt(models.Model):
         null=True, blank=True, verbose_name='Auto-Buchung Mieter: aktiv seit',
         help_text='Nur Kontoumsaetze, die ab diesem Zeitpunkt importiert wurden, sind Kandidaten (kein Rueckstau).',
     )
+    # Betriebskostenabrechnung Mieter (Phase 6a, Stammdaten): nur ZH/SEV sinnvoll; bei WEG gilt zwingend der Standardwert.
+    BK_KOSTENQUELLE_CHOICES = [
+        ('buchungen', 'Aus den Buchungen (Konten 50100-50800)'),
+        ('manuell',   'Manuell erfasst (z. B. aus der WEG-Abrechnung)'),
+    ]
+    BK_STANDARD = {'bk_kostenquelle': 'buchungen', 'bk_faelligkeit_tage': 30, 'bk_leerstand_personen': 1}
+    bk_kostenquelle          = models.CharField(
+        max_length=10, choices=BK_KOSTENQUELLE_CHOICES, default='buchungen',
+        verbose_name='BK-Abrechnung: Kostenquelle',
+        help_text='Nur ZH/SEV. Bei Sondereigentumsverwaltung (SEV) empfohlen: manuell (Hinweis im API-Feld bk_kostenquelle_empfehlung).',
+    )
+    bk_faelligkeit_tage      = models.PositiveSmallIntegerField(
+        default=30, validators=[MinValueValidator(1), MaxValueValidator(120)],
+        verbose_name='BK-Abrechnung: Fälligkeit der Nachzahlung (Tage nach Versand)',
+    )
+    bk_leerstand_personen    = models.PositiveSmallIntegerField(
+        default=1, verbose_name='BK-Abrechnung: Personen je leerstehender Einheit (Personenschlüssel)',
+    )
     # String-Referenzen statt Import, um einen zyklischen Import zwischen
     # apps.objekte und apps.handwerker/apps.rechnungen zu vermeiden.
     handwerker = models.ManyToManyField(
@@ -122,6 +141,16 @@ class Objekt(models.Model):
                 condition=Q(miet_autobuchung_modus='aus') | Q(objekt_typ__in=['ZH', 'SEV']),
                 name='ck_objekt_autobuchung_nur_miet',
             ),
+            models.CheckConstraint(
+                condition=Q(bk_faelligkeit_tage__gte=1) & Q(bk_faelligkeit_tage__lte=120),
+                name='ck_objekt_bk_faelligkeit_bereich',
+            ),
+            models.CheckConstraint(
+                condition=~Q(objekt_typ='WEG') | (
+                    Q(bk_kostenquelle='buchungen') & Q(bk_faelligkeit_tage=30) & Q(bk_leerstand_personen=1)
+                ),
+                name='ck_objekt_bk_nur_miet',
+            ),
         ]
 
     def __str__(self):
@@ -142,6 +171,16 @@ class Objekt(models.Model):
                 'WEG-Objekte können nicht umsatzsteuerpflichtig sein '
                 '(keine Mieter-USt im WEG-Modul).'
             )
+
+        if self.objekt_typ == 'WEG':
+            abweichend = [
+                feld for feld, standard in self.BK_STANDARD.items() if getattr(self, feld) != standard
+            ]
+            for feld in abweichend:
+                fehler[feld] = (
+                    'Die Betriebskostenabrechnung für Mieter gilt nur für Zinshaus- und Sondereigentumsobjekte (ZH/SEV). '
+                    'Bei einer WEG bleibt dieser Wert auf dem Standard.'
+                )
 
         if self.objekt_typ == 'WEG' and self.miet_autobuchung_modus != 'aus':
             fehler['objekt_typ'] = (

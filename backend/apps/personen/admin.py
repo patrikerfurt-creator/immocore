@@ -3,6 +3,7 @@ from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.forms.models import BaseInlineFormSet
 from .models import SEPAMandat, Person, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel
+from .services import bk_vertrag
 from .services.miet_sperren import staffel_loeschsperre
 
 
@@ -95,10 +96,26 @@ class MietvertragAdmin(admin.ModelAdmin):
     readonly_fields = ['vertragsnummer']
     ordering = ['-beginn']
 
+    def get_readonly_fields(self, request, obj=None):
+        """Nach Aufnahme in eine BK-Abrechnung sind Umlagemodell, Art und Kostenarten schreibgeschützt (die M2M kann clean() nicht prüfen)."""
+        felder = list(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.pk is not None and bk_vertrag.ist_in_bk_abrechnung(obj):
+            felder += list(bk_vertrag.GESPERRTE_FELDER_IN_ABRECHNUNG) + ['bk_kostenarten']
+        return felder
+
     def save_model(self, request, obj, form, change):
         """Speichert den Vertrag; bei Neuanlage in ZH/SEV-Objekten zusätzlich das Mieterkonto."""
+        from django.utils import timezone
+
         from apps.konten.services import personenkonto_fuer_mietvertrag_anlegen
 
+        # Nachweis der Bestätigung von Wohnraum/Gewerbe (Phase 6a) wie im Serializer, auch im Admin.
+        if form is not None and 'mietverhaeltnis_art' in form.changed_data:
+            for feld, wert in bk_vertrag.bestaetigungsfelder(
+                form.initial.get('mietverhaeltnis_art') or '', obj.mietverhaeltnis_art_bestaetigt_am,
+                obj.mietverhaeltnis_art, request.user, timezone.now(),
+            ).items():
+                setattr(obj, feld, wert)
         super().save_model(request, obj, form, change)
         if not change and obj.einheit.objekt.objekt_typ in ('ZH', 'SEV'):
             try:

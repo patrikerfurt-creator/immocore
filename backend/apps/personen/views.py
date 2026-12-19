@@ -3,24 +3,26 @@ import io
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Max, Prefetch, ProtectedError
 from django.http import HttpResponse
-from rest_framework import viewsets, filters, status, serializers as drf_serializers
+from rest_framework import mixins, viewsets, filters, status, serializers as drf_serializers
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .adresse import trenne_strasse_hausnummer
-from .models import Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag
+from .models import Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, MietvertragPersonen
 from .serializers import (
     PersonSerializer, PersonListSerializer,
     SEPAMandatSerializer, EigentumsVerhaeltnisSerializer,
     HausgeldHistorieSerializer, MietvertragSerializer,
-    MietvertragWarnungenEingabeSerializer,
+    MietvertragWarnungenEingabeSerializer, MietvertragPersonenSerializer,
 )
+from .services import mietvertrag_personen as personen_service
 
 ANREDE_WERTE = {'Herr', 'Frau', 'Eheleute', 'Herren', 'Damen', 'Herr und Frau', 'Firma', ''}
 PERSON_TYP_WERTE = {'100', '200', '300', '400', '500'}
@@ -559,7 +561,7 @@ class MietvertragViewSet(viewsets.ModelViewSet):
         qs = Mietvertrag.objects.select_related(
             'einheit__objekt', 'mieter', 'personenkonto',
         ).prefetch_related(
-            'staffeln',
+            'staffeln', 'bk_kostenarten',
             Prefetch(
                 'sepa_mandate', queryset=SEPAMandat.objects.filter(aktiv=True),
                 to_attr='aktive_sepa_mandate',
@@ -608,3 +610,40 @@ class MietvertragViewSet(viewsets.ModelViewSet):
                           'Mieter-Personenkonto. Bitte den Vertrag stattdessen beenden.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+
+class MietvertragPersonenViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet):
+    """Personenzahl-Historie je Mietvertrag (Phase 6a): Liste (?mietvertrag=<id>), Anlegen, Löschen.
+
+    Dünner Layer über ``services/mietvertrag_personen``; Anlegen und Löschen sind gesperrt (400), sobald der Vertrag in einer
+    Betriebskostenabrechnung enthalten ist. Berechtigung wie bei den übrigen Mietvertrag-Endpunkten: nur ``IsAuthenticated``.
+    """
+    serializer_class = MietvertragPersonenSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = MietvertragPersonen.objects.select_related('vertrag').order_by('vertrag_id', 'gueltig_ab')
+        vertrag_id = self.request.query_params.get('mietvertrag')
+        if vertrag_id:
+            try:
+                qs = qs.filter(vertrag_id=UUID(str(vertrag_id)))
+            except ValueError:
+                qs = qs.none()
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        daten = serializer.validated_data
+        try:
+            eintrag = personen_service.personenzahl_eintrag_anlegen(daten['vertrag'], daten['gueltig_ab'], daten['anzahl'])
+        except DjangoValidationError as exc:
+            return Response({'error': '\n'.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(eintrag).data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            personen_service.personenzahl_eintrag_loeschen(self.get_object())
+        except DjangoValidationError as exc:
+            return Response({'error': '\n'.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)

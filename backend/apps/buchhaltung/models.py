@@ -8,6 +8,99 @@ from apps.konten.models import Konto, Personenkonto, Unterkonto
 
 
 # ---------------------------------------------------------------------------
+# Betriebskostenabrechnung Mieter (Phase 6a): Stammdaten - keine Berechnung, keine Buchung
+# ---------------------------------------------------------------------------
+
+class BKKostenart(models.Model):
+    """Globale Kostenart der Betriebskostenabrechnung (BetrKV § 2 Nr. 1-17 plus Gewerbe-Zusatzarten). Seed per Migration 0088.
+
+    Kein Konto-Bezug: die Verbindung Konto -> Kostenart liegt je Objekt in ``BKKostenzuordnung`` (bewusst nicht am Konto).
+    Logik: ``services/bk_stammdaten_service``.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    code = models.CharField(max_length=40, unique=True)
+    bezeichnung = models.CharField(max_length=120)
+    betrkv_nr = models.PositiveSmallIntegerField(null=True, blank=True, help_text='Nummer in § 2 BetrKV (1-17); leer bei Gewerbe-Zusatzarten.')
+    wohnraum_zulaessig = models.BooleanField(default=True, help_text='False: nur bei Gewerbe umlegbar (Gewerbe-Zusatzart).')
+    gewerbe_zusatz = models.BooleanField(default=False, help_text='Nicht in § 2 BetrKV; nur bei Gewerbe und nur, wenn im Vertrag vereinbart.')
+    heizkosten = models.BooleanField(default=False, help_text='Heiz-/Warmwasserkosten (HeizkostenV; in Phase 6 nur als fertige Beträge vom Messdienst).')
+    haushaltsnah_35a = models.BooleanField(default=False, help_text='Vorbelegung für den Ausweis haushaltsnaher Leistungen (§ 35a EStG); steuerlich nicht verbindlich.')
+    aktiv = models.BooleanField(default=True)
+    sortierung = models.PositiveSmallIntegerField(default=0)
+    hinweis = models.TextField(blank=True, help_text='Fachlicher Hinweis zur Umlagefähigkeit (Anzeige).')
+
+    class Meta:
+        verbose_name        = 'BK-Kostenart'
+        verbose_name_plural = 'BK-Kostenarten'
+        ordering            = ['sortierung', 'code']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(betrkv_nr__isnull=True) | (Q(betrkv_nr__gte=1) & Q(betrkv_nr__lte=17)),
+                name='ck_bk_kostenart_betrkv_nr',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.betrkv_nr or '-'} {self.bezeichnung}"
+
+
+class BKKostenzuordnung(models.Model):
+    """Zuordnung eines Kostenkontos (je Objekt) zu einer BK-Kostenart mit Verteilerschlüssel und Schlüsselart.
+
+    Nur ZH/SEV. ``kontonummer`` ist (wie im Kontenrahmen üblich) die Kontonummer als Text, nicht der jahresgebundene
+    ``Konto``-Datensatz: die Zuordnung gilt für alle Wirtschaftsjahre des Objekts ab ``gueltig_ab``. Der Verteilerschlüssel
+    ist bewusst NICHT der Konto-Schlüssel (im Musterkontenrahmen Miete überall 010 = MEA). ``verteilerschluessel`` NULL =
+    noch nicht gewählt (Hindernis, in 6b blockierend). Verteilerschlüssel gelöscht -> Verweis wird NULL (dann Hindernis).
+    Validierung/Vorbelegung: ``services/bk_stammdaten_service``.
+    """
+    SCHLUESSEL_ART_CHOICES = [
+        ('flaeche',   'Wohn-/Nutzfläche'),
+        ('einheiten', 'Je Einheit (gleiche Anteile)'),
+        ('personen',  'Personenzahl (Personentage)'),
+        ('mea',       'Miteigentumsanteile'),
+        ('direkt',    'Direkte Zuordnung'),
+        ('verbrauch', 'Verbrauch'),
+        ('extern',    'Extern (fertige Beträge vom Messdienst)'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='bk_kostenzuordnungen')
+    kontonummer = models.CharField(max_length=6)
+    kostenart = models.ForeignKey(BKKostenart, on_delete=models.PROTECT, related_name='zuordnungen')
+    verteilerschluessel = models.ForeignKey(
+        'objekte.Verteilerschluessel', on_delete=models.SET_NULL, null=True, blank=True, related_name='bk_kostenzuordnungen',
+    )
+    schluessel_art = models.CharField(max_length=10, choices=SCHLUESSEL_ART_CHOICES, default='flaeche')
+    gueltig_ab = models.DateField()
+    umlegen = models.BooleanField(default=True, help_text='False: Kosten dieses Kontos werden nicht auf Mieter umgelegt (Vermieteranteil).')
+    bemerkung = models.TextField(blank=True)
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'BK-Kostenzuordnung'
+        verbose_name_plural = 'BK-Kostenzuordnungen'
+        ordering            = ['objekt_id', 'kontonummer', 'gueltig_ab']
+        constraints = [
+            models.UniqueConstraint(fields=['objekt', 'kontonummer', 'gueltig_ab'], name='uniq_bk_kostenzuordnung'),
+            models.CheckConstraint(
+                condition=Q(schluessel_art__in=['flaeche', 'einheiten', 'personen', 'mea', 'direkt', 'verbrauch', 'extern']),
+                name='ck_bk_kostenzuordnung_schluessel_art',
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not (self.objekt_id and self.kostenart_id):
+            return
+        from apps.buchhaltung.services.bk_stammdaten_service import pruefe_zuordnung
+        pruefe_zuordnung(self.objekt, self.kontonummer, self.kostenart, self.verteilerschluessel, self.schluessel_art)
+
+    def __str__(self):
+        return f"{self.objekt_id} {self.kontonummer} -> {self.kostenart_id} ({self.schluessel_art}) ab {self.gueltig_ab}"
+
+
+# ---------------------------------------------------------------------------
 # Buchungsart (BA) — zentrales Steuerungsattribut für alle Buchungen
 # ---------------------------------------------------------------------------
 

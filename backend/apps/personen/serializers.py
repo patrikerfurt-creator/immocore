@@ -5,9 +5,13 @@ from django.db import transaction
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
+from django.utils import timezone
 from .models import (
-    Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, Mietstaffel,
+    Person, SEPAMandat, EigentumsVerhaeltnis, HausgeldHistorie, Mietvertrag, MietvertragPersonen, Mietstaffel,
     staffel_monatserster_fehler,
+)
+from .services.bk_vertrag import (
+    bestaetigungsfelder, bk_kostenarten_sperrfehler, kostenarten_fehler, mietverhaeltnis_art_vorschlag,
 )
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
 from .services.miet_sperren import staffel_aenderung_sperrfehler
@@ -167,11 +171,18 @@ class MietvertragSerializer(serializers.ModelSerializer):
     personenkonto_nr = serializers.SerializerMethodField()
     sepa_mandat_aktiv = serializers.SerializerMethodField()
     sepa_mandat = serializers.SerializerMethodField()
+    # Betriebskosten Phase 6a: Vorschlag aus dem Einheitentyp (nur lesend); der Bestätigungsnachweis wird serverseitig gesetzt.
+    mietverhaeltnis_art_vorschlag = serializers.SerializerMethodField()
 
     class Meta:
         model = Mietvertrag
         fields = '__all__'
-        read_only_fields = ['id', 'vertragsnummer']
+        read_only_fields = [
+            'id', 'vertragsnummer', 'mietverhaeltnis_art_bestaetigt_am', 'mietverhaeltnis_art_bestaetigt_von',
+        ]
+
+    def get_mietverhaeltnis_art_vorschlag(self, obj):
+        return mietverhaeltnis_art_vorschlag(obj)
 
     @staticmethod
     def _aktives_mietermandat(obj):
@@ -221,8 +232,8 @@ class MietvertragSerializer(serializers.ModelSerializer):
         fängt die DB-Constraints vorab ab, damit sie nicht als 500 durchschlagen.
         """
         attrs = super().validate(attrs)
-        # `staffeln` ist die Reverse-Relation und nicht Teil des Vertragsstands.
-        vertrag_attrs = {k: v for k, v in attrs.items() if k != 'staffeln'}
+        # `staffeln` (Reverse-Relation) und `bk_kostenarten` (M2M) sind nicht Teil des Vertragsstands.
+        vertrag_attrs = {k: v for k, v in attrs.items() if k not in ('staffeln', 'bk_kostenarten')}
         if self.instance is not None:
             merged = copy.copy(self.instance)
             for feld, wert in vertrag_attrs.items():
@@ -244,6 +255,7 @@ class MietvertragSerializer(serializers.ModelSerializer):
         self._pruefe_staffeln(attrs, merged, fehler)
         self._pruefe_staffel_sperre(attrs, fehler)
         self._pruefe_kaution_sperre(attrs, fehler)
+        self._pruefe_bk_kostenarten(attrs, merged, fehler)
 
         if merged.ende is None and merged.einheit_id:
             andere = Mietvertrag.objects.filter(einheit_id=merged.einheit_id, ende__isnull=True)
@@ -261,6 +273,32 @@ class MietvertragSerializer(serializers.ModelSerializer):
         if fehler:
             raise serializers.ValidationError(fehler)
         return attrs
+
+    def _pruefe_bk_kostenarten(self, attrs, merged, fehler):
+        """Vereinbarte Kostenarten: Sperre nach BK-Abrechnung; bei Wohnraum keine Gewerbe-Zusatzarten; neu gewählte müssen aktiv sein."""
+        if self.instance is not None:
+            sperre = bk_kostenarten_sperrfehler(self.instance, attrs.get('bk_kostenarten'))
+            if sperre:
+                fehler.setdefault('bk_kostenarten', [sperre])
+                return
+        if 'bk_kostenarten' in attrs:
+            kostenarten = attrs['bk_kostenarten']
+        elif self.instance is not None and 'mietverhaeltnis_art' in attrs:
+            kostenarten = list(self.instance.bk_kostenarten.all())
+        else:
+            return
+        bisherige = self.instance.bk_kostenarten.values_list('pk', flat=True) if self.instance is not None else ()
+        meldung = kostenarten_fehler(merged.mietverhaeltnis_art, kostenarten, bisherige)
+        if meldung:
+            fehler.setdefault('bk_kostenarten', [meldung])
+
+    def _bestaetigung(self, validated_data, art_alt='', am_alt=None):
+        """Setzt Zeitstempel und Benutzer der Bestätigung serverseitig, sobald ``mietverhaeltnis_art`` geschrieben wird."""
+        if 'mietverhaeltnis_art' not in validated_data:
+            return
+        request = self.context.get('request')
+        user = request.user if request is not None and getattr(request.user, 'is_authenticated', False) else None
+        validated_data.update(bestaetigungsfelder(art_alt, am_alt, validated_data['mietverhaeltnis_art'], user, timezone.now()))
 
     def _pruefe_kaution_sperre(self, attrs, fehler):
         """Stufe 4f-8a: ``kaution`` ist ein Spiegel von ``MietKaution.soll_betrag``; mit vorhandener Mietkaution nicht mehr aenderbar."""
@@ -338,6 +376,7 @@ class MietvertragSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         staffeln = validated_data.pop('staffeln', [])
+        self._bestaetigung(validated_data)
         vertrag = super().create(validated_data)
         self._staffeln_ersetzen(vertrag, staffeln)
         return vertrag
@@ -345,10 +384,22 @@ class MietvertragSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         staffeln = validated_data.pop('staffeln', None)
+        self._bestaetigung(validated_data, instance.mietverhaeltnis_art, instance.mietverhaeltnis_art_bestaetigt_am)
         vertrag = super().update(instance, validated_data)
         if staffeln is not None:
             self._staffeln_ersetzen(vertrag, staffeln)
         return vertrag
+
+
+class MietvertragPersonenSerializer(serializers.ModelSerializer):
+    """Personenzahl-Historie (Phase 6a). Anlegen/Löschen laufen über den Service (Sperre bei BK-Abrechnung), nicht über das Modell."""
+
+    class Meta:
+        model = MietvertragPersonen
+        fields = ['id', 'vertrag', 'gueltig_ab', 'anzahl']
+        read_only_fields = ['id']
+        # Eindeutigkeit (Vertrag, Datum) prüft der Service mit deutscher Meldung.
+        validators = []
 
 
 class MietvertragWarnungenEingabeSerializer(serializers.Serializer):

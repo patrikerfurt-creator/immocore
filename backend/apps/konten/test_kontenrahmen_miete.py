@@ -26,6 +26,7 @@ from apps.prozesse.tests.test_objekt_anlage_mietvertraege import _WizardBasis
 NEUE_KONTEN = {
     '41500': 'Erlöse Miete',
     '41600': 'Erlöse NK-Vorauszahlung',
+    '41610': 'Erlöse BK-Abrechnung',                 # Phase 6a: Spitze der BK-Abrechnung Mieter
     '1776': 'Umsatzsteuer (Verbindlichkeit)',
     '1576': 'Abziehbare Vorsteuer',
     '1780': 'USt-Zahllast / -Vorauszahlung',

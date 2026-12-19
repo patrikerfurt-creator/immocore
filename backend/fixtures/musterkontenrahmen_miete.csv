@@ -15,6 +15,7 @@ kontonummer;kontoname;abrechnungsart;direktes_buchen;verteilerschluessel;kontoar
 39000;Passive Rechnungsabgrenzung (Vorjahr);;ja;;standard;nein;
 41500;Erlöse Miete;;nein;;standard;nein;
 41600;Erlöse NK-Vorauszahlung;;nein;;standard;nein;
+41610;Erlöse BK-Abrechnung;;nein;;standard;nein;
 41940;Erlöse Mahngebühren;940;nein;;standard;nein;
 41941;Erlöse Rücklastschriftgebühren;941;nein;;standard;nein;
 41950;Erlöse Abrechnung VJ;950;nein;;standard;nein;

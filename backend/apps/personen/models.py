@@ -8,6 +8,7 @@ from django.db import models, transaction
 from django.db.models import Q
 from apps.objekte.models import Einheit, Objekt
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
+from .services.bk_vertrag import bk_sperrfehler
 from .services.miet_sperren import (
     staffel_loeschsperre, staffel_sperrfehler, vertrag_sperrfehler,
 )
@@ -626,6 +627,39 @@ class Mietvertrag(models.Model):
         blank=True, verbose_name='Grund des Ausschlusses von der Auto-Buchung',
     )
 
+    # Betriebskostenabrechnung Mieter (Phase 6a, Stammdaten; die Abrechnung selbst folgt in 6b ff.).
+    MIETVERHAELTNIS_ART_CHOICES = [
+        ('wohnraum', 'Wohnraum'),
+        ('gewerbe', 'Gewerbe'),
+    ]
+    BK_UMLAGE_MODELL_CHOICES = [
+        ('abrechnung', 'Vorauszahlung mit Abrechnung'),
+        ('pauschale', 'Pauschale (keine Abrechnung)'),
+        ('keine', 'Keine Umlage vereinbart'),
+    ]
+    mietverhaeltnis_art = models.CharField(
+        max_length=8, choices=MIETVERHAELTNIS_ART_CHOICES, blank=True, default='',
+        verbose_name='Mietverhältnis: Wohnraum oder Gewerbe',
+        help_text='Leer = noch nicht bestätigt. Der Vorschlag kommt aus dem Einheitentyp und ist zu bestätigen.',
+    )
+    mietverhaeltnis_art_bestaetigt_am = models.DateTimeField(null=True, blank=True, editable=False)
+    mietverhaeltnis_art_bestaetigt_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, editable=False, related_name='+',
+    )
+    bk_umlage_modell = models.CharField(
+        max_length=10, choices=BK_UMLAGE_MODELL_CHOICES, default='keine',
+        verbose_name='Betriebskosten: Umlagemodell',
+        help_text='Konservativer Standard: keine Umlage. Nur „Vorauszahlung mit Abrechnung“ wird abgerechnet.',
+    )
+    bk_alle_betrkv = models.BooleanField(
+        default=False, verbose_name='Alle Betriebskosten nach BetrKV § 2 vereinbart',
+        help_text='Verweis auf die Betriebskostenverordnung; die Auswahl einzelner Kostenarten ist dann nicht nötig.',
+    )
+    bk_kostenarten = models.ManyToManyField(
+        'buchhaltung.BKKostenart', blank=True, related_name='mietvertraege',
+        verbose_name='Vereinbarte Kostenarten',
+    )
+
     class Meta:
         verbose_name = 'Mietvertrag'
         verbose_name_plural = 'Mietverträge'
@@ -710,6 +744,9 @@ class Mietvertrag(models.Model):
             )
         # Sperren nach der ersten nicht stornierten Miet-Sollstellung (Stufe 3, Design F).
         for feld, meldung in vertrag_sperrfehler(self).items():
+            fehler.setdefault(feld, meldung)
+        # Sperre nach Aufnahme in eine BK-Abrechnung (Phase 6a: Hook, ab 6b mit Tabelle).
+        for feld, meldung in bk_sperrfehler(self).items():
             fehler.setdefault(feld, meldung)
         if fehler:
             raise ValidationError(fehler)
@@ -800,6 +837,31 @@ def staffel_monatserster_fehler(gueltig_ab) -> str:
             'Monatserster sein (Staffelwechsel mitten im Monat werden nicht unterstützt).'
         )
     return ''
+
+
+class MietvertragPersonen(models.Model):
+    """Personenzahl im Mietverhältnis ab einem Stichtag (Historie für den Personenschlüssel der BK-Abrechnung).
+
+    Gültig ab ``gueltig_ab`` bis zum nächsten Eintrag; vor dem ersten Eintrag ist die Personenzahl unbekannt (0 = Hindernis).
+    Logik: ``services/mietvertrag_personen`` (tagegenau).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    vertrag = models.ForeignKey(Mietvertrag, on_delete=models.CASCADE, related_name='personenzahlen')
+    gueltig_ab = models.DateField()
+    anzahl = models.PositiveSmallIntegerField(help_text='Anzahl der Personen im Haushalt bzw. Nutzer (0 = unbewohnt).')
+
+    class Meta:
+        verbose_name = 'Personenzahl im Mietverhältnis'
+        verbose_name_plural = 'Personenzahlen im Mietverhältnis'
+        ordering = ['vertrag_id', 'gueltig_ab']
+        constraints = [
+            models.UniqueConstraint(fields=['vertrag', 'gueltig_ab'], name='uniq_mietvertrag_personen_datum'),
+            models.CheckConstraint(condition=Q(anzahl__gte=0), name='ck_mietvertrag_personen_anzahl'),
+        ]
+
+    def __str__(self):
+        return f"{self.vertrag_id}: {self.anzahl} Person(en) ab {self.gueltig_ab}"
 
 
 class Mietstaffel(models.Model):

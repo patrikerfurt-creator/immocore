@@ -284,6 +284,7 @@ class AdminSperreTest(_Basis):
             'einheit': str(self.mv.einheit_id), 'mieter': str(self.mv.mieter_id),
             'beginn': '2027-01-01', 'kaltmiete': '1000.00', 'nebenkosten_vorauszahlung': '200.00',
             'umsatzsteuer_option': 'on', 'ust_satz': '19.00', 'kaution': '0', 'status': 'aktiv',
+            'bk_umlage_modell': 'keine',   # Phase 6a: Pflichtfeld im Admin-Formular (Default 'keine')
         }
         daten.update(aenderung)
         return form_klasse(daten, instance=self.stand())

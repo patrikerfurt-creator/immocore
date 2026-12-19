@@ -35,12 +35,19 @@ class ObjektSerializer(serializers.ModelSerializer):
     bankkonten = BankkontoSerializer(many=True, read_only=True)
     einheiten = EinheitSerializer(many=True, read_only=True)
     zahlungsfreigabe_grenzen = serializers.JSONField(default=dict)
+    # Betriebskosten Phase 6a: Empfehlung (SEV: manuell) als Hinweis, nicht erzwungen.
+    bk_kostenquelle_empfehlung = serializers.SerializerMethodField()
 
     class Meta:
         model = Objekt
         fields = '__all__'
         # Auto-Buchung Mieter (Stufe 4f-9a): nur ueber POST /objekte/<id>/miet-autobuchung/ aenderbar (mit Protokoll).
         read_only_fields = ['id', 'objektnummer', 'miet_autobuchung_modus', 'miet_autobuchung_seit']
+
+    def get_bk_kostenquelle_empfehlung(self, obj):
+        # Lazy: objekte darf buchhaltung nicht beim Import laden (Modulzyklus).
+        from apps.buchhaltung.services.bk_stammdaten_service import bk_kostenquelle_empfehlung
+        return bk_kostenquelle_empfehlung(obj.objekt_typ)
 
     def validate(self, attrs):
         """Wendet die Modellregeln (`Objekt.clean()`) auf den zusammengeführten Stand an.

@@ -27,6 +27,7 @@ from .views import (
 from .views_miet_autobuchung import (
     MietAutobuchungEntscheidViewSet, MietAutobuchungLaufViewSet, ObjektMietAutobuchungLaufView, ObjektMietAutobuchungView,
 )
+from .views_bk_stammdaten import BKKostenartViewSet, BKKostenzuordnungViewSet, ObjektBKStammdatenView, ObjektBKVorbelegungView
 from .views_miet_kaution import MietKautionViewSet
 from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
 from .views_vorsteuer_schluessel import VorsteuerSchluesselViewSet
@@ -70,6 +71,8 @@ router.register(r'miet-zahlungen',          MietZahlungViewSet,                b
 router.register(r'miet-kautionen',          MietKautionViewSet,                basename='miet-kautionen')
 router.register(r'miet-autobuchung/entscheide', MietAutobuchungEntscheidViewSet, basename='miet-autobuchung-entscheide')
 router.register(r'miet-autobuchung/laeufe',     MietAutobuchungLaufViewSet,      basename='miet-autobuchung-laeufe')
+router.register(r'bk/kostenarten',          BKKostenartViewSet,                basename='bk-kostenarten')
+router.register(r'bk/kostenzuordnungen',    BKKostenzuordnungViewSet,          basename='bk-kostenzuordnungen')
 router.register(r'ust-voranmeldungen',      UStVoranmeldungViewSet,            basename='ust-voranmeldungen')
 router.register(r'ust-finanzamt-zahlungen', UStFinanzamtZahlungViewSet,        basename='ust-finanzamt-zahlungen')
 router.register(r'vorsteuer-schluessel',    VorsteuerSchluesselViewSet,        basename='vorsteuer-schluessel')
@@ -88,6 +91,9 @@ urlpatterns = router.urls + [
     # Auto-Buchung Mieterzahlungen (Stufe 4f-9a): Status/Moduswechsel und „Lauf jetzt“ je Objekt
     path('objekte/<str:pk>/miet-autobuchung/', ObjektMietAutobuchungView.as_view(), name='objekt-miet-autobuchung'),
     path('objekte/<str:pk>/miet-autobuchung/lauf/', ObjektMietAutobuchungLaufView.as_view(), name='objekt-miet-autobuchung-lauf'),
+    # Betriebskostenabrechnung Mieter (Phase 6a): Stammdaten je Objekt
+    path('objekte/<str:pk>/bk-stammdaten/', ObjektBKStammdatenView.as_view(), name='objekt-bk-stammdaten'),
+    path('objekte/<str:pk>/bk-stammdaten/uebernehme-vorbelegung/', ObjektBKVorbelegungView.as_view(), name='objekt-bk-vorbelegung'),
     # Nested: /objekte/{objekt_pk}/wkz-vorlagen/ und /objekte/{objekt_pk}/wkz-forecast/
     path(
         'objekte/<str:objekt_pk>/wkz-vorlagen/',
