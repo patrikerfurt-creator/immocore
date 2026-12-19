@@ -3,6 +3,8 @@ from uuid import uuid4
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Length
+from django.db.models.lookups import GreaterThanOrEqual
 from apps.objekte.models import Objekt, Einheit, Bankkonto
 from apps.konten.models import Konto, Personenkonto, Unterkonto
 
@@ -3807,3 +3809,417 @@ class MietAutobuchungEinstellungsprotokoll(models.Model):
 
     def __str__(self):
         return f"Auto-Buchung {self.modus_alt} -> {self.modus_neu} ({self.geaendert_am:%Y-%m-%d %H:%M})"
+
+
+# ---------------------------------------------------------------------------
+# Betriebskostenabrechnung Mieter (Phase 6b): Lauf und Ergebnis. 6b-1: Abrechnung, Kostenposition, Nutzungsabschnitt; 6b-2: Mieterabrechnung und
+# Mieterposition (Verteilung auf Mieter, Vorauszahlungen, Ergebnis). NICHTS davon bucht. Fachlogik: ``services/bk_abrechnung_service`` (Guards),
+# ``bk_kostenermittlung_service``, ``bk_nutzungsabschnitt_service``, ``bk_verteilung_service``, ``bk_vorauszahlung_service``, ``bk_berechnung_service``.
+# ---------------------------------------------------------------------------
+
+class BKAbrechnungKindQuerySet(models.QuerySet):
+    """Massen-Schreibpfade der Kindtabellen einer BK-Abrechnung (``bulk_create``/``update``/``delete``) umgehen ``Model.save``/``delete``;
+    die Unveraenderlichkeit ab Status 'verbucht' gilt hier ebenfalls (explizit, kein Signal). Das Loeschen einer ganzen Abrechnung
+    (Cascade) laeuft nicht ueber diese Methoden; ``MietBKAbrechnung.delete`` ist selbst geschuetzt."""
+    ABRECHNUNG_ID_PFAD = 'abrechnung_id'
+
+    def _pruefe(self):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        for abrechnung_id in set(self.values_list(self.ABRECHNUNG_ID_PFAD, flat=True)):
+            pruefe_bk_aenderbar(abrechnung_id)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        objs = list(objs)
+        for abrechnung_id in {o.abrechnung_id_fuer_guard() for o in objs}:
+            pruefe_bk_aenderbar(abrechnung_id)
+        return super().bulk_create(objs, *args, **kwargs)
+
+    def update(self, **kwargs):
+        self._pruefe()
+        return super().update(**kwargs)
+
+    def delete(self):
+        self._pruefe()
+        return super().delete()
+
+
+class BKMieterpositionQuerySet(BKAbrechnungKindQuerySet):
+    ABRECHNUNG_ID_PFAD = 'mieterabrechnung__abrechnung_id'
+
+
+class MietBKAbrechnungQuerySet(models.QuerySet):
+    """Massen-Schreibpfade am Abrechnungskopf: ``update()`` (auch ``bulk_update``) und ``delete()`` umgehen ``Model.save``/``delete`` und werden deshalb
+    hier ueber dieselben Service-Regeln gesperrt (explizit, kein Signal): ``update`` an festen Zeilen nur mit den erlaubten Feldern/Uebergaengen,
+    ``delete`` nur, wenn alle betroffenen Zeilen im Entwurf sind."""
+
+    def update(self, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_kopf_update
+        pruefe_bk_kopf_update(self, kwargs)
+        return super().update(**kwargs)
+
+    def delete(self):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_kopf_loeschbar
+        pruefe_bk_kopf_loeschbar(self)
+        return super().delete()
+
+
+class MietBKAbrechnung(models.Model):
+    """Kopf einer Betriebskostenabrechnung Mieter: ein Objekt (ZH/SEV), ein Zeitraum (hoechstens 12 Monate im Wirtschaftsjahr), eine Version.
+
+    Status: entwurf -> berechnet -> geprueft -> verbucht -> versendet; storniert/ersetzt sind Endzustaende. 6b-2: 'berechnet'/'geprueft'
+    (``bk_berechnung_service``); verbucht/versendet kommen in 6c. Ab 'verbucht' sind Kopf (bis auf die Statusuebergaenge), Positionen, Abschnitte und Mieterabrechnungen unveraenderlich
+    (``pruefe_bk_aenderbar``; Korrektur = neue Version, die die alte als 'ersetzt' ablöst).
+    Summen sind Brutto-Betraege (Belegbrutto): ``summe_kosten`` = umzulegende Kostenpositionen, ``summe_nicht_umlagefaehig`` = Kosten auf
+    nicht zugeordneten/nicht umgelegten Konten; ``summe_umgelegt`` (Mieteranteile) + ``summe_vermieteranteil`` = ``summe_kosten`` (6b-2).
+    ``altsystem_vz``: Altsystem-Vorauszahlungen je Mietvertrag (JSON), unabhaengig von den ableitbaren Mieterabrechnungen.
+    """
+    STATUS_CHOICES = [
+        ('entwurf',    'Entwurf'),
+        ('berechnet',  'Berechnet'),
+        ('geprueft',   'Geprüft'),
+        ('verbucht',   'Verbucht'),
+        ('versendet',  'Versendet'),
+        ('storniert',  'Storniert'),
+        ('ersetzt',    'Ersetzt (durch neuere Version)'),
+    ]
+    STATUS_INAKTIV = ('storniert', 'ersetzt')
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_bk_abrechnungen')
+    wirtschaftsjahr = models.ForeignKey('objekte.Wirtschaftsjahr', on_delete=models.PROTECT, related_name='miet_bk_abrechnungen')
+    zeitraum_von = models.DateField()
+    zeitraum_bis = models.DateField()
+    version = models.PositiveSmallIntegerField(default=1)
+    ersetzt = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='ersetzt_durch',
+                                help_text='Die Vorgaengerversion, die diese Version ablöst.')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='entwurf')
+    abrechnungsdatum = models.DateField(null=True, blank=True)
+    frist_bis = models.DateField(help_text='Ende des Abrechnungszeitraums + 12 Monate (§ 556 Abs. 3 BGB).')
+    frist_ausnahme_begruendung = models.TextField(blank=True)
+    kostenbasis_hash = models.CharField(max_length=64, blank=True)
+    vorschau_hash = models.CharField(max_length=64, blank=True)
+    summe_kosten = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    summe_umgelegt = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    summe_vermieteranteil = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    summe_nicht_umlagefaehig = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    hinweise = models.JSONField(default=list, blank=True, help_text='Snapshot der Hinweise/Warnungen der letzten Kostenermittlung.')
+    altsystem_vz = models.JSONField(default=dict, blank=True, help_text='Altsystem-Vorauszahlungen je Mietvertrag (netto/USt/Begründung); bleiben bei Neuberechnung erhalten.')
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+    berechnet_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    berechnet_am = models.DateTimeField(null=True, blank=True)
+    geprueft_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    geprueft_am = models.DateTimeField(null=True, blank=True)
+    verbucht_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    verbucht_am = models.DateTimeField(null=True, blank=True)
+    versendet_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    versendet_am = models.DateTimeField(null=True, blank=True)
+    storniert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    storniert_am = models.DateTimeField(null=True, blank=True)
+    storno_grund = models.TextField(blank=True)
+
+    objects = MietBKAbrechnungQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'BK-Abrechnung (Mieter)'
+        verbose_name_plural = 'BK-Abrechnungen (Mieter)'
+        ordering            = ['objekt_id', '-zeitraum_von', '-version']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(status__in=['entwurf', 'berechnet', 'geprueft', 'verbucht', 'versendet', 'storniert', 'ersetzt']),
+                name='ck_miet_bk_abr_status',
+            ),
+            models.CheckConstraint(condition=Q(zeitraum_bis__gte=models.F('zeitraum_von')), name='ck_miet_bk_abr_zeitraum'),
+            models.CheckConstraint(condition=Q(version__gte=1), name='ck_miet_bk_abr_version'),
+            # Je Objekt und Zeitraumbeginn hoechstens EINE offene (entwurf/berechnet/geprueft) und hoechstens EINE feste (verbucht/versendet)
+            # Abrechnung: so kann eine neue Version (6c) als Entwurf neben der verbuchten Vorversion entstehen, bis sie diese ersetzt.
+            models.UniqueConstraint(
+                fields=['objekt', 'zeitraum_von'], condition=Q(status__in=['entwurf', 'berechnet', 'geprueft']),
+                name='uniq_miet_bk_abr_offen',
+            ),
+            models.UniqueConstraint(
+                fields=['objekt', 'zeitraum_von'], condition=Q(status__in=['verbucht', 'versendet']),
+                name='uniq_miet_bk_abr_fest',
+            ),
+            # Eine Version wird hoechstens einmal ersetzt (wie bei der USt-Voranmeldung).
+            models.UniqueConstraint(
+                fields=['ersetzt'], condition=Q(ersetzt__isnull=False), name='uniq_miet_bk_abr_ersetzt',
+            ),
+            # Verbucht/versendet gibt es nur mit Zeitstempel der Verbuchung (storniert/ersetzt behalten ihn).
+            models.CheckConstraint(
+                condition=~Q(status__in=['verbucht', 'versendet']) | Q(verbucht_am__isnull=False),
+                name='ck_miet_bk_abr_verbucht_am',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_kopf_aenderung
+        pruefe_bk_kopf_aenderung(self, kwargs.get('update_fields'))
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_loeschbar
+        pruefe_bk_loeschbar(self)
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"BK-Abrechnung {self.objekt_id} {self.zeitraum_von}..{self.zeitraum_bis} v{self.version} [{self.status}]"
+
+
+class MietBKKostenposition(models.Model):
+    """Eine umzulegende Kostenposition einer BK-Abrechnung (je Konto aus den Buchungen, oder manuell/extern erfasst).
+
+    ``betrag_netto``/``ust_beleg``/``betrag_brutto`` sind BELEGWERTE (nicht der gebuchte Aufwand): brutto = netto + USt des Belegs. Welche
+    Mieter netto bzw. brutto tragen, entscheidet 6b-2 (steuerpflichtige Vertraege netto + USt, steuerfreie brutto). ``vorsteuer_kz_info``
+    zeigt nur, wie der Vermieter die Vorsteuer behandelt hat (Information, keine Rechengroesse).
+    """
+    QUELLE_CHOICES = [
+        ('buchungen',        'Aus den Buchungen'),
+        ('manuell',          'Manuell erfasst'),
+        ('extern_heizkosten', 'Heizkosten (Messdienst, extern)'),
+        ('weg_abrechnung',   'Aus der WEG-Hausgeldabrechnung'),
+    ]
+    QUELLEN_MIT_BEGRUENDUNG = ('manuell', 'extern_heizkosten', 'weg_abrechnung')
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    abrechnung = models.ForeignKey(MietBKAbrechnung, on_delete=models.CASCADE, related_name='kostenpositionen')
+    kostenart = models.ForeignKey(BKKostenart, on_delete=models.PROTECT, related_name='+')
+    kontonummer = models.CharField(max_length=6, blank=True)
+    bezeichnung = models.CharField(max_length=200)
+    quelle = models.CharField(max_length=20, choices=QUELLE_CHOICES)
+    betrag_netto = models.DecimalField(max_digits=14, decimal_places=2)
+    ust_beleg = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    betrag_brutto = models.DecimalField(max_digits=14, decimal_places=2)
+    vorsteuer_kz_info = models.CharField(max_length=20, blank=True)
+    schluessel = models.CharField(max_length=10, choices=BKKostenzuordnung.SCHLUESSEL_ART_CHOICES, default='flaeche')
+    umlegen = models.BooleanField(default=True)
+    begruendung = models.TextField(blank=True)
+    herkunft = models.JSONField(default=dict, blank=True, help_text='Buchungs-/Rechnungs-IDs der Quelle.')
+    erstellt_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+
+    objects = BKAbrechnungKindQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'BK-Kostenposition'
+        verbose_name_plural = 'BK-Kostenpositionen'
+        ordering            = ['abrechnung_id', 'kontonummer', 'bezeichnung']
+        constraints = [
+            models.CheckConstraint(condition=Q(quelle__in=['buchungen', 'manuell', 'extern_heizkosten', 'weg_abrechnung']),
+                                   name='ck_miet_bk_kpos_quelle'),
+            models.CheckConstraint(condition=Q(betrag_brutto=models.F('betrag_netto') + models.F('ust_beleg')),
+                                   name='ck_miet_bk_kpos_brutto'),
+            models.CheckConstraint(condition=Q(quelle='buchungen') | Q(GreaterThanOrEqual(Length('begruendung'), 10)), name='ck_miet_bk_kpos_begruendung'),
+            models.CheckConstraint(
+                condition=Q(schluessel__in=['flaeche', 'einheiten', 'personen', 'mea', 'direkt', 'verbrauch', 'extern']),
+                name='ck_miet_bk_kpos_schluessel',
+            ),
+        ]
+
+    def abrechnung_id_fuer_guard(self):
+        return self.abrechnung_id
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.kontonummer or '-'} {self.bezeichnung} | netto {self.betrag_netto} + USt {self.ust_beleg} = {self.betrag_brutto}"
+
+
+class MietBKNutzungsabschnitt(models.Model):
+    """Ein Nutzungsabschnitt einer Einheit im Abrechnungszeitraum: Mietvertrag oder Leerstand (``mietvertrag`` leer, ``leerstand`` True).
+
+    Je Einheit lueckenlos von ``zeitraum_von`` bis ``zeitraum_bis``, tagegenau (Anfangs- und Endtag zaehlen); ``personen`` ist je Abschnitt konstant
+    (Wechsel der Personenzahl teilt den Abschnitt; Leerstand = ``Objekt.bk_leerstand_personen``).
+    """
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    abrechnung = models.ForeignKey(MietBKAbrechnung, on_delete=models.CASCADE, related_name='nutzungsabschnitte')
+    einheit = models.ForeignKey(Einheit, on_delete=models.PROTECT, related_name='+')
+    mietvertrag = models.ForeignKey('personen.Mietvertrag', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    leerstand = models.BooleanField(default=False)
+    von = models.DateField()
+    bis = models.DateField()
+    tage = models.PositiveIntegerField()
+    personen = models.PositiveIntegerField(default=0)
+
+    objects = BKAbrechnungKindQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'BK-Nutzungsabschnitt'
+        verbose_name_plural = 'BK-Nutzungsabschnitte'
+        ordering            = ['abrechnung_id', 'einheit_id', 'von']
+        constraints = [
+            models.CheckConstraint(condition=Q(bis__gte=models.F('von')), name='ck_miet_bk_nabs_zeitraum'),
+            models.CheckConstraint(condition=Q(tage__gte=1), name='ck_miet_bk_nabs_tage'),
+            # Leerstand <=> kein Mietvertrag.
+            models.CheckConstraint(
+                condition=(Q(leerstand=True, mietvertrag__isnull=True) | Q(leerstand=False, mietvertrag__isnull=False)),
+                name='ck_miet_bk_nabs_leerstand',
+            ),
+        ]
+        indexes = [models.Index(fields=['abrechnung', 'einheit'], name='idx_miet_bk_nabs_abr_einh')]
+
+    def abrechnung_id_fuer_guard(self):
+        return self.abrechnung_id
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.einheit_id} {self.von}..{self.bis} ({self.tage} T, {self.personen} P){' Leerstand' if self.leerstand else ''}"
+
+
+class MietBKMieterabrechnung(models.Model):
+    """Ergebnis je Mietvertrag (6b-2): Anteil an den Kosten, Vorauszahlungen, Ergebnis (Nachzahlung/Guthaben) mit Snapshots.
+
+    Befuellt von ``bk_berechnung_service.berechne`` (6b-2). Kein Guthaben/keine Nachzahlung wird hier gebucht.
+
+    Feldbedeutung je Mietergruppe (K1): steuerpflichtig (``umsatzsteuer_option``) -> ``kosten_netto`` = Summe der NETTO-Anteile, ``kosten_ust`` =
+    round(kosten_netto x Satz), ``kosten_brutto`` = netto + USt. Steuerfrei -> ``kosten_netto`` traegt die Summe der BRUTTO-Anteile laut Beleg
+    (also den vollen Betrag, den der Mieter zahlt; Name historisch), ``kosten_ust`` = 0, ``kosten_brutto`` = ``kosten_netto``.
+    Ergebnis: positiv = Nachzahlung, negativ = Erstattung (``richtung``).
+    """
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    abrechnung = models.ForeignKey(MietBKAbrechnung, on_delete=models.CASCADE, related_name='mieterabrechnungen')
+    mietvertrag = models.ForeignKey('personen.Mietvertrag', on_delete=models.PROTECT, related_name='bk_mieterabrechnungen')
+    personenkonto = models.ForeignKey(Personenkonto, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    von = models.DateField()
+    bis = models.DateField()
+    tage = models.PositiveIntegerField()
+    # Snapshots des Vertrags zum Zeitpunkt der Berechnung
+    umsatzsteuer_option = models.BooleanField(default=False)
+    ust_satz = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+    buchungsmethode = models.CharField(max_length=4, blank=True)
+    mietverhaeltnis_art = models.CharField(max_length=8, blank=True)
+    kosten_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    kosten_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    kosten_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_soll_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_soll_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_bezahlt = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_offen = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_altsystem_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_altsystem_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vz_altsystem_begruendung = models.TextField(blank=True)
+    ergebnis_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    ergebnis_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    ergebnis_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vorher_verbucht_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    buchung_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    gutschrift = models.ForeignKey('MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    dokument = models.ForeignKey('dokumente.Dokument', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    versandweg = models.CharField(max_length=20, blank=True)
+    versendet_am = models.DateTimeField(null=True, blank=True)
+    zugang_am = models.DateField(null=True, blank=True)
+
+    objects = BKAbrechnungKindQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'BK-Mieterabrechnung'
+        verbose_name_plural = 'BK-Mieterabrechnungen'
+        ordering            = ['abrechnung_id', 'von']
+        constraints = [
+            models.UniqueConstraint(fields=['abrechnung', 'mietvertrag'], name='uniq_miet_bk_mabr_vertrag'),
+            models.CheckConstraint(condition=Q(bis__gte=models.F('von')), name='ck_miet_bk_mabr_zeitraum'),
+            models.CheckConstraint(condition=Q(kosten_brutto=models.F('kosten_netto') + models.F('kosten_ust')),
+                                   name='ck_miet_bk_mabr_kosten_brutto'),
+            models.CheckConstraint(condition=Q(ergebnis_brutto=models.F('ergebnis_netto') + models.F('ergebnis_ust')),
+                                   name='ck_miet_bk_mabr_ergebnis_brutto'),
+            # Steuerfreier Vertrag (keine USt-Option): nie USt in Kosten oder Ergebnis (§ 14c UStG).
+            models.CheckConstraint(
+                condition=Q(umsatzsteuer_option=True) | (Q(kosten_ust=0) & Q(ergebnis_ust=0)),
+                name='ck_miet_bk_mabr_steuerfrei_ohne_ust',
+            ),
+            # Steuerfreier Vertrag: Kosten sind Brutto, alle Vorauszahlungen (auch deren USt-Teil) mindern sie ohne weitere Steuer.
+            models.CheckConstraint(
+                condition=Q(umsatzsteuer_option=True) | Q(ergebnis_netto=(
+                    models.F('kosten_brutto') - models.F('vz_soll_netto') - models.F('vz_soll_ust')
+                    - models.F('vz_altsystem_netto') - models.F('vz_altsystem_ust'))),
+                name='ck_miet_bk_mabr_steuerfrei_ergebnis',
+            ),
+            # Altsystem-Vorauszahlungen nur mit Begruendung.
+            models.CheckConstraint(
+                condition=(Q(vz_altsystem_netto=0) & Q(vz_altsystem_ust=0)) | Q(GreaterThanOrEqual(Length('vz_altsystem_begruendung'), 10)),
+                name='ck_miet_bk_mabr_altsystem_begruendung',
+            ),
+        ]
+
+    @property
+    def richtung(self):
+        """'nachzahlung' (Ergebnis brutto > 0), 'erstattung' (< 0) oder None (0)."""
+        if self.ergebnis_brutto > 0:
+            return 'nachzahlung'
+        if self.ergebnis_brutto < 0:
+            return 'erstattung'
+        return None
+
+    def abrechnung_id_fuer_guard(self):
+        return self.abrechnung_id
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id)
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"BK {self.mietvertrag_id} {self.von}..{self.bis} | Ergebnis {self.ergebnis_brutto} €"
+
+
+class MietBKMieterposition(models.Model):
+    """Anteil eines Mietvertrags an einer Kostenposition (6b-2): Nutzerwert/Gesamtwert, Tage, Anteil (18,10), Betrag netto/brutto."""
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    mieterabrechnung = models.ForeignKey(MietBKMieterabrechnung, on_delete=models.CASCADE, related_name='positionen')
+    kostenposition = models.ForeignKey(MietBKKostenposition, on_delete=models.PROTECT, related_name='mieterpositionen')
+    wert_nutzer = models.DecimalField(max_digits=18, decimal_places=6, default=Decimal('0'))
+    wert_gesamt = models.DecimalField(max_digits=18, decimal_places=6, default=Decimal('0'))
+    tage = models.PositiveIntegerField(default=0)
+    anteil = models.DecimalField(max_digits=18, decimal_places=10, default=Decimal('0'))
+    betrag_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    betrag_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+
+    objects = BKMieterpositionQuerySet.as_manager()
+
+    class Meta:
+        verbose_name        = 'BK-Mieterposition'
+        verbose_name_plural = 'BK-Mieterpositionen'
+        ordering            = ['mieterabrechnung_id', 'kostenposition_id']
+        constraints = [
+            models.UniqueConstraint(fields=['mieterabrechnung', 'kostenposition'], name='uniq_miet_bk_mpos_je_kostenposition'),
+        ]
+
+    def abrechnung_id_fuer_guard(self):
+        return self.mieterabrechnung.abrechnung_id
+
+    def save(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id_fuer_guard())
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
+        pruefe_bk_aenderbar(self.abrechnung_id_fuer_guard())
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.mieterabrechnung_id} / {self.kostenposition_id} | {self.betrag_brutto} €"

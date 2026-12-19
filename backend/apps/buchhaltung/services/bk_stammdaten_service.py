@@ -1,13 +1,14 @@
-"""Betriebskostenabrechnung Mieter (Phase 6a): Stammdaten - Kostenzuordnung, Vorbelegung, Hindernisse.
+"""Betriebskostenabrechnung Mieter (Phase 6a/6b-1): Stammdaten - Kostenzuordnung, Vorbelegung, Hindernisse.
 
-NUR Stammdaten: keine Berechnung, keine Buchung. In 6b liest der Rechenkern ``bk_zuordnung_hindernisse`` (blockierend).
+NUR Stammdaten und Pruefungen: keine Berechnung, keine Buchung. Ab 6b-1 liest die Abrechnung ``bk_hindernisse(objekt, von, bis)``
+(zeitraumbezogen, blockierend); ``bk_zuordnung_hindernisse(objekt)`` bleibt fuer die Stammdatenseite der 6a (nur die Stammdaten-Pruefungen).
 
 * ``vorbelegung(objekt)`` - Vorschläge für noch nicht zugeordnete Kostenkonten 50100-50800 (Tabelle ``KONTO_ZU_KOSTENART``).
   Der Verteilerschlüssel ist der Objekt-Schlüssel mit ``vs_typ='flaeche'`` (nur wenn genau ein aktiver existiert), NIE der
   Konto-Schlüssel des Musterkontenrahmens (dort überall 010 = MEA).
 * ``uebernehme_vorbelegung(objekt, user)`` - legt Vorschläge an, überschreibt nie.
 * ``pruefe_zuordnung(...)`` - Validierung für Modell, Serializer und Admin (deutsche, laienverständliche Meldungen).
-* ``bk_zuordnung_hindernisse(objekt)`` - nur lesend.
+* ``bk_hindernisse(objekt, von, bis)`` / ``bk_zuordnung_hindernisse(objekt)`` - nur lesend.
 
 Es wird KEIN Konto für die Grundsteuer angelegt (Freigabe N16 steht aus): die Kostenart ``grundsteuer`` existiert im Seed und
 wird nur zugeordnet, wenn der Nutzer ein vorhandenes Konto wählt.
@@ -15,10 +16,12 @@ wird nur zugeordnet, wenn der Nutzer ein vorhandenes Konto wählt.
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 
 from apps.buchhaltung.models import BKKostenart, BKKostenzuordnung
 from apps.konten.models import Konto
@@ -70,6 +73,8 @@ VS_ARTEN_FUER_WERTEPRUEFUNG = ('flaeche', 'mea', 'direkt', 'verbrauch')
 BK_KONTO_VON, BK_KONTO_BIS = 50000, 50999     # Hindernis: Betriebskostenkonten ohne Zuordnung
 ZUORDNUNG_KONTO_VON, ZUORDNUNG_KONTO_BIS = 50000, 55999   # zuordenbar: Betriebskosten + Verwaltung/Instandhaltung (Gewerbe-Zusatz)
 VERWALTUNG_KONTO_VON = 55000                                # ab hier Verwaltung/Instandhaltung: nur Kostenarten mit gewerbe_zusatz
+ERLOESKONTO_BK = '41610'                                    # Erlöse BK-Abrechnung (6a)
+D0 = Decimal('0.00')
 
 
 # ---------------------------------------------------------------------------
@@ -87,9 +92,30 @@ def bezugs_wirtschaftsjahr(objekt: Objekt) -> Optional[Wirtschaftsjahr]:
     return qs.filter(status='offen').order_by('-jahr').first() or qs.order_by('-jahr').first()
 
 
-def _kostenkonten(objekt: Objekt, von: int, bis: int) -> list[Konto]:
-    """Bebuchbare, aktive Konten im Nummernbereich im Bezugs-Wirtschaftsjahr (ohne Summierungskonten)."""
-    wj = bezugs_wirtschaftsjahr(objekt)
+def wirtschaftsjahr_fuer_zeitraum(objekt: Objekt, von: date, bis: date) -> Optional[Wirtschaftsjahr]:
+    """Das Wirtschaftsjahr des Objekts, das den ganzen Zeitraum ``von``..``bis`` enthaelt; sonst None."""
+    for wj in Wirtschaftsjahr.objects.filter(objekt=objekt).order_by('jahr'):
+        if wj.beginn_datum <= von and bis <= wj.ende_datum:
+            return wj
+    return None
+
+
+def gueltige_zuordnungen(objekt: Objekt, stichtag: date) -> dict[str, BKKostenzuordnung]:
+    """Je Kontonummer die am Stichtag gueltige Zuordnung: die juengste mit ``gueltig_ab <= stichtag`` (nur lesend).
+
+    Spaetere Zuordnungen (``gueltig_ab > stichtag``) zaehlen nicht; ``umlegen=False`` ist eine gueltige Zuordnung (Konto bewusst nicht umgelegt).
+    """
+    je_konto: dict[str, BKKostenzuordnung] = {}
+    qs = (BKKostenzuordnung.objects.filter(objekt=objekt, gueltig_ab__lte=stichtag)
+          .select_related('kostenart', 'verteilerschluessel').order_by('kontonummer', 'gueltig_ab'))
+    for z in qs:
+        je_konto[z.kontonummer] = z       # aufsteigend nach gueltig_ab: die juengste ueberschreibt
+    return je_konto
+
+
+def _kostenkonten(objekt: Objekt, von: int, bis: int, wj: Optional[Wirtschaftsjahr] = None) -> list[Konto]:
+    """Bebuchbare, aktive Konten im Nummernbereich im Wirtschaftsjahr ``wj`` (Standard: Bezugs-Wirtschaftsjahr; ohne Summierungskonten)."""
+    wj = wj or bezugs_wirtschaftsjahr(objekt)
     if wj is None:
         return []
     konten = Konto.objects.filter(wirtschaftsjahr=wj, aktiv=True).exclude(kontoart=Konto.Kontoart.SUMMIERUNG)
@@ -262,31 +288,81 @@ def uebernehme_vorbelegung(objekt: Objekt, user, gueltig_ab: Optional[date] = No
 # ---------------------------------------------------------------------------
 
 def _hindernis(code: str, meldung: str, konto: Optional[str] = None, art: str = 'hindernis', **extra) -> dict:
-    """``art``: 'hindernis' (blockiert die Abrechnung in 6b) oder 'warnung' (nur Hinweis)."""
-    return {'code': code, 'art': art, 'konto': konto, 'meldung': meldung, **extra}
+    """``schwere`` (= ``art``, Altname der 6a): 'hindernis' (blockiert die Abrechnung) oder 'warnung' (nur Hinweis)."""
+    return {'code': code, 'schwere': art, 'art': art, 'konto': konto, 'meldung': meldung, **extra}
 
 
 def _warnung(code: str, meldung: str, konto: Optional[str] = None, **extra) -> dict:
     return _hindernis(code, meldung, konto, art='warnung', **extra)
 
 
-def bk_zuordnung_hindernisse(objekt: Objekt) -> list[dict]:
-    """Alles, was eine BK-Abrechnung des Objekts blockieren würde. Nur lesend; jedes Element {code, konto, meldung, ...}.
+STAMMDATEN_CODES = (
+    'kein_wirtschaftsjahr', 'konto_ohne_zuordnung', 'kostenart_inaktiv', 'schluessel_fehlt', 'schluessel_typ_passt_nicht',
+    'schluessel_werte', 'personenzahl_fehlt', 'arge_konto_ohne_extern', 'gewerbe_art_auf_betriebskostenkonto',
+)
 
-    Jedes Element hat ``art``: 'hindernis' (blockierend) oder 'warnung' (nur Hinweis, 6b darf nicht blockieren).
-    Hindernis-Codes: kein_wirtschaftsjahr, konto_ohne_zuordnung, kostenart_inaktiv, schluessel_fehlt, schluessel_typ_passt_nicht,
-    schluessel_werte, personenzahl_fehlt. Warnungs-Codes: arge_konto_ohne_extern, gewerbe_art_auf_betriebskostenkonto.
+
+def bk_zuordnung_hindernisse(objekt: Objekt) -> list[dict]:
+    """Stammdaten-Sicht der 6a (Stammdatenseite): ``bk_hindernisse`` fuer das neueste offene Wirtschaftsjahr, nur die Stammdaten-Pruefungen.
+
+    Duenner Aufruf auf ``bk_hindernisse`` (``nur_stammdaten=True``): Zuordnung/Schluessel/Personenzahlen wie in 6a, ohne die Vertrags-, Kosten-
+    und Nutzungsabschnitts-Pruefungen (die haengen an einer konkreten Abrechnung mit Zeitraum). Nur lesend.
     """
     wj = bezugs_wirtschaftsjahr(objekt)
     if wj is None:
         return [_hindernis('kein_wirtschaftsjahr', 'Für das Objekt ist noch kein Wirtschaftsjahr angelegt (kein Kontenrahmen).')]
-    zuordnungen = list(BKKostenzuordnung.objects.filter(objekt=objekt).select_related('kostenart', 'verteilerschluessel'))
-    hindernisse = _hindernisse_konten(objekt, zuordnungen)
+    return bk_hindernisse(objekt, wj.beginn_datum, wj.ende_datum, nur_stammdaten=True)
+
+
+def bk_hindernisse(objekt: Objekt, zeitraum_von: date, zeitraum_bis: date, abrechnung=None, nur_stammdaten: bool = False) -> list[dict]:
+    """Alles, was die BK-Abrechnung des Objekts fuer den Zeitraum blockieren wuerde oder beachtet werden sollte. Nur lesend.
+
+    Jedes Element ``{code, schwere, art, konto, meldung, ...Details}``; ``schwere`` (= ``art``) ist 'hindernis' (blockiert) oder 'warnung'.
+    Massgeblich sind die am Stichtag ``zeitraum_von`` gueltigen Zuordnungen (je Konto die juengste mit ``gueltig_ab <= zeitraum_von``) und
+    die Konten des Wirtschaftsjahres, das den Zeitraum enthaelt. ``abrechnung`` (optional) liefert die Positionen (manuelle Schluessel,
+    vorhandene externe Heizkosten) und das Abrechnungsdatum.
+
+    Hindernisse: kein_wirtschaftsjahr, konto_ohne_zuordnung, kostenart_inaktiv, schluessel_fehlt, schluessel_typ_passt_nicht,
+    schluessel_werte, personenzahl_fehlt (alle Vertraege im Zeitraum, auch beendete), mietverhaeltnis_art_fehlt (nicht gesetzt oder nicht
+    bestaetigt), vertrag_ohne_kostenarten, gewerbe_art_bei_wohnraum, vertrag_ueberlappung, keine_einheiten, heizkosten_doppelt_umgelegt.
+    Warnungen: arge_konto_ohne_extern, gewerbe_art_auf_betriebskostenkonto, kostenpositionen_manuell (Kostenquelle manuell, Hinweis),
+    heizkosten_extern_ohne_daten, buchung_ohne_beleg_ust (W1), kosten_nicht_umgelegt (W3), entwurf_buchungen_ignoriert,
+    beleg_ohne_ust_angabe, vorsteuer_ausgleich_ausgeschlossen, erloeskonto_41610_fehlt (Hindernis erst beim Verbuchen, 6c).
+    Bei Kostenquelle 'manuell' (SEV) entfallen die Konto-/Zuordnungs-Hindernisse: die Kosten kommen manuell. ``nur_stammdaten`` liefert nur
+    die Pruefungen der 6a (Zuordnung, Schluessel, Personenzahl der nicht beendeten Vertraege mit Umlagemodell 'abrechnung').
+    """
+    wj = wirtschaftsjahr_fuer_zeitraum(objekt, zeitraum_von, zeitraum_bis)
+    if wj is None:
+        return [_hindernis('kein_wirtschaftsjahr', 'Für den Zeitraum gibt es kein passendes Wirtschaftsjahr (kein Kontenrahmen).')]
+    manuell = objekt.bk_kostenquelle == 'manuell' and not nur_stammdaten
+    zuordnungen = list(gueltige_zuordnungen(objekt, zeitraum_von).values())
     aktive = [z for z in zuordnungen if z.umlegen]
-    hindernisse += _hindernisse_zuordnungen(aktive)
-    hindernisse += _hindernisse_schluesselwerte(objekt, wj, aktive)
-    hindernisse += _hindernisse_personen(objekt, aktive)
-    hindernisse += _warnungen_zuordnungen(objekt, aktive)
+    positionen = list(abrechnung.kostenpositionen.all()) if abrechnung is not None and abrechnung.pk else []
+    hindernisse: list[dict] = []
+    if not manuell:
+        hindernisse += _hindernisse_konten(objekt, zuordnungen, wj)
+        hindernisse += _hindernisse_zuordnungen(aktive)
+        hindernisse += _hindernisse_schluesselwerte(objekt, wj, aktive)
+    arten = {p.schluessel for p in positionen if p.umlegen}
+    if not manuell:
+        arten |= {z.schluessel_art for z in aktive}
+    personen_konto = next((z.kontonummer for z in sorted(aktive, key=lambda x: x.kontonummer) if z.schluessel_art == 'personen'), None)
+    if 'personen' in arten:
+        hindernisse += _hindernisse_personen(objekt, zeitraum_von, zeitraum_bis, personen_konto if not manuell else None, nur_stammdaten)
+    if nur_stammdaten:
+        return hindernisse + _warnungen_zuordnungen(objekt, aktive)
+    hindernisse += _hindernisse_vertraege(objekt, zeitraum_von, zeitraum_bis)
+    hindernisse += _hindernisse_nutzungsabschnitte(objekt, zeitraum_von, zeitraum_bis)
+    hindernisse += _hindernis_keine_einheiten(objekt, arten)
+    hindernisse += _hindernisse_doppelte_umlage(positionen)
+    if manuell:
+        hindernisse.append(_warnung('kostenpositionen_manuell', 'Die Kosten dieses Objekts werden nicht aus den Buchungen gelesen: '
+                                    'Bitte die Kostenpositionen manuell erfassen.'))
+    else:
+        hindernisse += _warnungen_zuordnungen(objekt, aktive)
+        hindernisse += _hinweis_heizkosten_extern(aktive, positionen)
+        hindernisse += _warnungen_kosten(objekt, zeitraum_von, zeitraum_bis)
+    hindernisse += _warnung_erloeskonto(objekt, abrechnung)
     return hindernisse
 
 
@@ -298,11 +374,11 @@ def _warnungen_zuordnungen(objekt, zuordnungen) -> list[dict]:
     return warnungen
 
 
-def _hindernisse_konten(objekt, zuordnungen) -> list[dict]:
+def _hindernisse_konten(objekt, zuordnungen, wj=None) -> list[dict]:
     zugeordnet = {z.kontonummer for z in zuordnungen}
     return [
         _hindernis('konto_ohne_zuordnung', f'Das Konto {k.kontonummer} {k.kontoname} ist noch keiner Kostenart zugeordnet.', k.kontonummer)
-        for k in _kostenkonten(objekt, BK_KONTO_VON, BK_KONTO_BIS) if k.kontonummer not in zugeordnet
+        for k in _kostenkonten(objekt, BK_KONTO_VON, BK_KONTO_BIS, wj) if k.kontonummer not in zugeordnet
     ]
 
 
@@ -360,32 +436,176 @@ def _werte_fehler(objekt, wj, vs) -> Optional[str]:
     return None
 
 
-def _hindernisse_personen(objekt, zuordnungen) -> list[dict]:
-    """Personenschlüssel: jeder abgerechnete, nicht beendete Vertrag braucht Personenzahlen ab Vertragsbeginn."""
-    personen_konten = sorted(z.kontonummer for z in zuordnungen if z.schluessel_art == 'personen')
-    if not personen_konten:
-        return []
+def _vertraege_im_zeitraum(objekt, von: date, bis: date):
+    """Alle Mietvertraege des Objekts, die den Zeitraum ueberschneiden (jeder Status, auch beendet), mit Personenzahl-Historie."""
     from apps.personen.models import Mietvertrag
 
-    vertraege = (
-        Mietvertrag.objects.filter(einheit__objekt=objekt, bk_umlage_modell='abrechnung')
-        .exclude(status='beendet').select_related('einheit', 'mieter').prefetch_related('personenzahlen')
-        .order_by('einheit__einheit_nr')
+    return (
+        Mietvertrag.objects.filter(einheit__objekt=objekt, beginn__lte=bis)
+        .filter(Q(ende__isnull=True) | Q(ende__gte=von))
+        .select_related('einheit', 'mieter').prefetch_related('personenzahlen', 'bk_kostenarten')
+        .order_by('einheit__einheit_nr', 'beginn', 'pk')
     )
+
+
+def _hindernisse_personen(objekt, von: date, bis: date, konto: Optional[str], nur_stammdaten: bool = False) -> list[dict]:
+    """Personenschluessel: jeder Vertrag im Zeitraum braucht Personenzahlen fuer ALLE seine Tage im Zeitraum.
+
+    Geprueft wird je Vertrag der Teil des Zeitraums, den er abdeckt (``max(beginn, von)`` bis ``min(ende, bis)``) mit
+    ``personen_tage_ohne_angabe``: ein Bestandsvertrag mit spaeterem Personeneintrag ist nur dann ein Hindernis, wenn der Zeitraum nicht
+    abgedeckt ist. Alle Vertraege zaehlen (auch beendete und solche ohne Umlagemodell 'abrechnung': ihre Personentage stehen im Nenner).
+    ``nur_stammdaten`` (6a-Sicht): nur nicht beendete Vertraege mit Umlagemodell 'abrechnung'.
+    """
+    from apps.personen.services.mietvertrag_personen import personen_tage_ohne_angabe
+
+    vertraege = _vertraege_im_zeitraum(objekt, von, bis)
+    if nur_stammdaten:
+        vertraege = vertraege.filter(bk_umlage_modell='abrechnung').exclude(status='beendet')
     hindernisse = []
     for v in vertraege:
+        start, ende = max(v.beginn, von), min(v.ende or bis, bis)
+        if ende < start:
+            continue
+        fehlende_tage = personen_tage_ohne_angabe(v, start, ende)
+        if not fehlende_tage:
+            continue
         eintraege = sorted(e.gueltig_ab for e in v.personenzahlen.all())
         if not eintraege:
             grund = 'Es ist keine Personenzahl hinterlegt.'
-        elif eintraege[0] > v.beginn:
-            grund = f'Die Personenzahl ist erst ab {eintraege[0].strftime("%d.%m.%Y")} hinterlegt, der Vertrag beginnt am {v.beginn.strftime("%d.%m.%Y")}.'
         else:
-            continue
+            grund = (f'Die Personenzahl ist erst ab {eintraege[0].strftime("%d.%m.%Y")} hinterlegt, '
+                     f'gebraucht wird sie ab {start.strftime("%d.%m.%Y")} ({fehlende_tage} Tage fehlen).')
         hindernisse.append(_hindernis(
             'personenzahl_fehlt', f'Einheit {v.einheit.einheit_nr} ({v.mieter.name}), Vertrag {v.vertragsnummer}: {grund}',
-            personen_konten[0], mietvertrag_id=v.pk,
+            konto, mietvertrag_id=v.pk, fehlende_tage=fehlende_tage,
         ))
     return hindernisse
+
+
+def _vertrags_name(v) -> str:
+    return f'Einheit {v.einheit.einheit_nr} ({v.mieter.name}), Vertrag {v.vertragsnummer}'
+
+
+def _hindernisse_vertraege(objekt, von: date, bis: date) -> list[dict]:
+    """Vertraege mit Umlagemodell 'abrechnung' im Zeitraum: Art bestaetigt, Kostenarten vereinbart, keine Gewerbe-Zusatzart bei Wohnraum."""
+    hindernisse = []
+    for v in _vertraege_im_zeitraum(objekt, von, bis).filter(bk_umlage_modell='abrechnung'):
+        if not v.mietverhaeltnis_art or v.mietverhaeltnis_art_bestaetigt_am is None:
+            hindernisse.append(_hindernis(
+                'mietverhaeltnis_art_fehlt',
+                f'{_vertrags_name(v)}: Bitte bestätigen, ob es sich um Wohnraum oder Gewerbe handelt.', mietvertrag_id=v.pk,
+            ))
+        kostenarten = list(v.bk_kostenarten.all())
+        if not v.bk_alle_betrkv and not kostenarten:
+            hindernisse.append(_hindernis(
+                'vertrag_ohne_kostenarten',
+                f'{_vertrags_name(v)}: Es sind keine umlagefähigen Kostenarten vereinbart '
+                '(weder „Alle Betriebskosten nach BetrKV“ noch einzelne Kostenarten).', mietvertrag_id=v.pk,
+            ))
+        zusatz = [k.bezeichnung for k in kostenarten if not k.wohnraum_zulaessig]
+        if v.mietverhaeltnis_art == 'wohnraum' and zusatz:
+            hindernisse.append(_hindernis(
+                'gewerbe_art_bei_wohnraum',
+                f'{_vertrags_name(v)}: Bei Wohnraum können diese Kostenarten nicht umgelegt werden: {", ".join(zusatz)}.', mietvertrag_id=v.pk,
+            ))
+    return hindernisse
+
+
+def _hindernisse_nutzungsabschnitte(objekt, von: date, bis: date) -> list[dict]:
+    """Ueberlappende Vertraege derselben Einheit (siehe ``bk_nutzungsabschnitt_service``)."""
+    from .bk_nutzungsabschnitt_service import ermittle_nutzungsabschnitte
+    return ermittle_nutzungsabschnitte(objekt, von, bis).hindernisse
+
+
+def _hindernis_keine_einheiten(objekt, arten) -> list[dict]:
+    if not ({'einheiten', 'personen'} & set(arten)) or Einheit.objects.filter(objekt=objekt).exists():
+        return []
+    return [_hindernis('keine_einheiten', 'Das Objekt hat keine Einheiten; die Schlüsselarten „Je Einheit“ und „Personenzahl“ können nicht verteilt werden.')]
+
+
+def _hinweis_heizkosten_extern(zuordnungen, positionen) -> list[dict]:
+    """Heizkosten mit Schluesselart 'extern': die Betraege je Nutzer kommen vom Messdienst und werden an der Kostenposition des Kontos als externe
+    Verteilung erfasst. Der Hinweis entfaellt, sobald es Positionen mit Schluessel 'extern' gibt und ALLE schon eine Verteilung haben."""
+    konten = sorted(z.kontonummer for z in zuordnungen if z.schluessel_art == 'extern')
+    if not konten:
+        return []
+    extern = [p for p in positionen if p.umlegen and p.schluessel == 'extern']
+    offene = [p for p in extern if not (p.herkunft or {}).get('externe_verteilung')]
+    if extern and not offene:
+        return []
+    ziel = (f'Konto {offene[0].kontonummer}' if offene[0].kontonummer else offene[0].bezeichnung) if offene else f'Konto {konten[0]}'
+    return [_warnung(
+        'heizkosten_extern_ohne_daten',
+        f'Heiz-/Warmwasserkosten (Konto {", ".join(konten)}) kommen als fertige Beträge je Nutzer vom Messdienst. '
+        f'Bitte die Messdienst-Beträge an der Position {ziel} als externe Verteilung erfassen.', offene[0].kontonummer or konten[0] if offene else konten[0],
+    )]
+
+
+def _hindernisse_doppelte_umlage(positionen) -> list[dict]:
+    """Dasselbe Konto als Position aus den Buchungen UND als Heizkosten vom Messdienst umgelegt = die Kosten wuerden doppelt berechnet."""
+    je_konto: dict = {}
+    for p in positionen:
+        if p.umlegen and p.kontonummer and p.quelle in ('buchungen', 'extern_heizkosten'):
+            je_konto.setdefault(p.kontonummer, set()).add(p.quelle)
+    return [
+        _hindernis(
+            'heizkosten_doppelt_umgelegt',
+            f'Konto {nr}: Die Kosten werden doppelt umgelegt - einmal aus den Buchungen und einmal als Heizkosten vom Messdienst. '
+            'Bitte eine der beiden Positionen löschen oder die Umlage ausschalten.', nr,
+        )
+        for nr, quellen in sorted(je_konto.items()) if len(quellen) == 2
+    ]
+
+
+def _warnungen_kosten(objekt, von: date, bis: date) -> list[dict]:
+    """Warnungen aus der Kostenermittlung (nur Kostenquelle 'buchungen'): W1 Buchung ohne Beleg-USt, W3 nicht umgelegte Kosten, Entwuerfe."""
+    from .bk_kostenermittlung_service import ermittle_kostenpositionen
+
+    ergebnis = ermittle_kostenpositionen(objekt, von, bis)
+    warnungen = []
+    if ergebnis.ohne_beleg_ust:
+        steuerpflichtig = _vertraege_im_zeitraum(objekt, von, bis).filter(umsatzsteuer_option=True).exists()
+        if steuerpflichtig:
+            summe = sum((t['betrag'] for t in ergebnis.ohne_beleg_ust), D0)
+            warnungen.append(_warnung(
+                'buchung_ohne_beleg_ust',
+                f'{len(ergebnis.ohne_beleg_ust)} Kostenbuchung(en) (zusammen {_euro(summe)}) haben keinen Beleg mit Umsatzsteuer-Angabe. '
+                'Sie werden ohne USt als Nettokosten behandelt; bei steuerpflichtigen Mietern kann die USt-Berechnung dadurch abweichen. '
+                'Bitte die Belege prüfen.', buchungen=[t['buchung_id'] for t in ergebnis.ohne_beleg_ust][:50], summe=summe,
+            ))
+    if ergebnis.nicht_umgelegt:
+        summe = ergebnis.summe_nicht_umgelegt_brutto
+        konten = ', '.join(k['kontonummer'] for k in ergebnis.nicht_umgelegt)
+        warnungen.append(_warnung(
+            'kosten_nicht_umgelegt',
+            f'Auf den Konten {konten} liegen Kosten von {_euro(summe)} (brutto), die nicht umgelegt werden '
+            '(keine Kostenzuordnung oder „Umlegen“ ausgeschaltet). Sie bleiben beim Vermieter.', ergebnis.nicht_umgelegt[0]['kontonummer'],
+            konten=ergebnis.nicht_umgelegt, summe=summe,
+        ))
+    return warnungen + list(ergebnis.hinweise)
+
+
+def _warnung_erloeskonto(objekt, abrechnung) -> list[dict]:
+    """Konto 41610 muss im Wirtschaftsjahr des (spaeteren) Abrechnungsdatums existieren; in 6b-1 nur Warnung (Hindernis erst beim Verbuchen)."""
+    datum = (abrechnung.abrechnungsdatum if abrechnung is not None else None) or _heute()
+    wj = next((w for w in Wirtschaftsjahr.objects.filter(objekt=objekt) if w.beginn_datum <= datum <= w.ende_datum), None)
+    if wj is None:
+        return [_warnung('erloeskonto_41610_fehlt',
+                         f'Für das Abrechnungsdatum {datum.strftime("%d.%m.%Y")} gibt es noch kein Wirtschaftsjahr; '
+                         'ohne Wirtschaftsjahr mit Konto 41610 (Erlöse BK-Abrechnung) kann nicht verbucht werden.', '41610')]
+    if not Konto.objects.filter(wirtschaftsjahr=wj, kontonummer=ERLOESKONTO_BK, aktiv=True).exists():
+        return [_warnung('erloeskonto_41610_fehlt',
+                         f'Im Wirtschaftsjahr {wj.jahr} fehlt das Konto {ERLOESKONTO_BK} (Erlöse BK-Abrechnung); '
+                         'ohne dieses Konto kann nicht verbucht werden.', ERLOESKONTO_BK)]
+    return []
+
+
+def _heute() -> date:
+    return date.today()
+
+
+def _euro(betrag) -> str:
+    return f'{betrag:,.2f} €'.replace(',', 'X').replace('.', ',').replace('X', '.')
 
 
 # ---------------------------------------------------------------------------

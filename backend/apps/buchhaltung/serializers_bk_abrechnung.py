@@ -1,0 +1,163 @@
+"""
+Serializer der BK-Abrechnung Mieter (Phase 6b-1/6b-2) - reine Ein-/Ausgabeform; die Fachregeln liegen in ``services/bk_abrechnung_service``.
+
+Die Ausgabe-Serializer sind vollstaendig read-only (geschrieben wird nur ueber die Service-Endpunkte); ``aenderbar`` zeigt, ob die Abrechnung
+noch geaendert werden darf (false ab Status 'verbucht'). Der Eingabe-Serializer der Kostenposition lehnt ab Status 'verbucht' ab.
+"""
+from rest_framework import serializers
+
+from apps.objekte.models import Wirtschaftsjahr
+
+from .models import (
+    BKKostenart, BKKostenzuordnung, MietBKAbrechnung, MietBKKostenposition, MietBKMieterabrechnung, MietBKMieterposition, MietBKNutzungsabschnitt,
+)
+from .services import bk_abrechnung_service as service
+from .services import bk_berechnung_service as berechnung
+
+
+class BKKostenpositionSerializer(serializers.ModelSerializer):
+    kostenart_code = serializers.CharField(source='kostenart.code', read_only=True)
+    kostenart_bezeichnung = serializers.CharField(source='kostenart.bezeichnung', read_only=True)
+
+    class Meta:
+        model = MietBKKostenposition
+        fields = [
+            'id', 'abrechnung', 'kostenart', 'kostenart_code', 'kostenart_bezeichnung', 'kontonummer', 'bezeichnung', 'quelle',
+            'betrag_netto', 'ust_beleg', 'betrag_brutto', 'vorsteuer_kz_info', 'schluessel', 'umlegen', 'begruendung', 'herkunft',
+            'erstellt_von', 'erstellt_am',
+        ]
+        read_only_fields = fields
+
+
+class BKNutzungsabschnittSerializer(serializers.ModelSerializer):
+    einheit_nr = serializers.CharField(source='einheit.einheit_nr', read_only=True)
+    mieter_name = serializers.SerializerMethodField()
+    vertragsnummer = serializers.CharField(source='mietvertrag.vertragsnummer', read_only=True, default=None)
+
+    class Meta:
+        model = MietBKNutzungsabschnitt
+        fields = ['id', 'einheit', 'einheit_nr', 'mietvertrag', 'vertragsnummer', 'mieter_name', 'leerstand', 'von', 'bis', 'tage', 'personen']
+        read_only_fields = fields
+
+    def get_mieter_name(self, obj):
+        return obj.mietvertrag.mieter.name if obj.mietvertrag_id else None
+
+
+class BKAbrechnungListeSerializer(serializers.ModelSerializer):
+    objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
+    aenderbar = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MietBKAbrechnung
+        fields = [
+            'id', 'objekt', 'objekt_bezeichnung', 'wirtschaftsjahr', 'zeitraum_von', 'zeitraum_bis', 'version', 'ersetzt', 'status', 'abrechnungsdatum',
+            'frist_bis', 'frist_ausnahme_begruendung', 'kostenbasis_hash', 'vorschau_hash', 'summe_kosten', 'summe_umgelegt',
+            'summe_vermieteranteil', 'summe_nicht_umlagefaehig', 'aenderbar', 'erstellt_von', 'erstellt_am', 'berechnet_am', 'geprueft_am',
+            'verbucht_am', 'versendet_am', 'storniert_am', 'storno_grund',
+        ]
+        read_only_fields = fields
+
+    def get_aenderbar(self, obj):
+        return obj.status not in service.STATUS_FEST
+
+
+class BKMieterpositionSerializer(serializers.ModelSerializer):
+    bezeichnung = serializers.CharField(source='kostenposition.bezeichnung', read_only=True)
+    kontonummer = serializers.CharField(source='kostenposition.kontonummer', read_only=True)
+
+    class Meta:
+        model = MietBKMieterposition
+        fields = ['id', 'kostenposition', 'bezeichnung', 'kontonummer', 'wert_nutzer', 'wert_gesamt', 'tage', 'anteil', 'betrag_netto', 'betrag_brutto']
+        read_only_fields = fields
+
+
+class BKMieterabrechnungSerializer(serializers.ModelSerializer):
+    """Ergebnis je Mietvertrag: positiv = Nachzahlung, negativ = Erstattung (``richtung``). Steuerfrei: ``kosten_netto`` = Brutto-Anteile (Feldbedeutung im Modell)."""
+    vertragsnummer = serializers.CharField(source='mietvertrag.vertragsnummer', read_only=True)
+    mieter_name = serializers.CharField(source='mietvertrag.mieter.name', read_only=True)
+    einheit_nr = serializers.CharField(source='mietvertrag.einheit.einheit_nr', read_only=True)
+    richtung = serializers.CharField(read_only=True, allow_null=True)
+    positionen = BKMieterpositionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = MietBKMieterabrechnung
+        fields = [
+            'id', 'mietvertrag', 'vertragsnummer', 'mieter_name', 'einheit_nr', 'personenkonto', 'von', 'bis', 'tage', 'umsatzsteuer_option',
+            'ust_satz', 'buchungsmethode', 'mietverhaeltnis_art', 'kosten_netto', 'kosten_ust', 'kosten_brutto', 'vz_soll_netto', 'vz_soll_ust',
+            'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
+            'ergebnis_brutto', 'vorher_verbucht_brutto', 'buchung_brutto', 'richtung', 'positionen',
+        ]
+        read_only_fields = fields
+
+
+class BKAbrechnungDetailSerializer(BKAbrechnungListeSerializer):
+    """Kopf, Kostenpositionen, Nutzungsabschnitte, Mieterabrechnungen (mit Positionen), Hindernisse/Warnungen.
+
+    Hindernisse werden bei aenderbarer Abrechnung live berechnet (``bk_berechnung_service.alle_hinweise``: Stammdaten/Kosten plus Verteilung),
+    sonst kommt der gespeicherte Snapshot (``hinweise``). ``hindernisse`` enthaelt wie in 6b-1 alle Eintraege (Schwere 'hindernis' blockiert),
+    ``warnungen`` nur die Warnungen/Infos; ``berechenbar`` = kein Eintrag der Schwere 'hindernis'.
+    """
+    kostenpositionen = BKKostenpositionSerializer(many=True, read_only=True)
+    nutzungsabschnitte = BKNutzungsabschnittSerializer(many=True, read_only=True)
+    mieterabrechnungen = BKMieterabrechnungSerializer(many=True, read_only=True)
+    hindernisse = serializers.SerializerMethodField()
+    warnungen = serializers.SerializerMethodField()
+    berechenbar = serializers.SerializerMethodField()
+
+    class Meta(BKAbrechnungListeSerializer.Meta):
+        fields = BKAbrechnungListeSerializer.Meta.fields + [
+            'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise',
+        ]
+        read_only_fields = fields
+
+    def _eintraege(self, obj):
+        if not hasattr(obj, '_bk_eintraege'):
+            obj._bk_eintraege = obj.hinweise if obj.status in service.STATUS_FEST else berechnung.alle_hinweise(obj)
+        return obj._bk_eintraege
+
+    def get_hindernisse(self, obj):
+        return self._eintraege(obj)
+
+    def get_warnungen(self, obj):
+        return [e for e in self._eintraege(obj) if e['schwere'] != 'hindernis']
+
+    def get_berechenbar(self, obj):
+        return not any(e['schwere'] == 'hindernis' for e in self._eintraege(obj))
+
+
+class BKAbrechnungAnlegenSerializer(serializers.Serializer):
+    """Zeitraum und/oder Wirtschaftsjahr; ohne Zeitraum gilt das ganze Wirtschaftsjahr."""
+    zeitraum_von = serializers.DateField(required=False, allow_null=True)
+    zeitraum_bis = serializers.DateField(required=False, allow_null=True)
+    wirtschaftsjahr = serializers.PrimaryKeyRelatedField(queryset=Wirtschaftsjahr.objects.all(), required=False, allow_null=True)
+
+
+class BKKostenpositionEingabeSerializer(serializers.Serializer):
+    """Manuelle/externe Kostenposition; die Pflichtbegruendung und alle Fachregeln prueft der Service, hier nur Form und Sperre."""
+    kostenart = serializers.PrimaryKeyRelatedField(queryset=BKKostenart.objects.all())
+    kontonummer = serializers.CharField(required=False, allow_blank=True, default='', max_length=6)
+    bezeichnung = serializers.CharField(max_length=200)
+    betrag_netto = serializers.DecimalField(max_digits=14, decimal_places=2)
+    ust_beleg = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, default=0)
+    schluessel = serializers.ChoiceField(choices=BKKostenzuordnung.SCHLUESSEL_ART_CHOICES, default='flaeche')
+    begruendung = serializers.CharField(allow_blank=True, required=False, default='')
+    quelle = serializers.ChoiceField(choices=[(q, q) for q in service.MANUELLE_QUELLEN], default='manuell')
+
+    def validate(self, attrs):
+        abrechnung = self.context['abrechnung']
+        if abrechnung.status in service.STATUS_FEST:
+            raise serializers.ValidationError('Die Abrechnung ist verbucht und kann nicht mehr geändert werden.')
+        return attrs
+
+
+class BKExterneVerteilungSerializer(serializers.Serializer):
+    """``verteilung``: {mietvertrag_id: {betrag_netto, betrag_brutto}}; Summen, Vertraege und Pflichtbegruendung prueft der Service."""
+    verteilung = serializers.DictField(child=serializers.DictField(), allow_empty=True)
+    begruendung = serializers.CharField(allow_blank=True, required=False, default='')
+
+
+class BKAltsystemVorauszahlungSerializer(serializers.Serializer):
+    mietvertrag = serializers.UUIDField()
+    netto = serializers.DecimalField(max_digits=14, decimal_places=2)
+    ust = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, default=0)
+    begruendung = serializers.CharField(allow_blank=True, required=False, default='')

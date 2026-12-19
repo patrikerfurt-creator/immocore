@@ -22,13 +22,19 @@ SPERRTEXT = (
 
 
 def ist_in_bk_abrechnung(vertrag) -> bool:
-    """True, wenn der Vertrag in einer nicht stornierten/ersetzten MietBKAbrechnung vorkommt.
+    """True, wenn der Vertrag in einer nicht stornierten/ersetzten BK-Abrechnung vorkommt (``MietBKMieterabrechnung``).
 
-    PLATZHALTER Phase 6a: die Tabelle ``MietBKAbrechnung`` entsteht erst in 6b, bis dahin ist nichts gesperrt. 6b ersetzt den
-    Rumpf durch die echte Abfrage (Status nicht 'storniert'/'ersetzt'); alle Aufrufer (Sperre am Vertrag, Personenzahl-Historie)
-    nutzen ausschließlich diese Funktion.
+    Seit 6b-1 echte Abfrage. Seit 6b-2 fuellt ``bk_berechnung_service.berechne`` die Mieterabrechnungen: ein berechneter/gepruefter Vertrag ist
+    gesperrt, bis die Abrechnung durch eine Aenderung (Kosten, Abschnitte, Verteilung) wieder auf 'entwurf' faellt (Nutzungsabschnitte allein
+    sperren nichts: sie werden bei jeder Neuermittlung ersetzt). Alle Aufrufer (Sperre am Vertrag, Personenzahl-Historie)
+    nutzen ausschliesslich diese Funktion. Ein noch nicht gespeicherter Vertrag ist nie in einer Abrechnung.
     """
-    return False
+    if vertrag is None or vertrag.pk is None or getattr(vertrag._state, 'adding', False):
+        return False
+    from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
+    return MietBKMieterabrechnung.objects.filter(mietvertrag_id=vertrag.pk).exclude(
+        abrechnung__status__in=MietBKAbrechnung.STATUS_INAKTIV,
+    ).exists()
 
 
 def mietverhaeltnis_art_vorschlag(vertrag) -> str:
