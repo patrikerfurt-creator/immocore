@@ -1,6 +1,12 @@
-"""Betriebskostenabrechnung Mieter (Phase 6c-1): Grundlagen der Verbuchung - Schalter, Stand der Versionskette, bisher Verbuchtes je Vertrag.
+"""Betriebskostenabrechnung Mieter (Phase 6c): Verbuchung - Schalter, Stand der Versionskette, Plan, Verbuchen von Nachzahlung/Erstattung, VZ-Guards.
 
-BUCHT NOCH NICHTS. Die Buchungslogik (``plane_verbuchung``/``verbuche_abrechnung``, Nachzahlung, Gutschrift, Frist, Storno) folgt in 6c-2/6c-3.
+6c-1: Schalter, Versionskette, bisher Verbuchtes. 6c-2 (hier): ``plane_verbuchung`` (alle Hindernisse VOR dem ersten Schreiben), ``verbuche_abrechnung``
+(EINE atomare Transaktion: Sollstellung ``typ='bk_abrechnung'`` bei Nachzahlung, Gutschrift ``MietZahlung quelle='bk_erstattung'`` bei Erstattung, danach der
+Statuswechsel auf 'verbucht'), ``verbuchungsvorschau`` (nur lesend) und die Vorauszahlungs-Guards ``pruefe_vz_storno_erlaubt``/``pruefe_vz_anlage_erlaubt``.
+Storno und Korrekturversion (V1 -> 'ersetzt') folgen in 6c-3.
+
+Sperrreihenfolge von ``verbuche_abrechnung``: Objekt (no_key) -> MietBKAbrechnung -> Vorversion -> Personenkonten (nach ID); NIE der Mietvertrag. Gleiche
+Richtung wie ``erfasse_miet_zahlung`` (Objekt -> Personenkonto -> Sollstellungen) und die Kaution (Objekt -> Kaution -> Personenkonto).
 
 * Schalter ``MIET_BK_ABRECHNUNG_AKTIV`` / ``MIET_BK_ABRECHNUNG_UST_AKTIV`` (config/settings.py, Default AUS) lesen ``bk_aktiv()``/``bk_ust_aktiv()``;
   ``pruefe_bk_aktiv()``/``pruefe_bk_ust_aktiv()`` werfen ``BKVerbuchungGesperrt`` (REST 409, ``fehlercode`` 'schalter_aus'/'ust_schalter_aus').
@@ -13,14 +19,20 @@ BUCHT NOCH NICHTS. Die Buchungslogik (``plane_verbuchung``/``verbuche_abrechnung
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.utils import timezone
 
 from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
 
-from .bk_abrechnung_service import BKVerbuchungGesperrt
+from . import miet_sollstellung_service as ss_service
+from .bk_abrechnung_service import BKAbrechnungKonflikt, BKVerbuchungGesperrt
+from .bk_stammdaten_service import ERLOESKONTO_BK, _hindernis, _warnung
 
 D0 = Decimal('0.00')
 STATUS_FEST_AKTIV = ('verbucht', 'versendet')              # eine gueltige, nicht ersetzte/stornierte Version
@@ -29,6 +41,9 @@ STATUS_OFFEN = ('entwurf', 'berechnet', 'geprueft')
 MELDUNG_SCHALTER_AUS = (
     'Die Verbuchung der Betriebskostenabrechnung ist auf diesem System nicht freigeschaltet '
     '(Einstellung MIET_BK_ABRECHNUNG_AKTIV ist aus). Berechnen, Vorschau und Prüfen sind weiterhin möglich.'
+)
+MELDUNG_FOLGESTELLEN_6C4 = (
+    'Verbuchung erst nach Stufe 6c-4 (Folgestellen: Voranmeldung, J2, Kontoauszug, Vertragssperre) freigegeben.'
 )
 MELDUNG_UST_SCHALTER_AUS = (
     'Die Verbuchung steuerpflichtiger Betriebskostenabrechnungen (Umsatzsteuer-Option) ist auf diesem System nicht freigeschaltet '
@@ -39,6 +54,10 @@ MELDUNG_UST_SCHALTER_AUS = (
 # ---------------------------------------------------------------------------
 # Schalter
 # ---------------------------------------------------------------------------
+
+# Harte technische Sperre (unabhaengig von der Umgebung): solange die Folgestellen der Verbuchung (Voranmeldungszeilen, J2, Kontoauszug/OP-Liste,
+# Vertragssperre; Stufe 6c-4) fehlen, bucht KEIN System - auch nicht mit MIET_BK_ABRECHNUNG_AKTIV=True. Stufe 6c-4 entfernt diese Konstante.
+_FOLGESTELLEN_6C4_FERTIG = False
 
 def bk_aktiv() -> bool:
     """True, wenn Verbuchen/Stornieren der BK-Abrechnung freigeschaltet ist (``MIET_BK_ABRECHNUNG_AKTIV``, Default AUS)."""
@@ -55,10 +74,25 @@ def schalterstand() -> dict:
     return {'aktiv': bk_aktiv(), 'ust_aktiv': bk_ust_aktiv()}
 
 
+def freigabegrund(ust_noetig: bool = False) -> Optional[str]:
+    """Warum das Verbuchen auf diesem System gesperrt ist (Text), oder None, wenn es frei ist. Reihenfolge: Schalter AKTIV, Folgestellen 6c-4
+    (``_FOLGESTELLEN_6C4_FERTIG``), bei steuerpflichtigen Mieterabrechnungen (``ust_noetig``) der USt-Schalter."""
+    if not bk_aktiv():
+        return MELDUNG_SCHALTER_AUS
+    if not _FOLGESTELLEN_6C4_FERTIG:
+        return MELDUNG_FOLGESTELLEN_6C4
+    if ust_noetig and not bk_ust_aktiv():
+        return MELDUNG_UST_SCHALTER_AUS
+    return None
+
+
 def pruefe_bk_aktiv() -> None:
-    """``BKVerbuchungGesperrt('schalter_aus')``, wenn die BK-Verbuchung auf diesem System nicht freigeschaltet ist."""
+    """``BKVerbuchungGesperrt('schalter_aus')``, wenn die BK-Verbuchung auf diesem System nicht freigeschaltet ist: Schalter ``MIET_BK_ABRECHNUNG_AKTIV`` aus
+    ODER die Folgestellen der Stufe 6c-4 fehlen (Code-Konstante ``_FOLGESTELLEN_6C4_FERTIG``, unabhaengig von der Umgebung)."""
     if not bk_aktiv():
         raise BKVerbuchungGesperrt(MELDUNG_SCHALTER_AUS, 'schalter_aus')
+    if not _FOLGESTELLEN_6C4_FERTIG:
+        raise BKVerbuchungGesperrt(MELDUNG_FOLGESTELLEN_6C4, 'schalter_aus')
 
 
 def pruefe_bk_ust_aktiv() -> None:
@@ -150,3 +184,528 @@ def vorher_je_vertrag(abrechnung: MietBKAbrechnung) -> dict:
     if abrechnung.ersetzt_id is None:
         return {}
     return _verbucht_je_vertrag(abrechnung.ersetzt_id)
+
+
+# ===========================================================================
+# 6c-2: Verbuchen
+# ===========================================================================
+
+BA_NACHZAHLUNG = '017'
+BA_ERSTATTUNG = '018'
+KONTO_UST = ss_service.KONTO_UST
+MIN_BEGRUENDUNG_FRIST = 10
+FRIST_KNAPP_TAGE = 14
+_BA_VZ = '016'
+_CENT = Decimal('0.01')
+
+
+class BKStatusKonflikt(BKAbrechnungKonflikt):
+    """Die Abrechnung hat nicht den Status 'geprueft' (REST 409, ``fehlercode`` 'status')."""
+    fehlercode = 'status'
+
+
+class BKVorversionInaktiv(BKAbrechnungKonflikt):
+    """Die Vorversion einer Korrektur ist nicht mehr verbucht/versendet (REST 409, ``fehlercode`` 'vorversion_inaktiv')."""
+    fehlercode = 'vorversion_inaktiv'
+
+
+class BKKorrekturFolgt(BKAbrechnungKonflikt):
+    """Die Verbuchung einer Korrekturversion (V2 ersetzt V1) kommt erst in 6c-3 (REST 409, ``fehlercode`` 'korrektur_nicht_verfuegbar')."""
+    fehlercode = 'korrektur_nicht_verfuegbar'
+
+
+# ---------------------------------------------------------------------------
+# Plan (nur lesend)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MieterPlan:
+    """Was fuer eine Mieterabrechnung zu buchen ist: ``art`` 'nachzahlung' | 'erstattung' | 'keine' (Differenz 0); Betraege wie ``buchung_*`` (vorzeichenbehaftet)."""
+    mieterabrechnung: MietBKMieterabrechnung
+    personenkonto: Optional[object]
+    art: str
+    netto: Decimal
+    ust: Decimal
+    brutto: Decimal
+    steuerpflichtig: bool
+    satz: Decimal
+    methode: str
+    faellig_am: Optional[date]
+    zeilen: list = field(default_factory=list)
+
+
+@dataclass
+class VerbuchungsPlan:
+    """Ergebnis von ``plane_verbuchung``: Zeilen je Mieter plus Hindernisse (blockieren) und Warnungen/Infos; nichts geschrieben."""
+    abrechnung: MietBKAbrechnung
+    datum: Optional[date]
+    wirtschaftsjahr: Optional[object] = None
+    erloeskonto: Optional[object] = None
+    ust_konto: Optional[object] = None
+    mieter: list = field(default_factory=list)
+    hindernisse: list = field(default_factory=list)
+    warnungen: list = field(default_factory=list)
+
+    @property
+    def zu_buchen(self) -> list:
+        return [m for m in self.mieter if m.art != 'keine']
+
+    @property
+    def hat_gutschrift(self) -> bool:
+        return any(m.art == 'erstattung' for m in self.mieter)
+
+    @property
+    def hat_soll_nachzahlung(self) -> bool:
+        return any(m.art == 'nachzahlung' and m.methode == 'soll' for m in self.mieter)
+
+    @property
+    def ok(self) -> bool:
+        return not self.hindernisse
+
+
+def _heute() -> date:
+    return ss_service._heute()
+
+
+def _art(brutto: Decimal) -> str:
+    if brutto > 0:
+        return 'nachzahlung'
+    return 'erstattung' if brutto < 0 else 'keine'
+
+
+def _konto_text(konto, nr: str, name: str) -> str:
+    return f'{nr} {konto.kontoname if konto is not None else name}'
+
+
+def _pk_text(pk) -> str:
+    return f'Personenkonto {pk.kontonummer}' if pk is not None else 'Personenkonto (fehlt)'
+
+
+def _zeilen(m: MieterPlan, datum: Optional[date], erloes, ust_konto) -> list:
+    """Buchungszeilen einer Mieterabrechnung (Vorschau). ``buchung`` False = nur Nebenbuch (Ist-Methode, Erloes/USt erst bei Zahlung)."""
+    if m.art == 'keine' or datum is None:
+        return []
+    kz, satz = ('ust_pflichtig', m.satz) if m.steuerpflichtig else ('ust_frei_4_12', None)
+    pk, e_text, u_text = _pk_text(m.personenkonto), _konto_text(erloes, ERLOESKONTO_BK, 'Erlöse BK-Abrechnung'), _konto_text(ust_konto, KONTO_UST, 'Umsatzsteuer')
+
+    def zeile(art, betrag, soll, haben, ba, buchung=True, hinweis=''):
+        return {'art': art, 'betrag': betrag, 'soll': soll, 'haben': haben, 'steuer_kz': kz if buchung else '', 'ust_satz': satz if buchung else None,
+                'ba': ba, 'buchungsdatum': datum, 'methode': m.methode, 'buchung': buchung, 'faellig_am': m.faellig_am, 'hinweis': hinweis}
+
+    if m.art == 'nachzahlung':
+        if m.methode != 'soll':
+            return [zeile('nebenbuch', m.brutto, pk, '', BA_NACHZAHLUNG, buchung=False,
+                          hinweis='Forderung im Nebenbuch; Erlös und Umsatzsteuer entstehen erst bei der Zahlung (Ist-Methode).')]
+        zeilen = [zeile('erloes', m.netto, pk, e_text, BA_NACHZAHLUNG)]
+        if m.steuerpflichtig and m.ust > 0:
+            zeilen.append(zeile('ust', m.ust, pk, u_text, BA_NACHZAHLUNG))
+        return zeilen
+    zeilen = [zeile('erloes', -m.netto, e_text, pk, BA_ERSTATTUNG)]
+    if m.steuerpflichtig and m.ust < 0:
+        zeilen.append(zeile('ust', -m.ust, u_text, pk, BA_ERSTATTUNG))
+    return zeilen
+
+
+def _wirtschaftsjahr_von(objekt, datum: date):
+    from apps.objekte.models import Wirtschaftsjahr
+    return Wirtschaftsjahr.objects.filter(objekt=objekt, jahr=datum.year).first()
+
+
+def _konto_von(wj, nr: str):
+    from apps.konten.models import Konto
+    return Konto.objects.filter(wirtschaftsjahr=wj, kontonummer=nr).first()
+
+
+def _hindernisse_datum(abrechnung: MietBKAbrechnung, datum: date) -> list:
+    if not (abrechnung.zeitraum_bis < datum <= _heute()):
+        return [_hindernis('abrechnungsdatum_ungueltig',
+                           f'Das Abrechnungsdatum {datum:%d.%m.%Y} ist ungültig: es muss nach dem Ende des Abrechnungszeitraums '
+                           f'({abrechnung.zeitraum_bis:%d.%m.%Y}) liegen und darf nicht in der Zukunft liegen.')]
+    return []
+
+
+def _hindernisse_konten(objekt, datum: date, plan: VerbuchungsPlan, steuerpflichtig: bool) -> list:
+    wj = _wirtschaftsjahr_von(objekt, datum)
+    if wj is None:
+        return [_hindernis('wj_fehlt', f'Für das Objekt existiert kein Wirtschaftsjahr {datum.year} (Abrechnungsdatum {datum:%d.%m.%Y}).')]
+    plan.wirtschaftsjahr = wj
+    if wj.status != 'offen':
+        return [_hindernis('wj_geschlossen', f'Das Wirtschaftsjahr {datum.year} ist abgeschlossen: zum {datum:%d.%m.%Y} kann nicht gebucht werden.')]
+    fehler = []
+    plan.erloeskonto = _konto_von(wj, ERLOESKONTO_BK)
+    if plan.erloeskonto is None:
+        fehler.append(_hindernis('konto_fehlt', f'Konto {ERLOESKONTO_BK} (Erlöse BK-Abrechnung) fehlt im Wirtschaftsjahr {wj.jahr}. '
+                                 'Bitte den Kontenrahmen Miete nachziehen (Management-Command kontenrahmen_miete_nachziehen).', ERLOESKONTO_BK))
+    if steuerpflichtig:
+        plan.ust_konto = _konto_von(wj, KONTO_UST)
+        if plan.ust_konto is None:
+            fehler.append(_hindernis('konto_fehlt', f'Konto {KONTO_UST} (Umsatzsteuer) fehlt im Wirtschaftsjahr {wj.jahr}. '
+                                     'Bitte den Kontenrahmen Miete nachziehen (Management-Command kontenrahmen_miete_nachziehen).', KONTO_UST))
+    return fehler
+
+
+def _hindernis_voranmeldung(objekt, datum: date) -> list:
+    from .ust_voranmeldung_sperre_service import aktive_voranmeldung, meldung_zeitraum_gesperrt
+    va = aktive_voranmeldung(objekt.pk, datum)
+    if va is None:
+        return []
+    return [_hindernis('va_zeitraum_verbucht', 'Die Buchung zum Abrechnungsdatum ist nicht möglich. ' + meldung_zeitraum_gesperrt(va))]
+
+
+def _hindernisse_mieter(m: MieterPlan, mv_nr: str) -> list:
+    """Personenkonto, Steuer-Konsistenz (steuerfrei ohne USt), Rundung (je Mieter, nur bei Betrag <> 0)."""
+    fehler = []
+    ma = m.mieterabrechnung
+    if m.personenkonto is None:
+        fehler.append(_hindernis('personenkonto_fehlt', f'Vertrag {mv_nr}: Es gibt kein Mieterkonto; Management-Command mieterkonten_nachziehen, danach neu berechnen.',
+                                 mietvertrag_id=ma.mietvertrag_id))
+    elif m.personenkonto.mietvertrag_id != ma.mietvertrag_id:
+        fehler.append(_hindernis('personenkonto_falsch', f'Vertrag {mv_nr}: Das Mieterkonto der Abrechnung gehört nicht zu diesem Mietvertrag.',
+                                 mietvertrag_id=ma.mietvertrag_id))
+    if not m.steuerpflichtig and m.ust != 0:
+        fehler.append(_hindernis('ust_bei_steuerfrei', f'Vertrag {mv_nr}: Ein steuerfreier Vertrag hat keine Umsatzsteuer (§ 14c UStG), die Abrechnung weist aber '
+                                 f'{m.ust} aus; bitte die Abrechnung neu berechnen.', mietvertrag_id=ma.mietvertrag_id))
+    if (m.netto == 0 and m.ust != 0) or m.netto * m.ust < 0:
+        fehler.append(_hindernis('rundung_inkonsistent', f'Vertrag {mv_nr}: Nettobetrag ({m.netto}) und Umsatzsteuer ({m.ust}) passen nicht zusammen '
+                                 '(Rundung); bitte die Abrechnung prüfen.', mietvertrag_id=ma.mietvertrag_id))
+    return fehler
+
+
+def _frist_eintraege(abrechnung: MietBKAbrechnung, datum: date, m: MieterPlan, mv_nr: str, ausnahme: bool) -> tuple:
+    """(Hindernisse, Warnungen) der Abrechnungsfrist (§ 556 Abs. 3 BGB) fuer eine Nachzahlung; Guthaben unterliegen ihr nicht."""
+    if m.art != 'nachzahlung':
+        return [], []
+    frist, ma = abrechnung.frist_bis, m.mieterabrechnung
+    if datum > frist:
+        if ma.mietverhaeltnis_art == 'gewerbe':
+            return [], [_warnung('frist_abgelaufen_gewerbe', f'Vertrag {mv_nr} (Gewerbe): Das Abrechnungsdatum {datum:%d.%m.%Y} liegt nach der Frist '
+                                 f'({frist:%d.%m.%Y}); die 12-Monats-Frist des § 556 Abs. 3 BGB gilt für Wohnraum.', mietvertrag_id=ma.mietvertrag_id)]
+        if ausnahme:
+            return [], []
+        return [_hindernis('frist_abgelaufen', f'Vertrag {mv_nr}: Die Abrechnungsfrist (§ 556 Abs. 3 BGB) ist am {frist:%d.%m.%Y} abgelaufen; eine Nachzahlung '
+                           'darf nicht mehr gefordert werden (Ausnahme nur durch einen Administrator mit Begründung).', mietvertrag_id=ma.mietvertrag_id)], []
+    if frist - timedelta(days=FRIST_KNAPP_TAGE) < datum:
+        return [], [_warnung('frist_knapp', f'Vertrag {mv_nr}: Die Abrechnungsfrist endet am {frist:%d.%m.%Y}; die Abrechnung muss dem Mieter bis dahin zugehen.',
+                             mietvertrag_id=ma.mietvertrag_id)]
+    return [], []
+
+
+def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None, *, frist_ausnahme: bool = False) -> VerbuchungsPlan:
+    """Prueft ALLES, was das Verbuchen verhindert, und liefert die Buchungszeilen je Mieter - ohne etwas zu schreiben (Basis von ``verbuche_abrechnung``
+    und ``verbuchungsvorschau``). Gelesen werden die gespeicherten Mieterabrechnungen (``buchung_*``); ihre Aktualitaet sichert der Vorschau-Hash.
+
+    Hindernisse: ``status_nicht_geprueft``, ``vorversion_inaktiv``, ``abrechnungsdatum_ungueltig`` (Ende des Zeitraums < D <= heute),
+    ``personenkonto_fehlt``/``personenkonto_falsch``, ``rundung_inkonsistent``, ``wj_fehlt``/``wj_geschlossen``, ``konto_fehlt`` (41610, bei USt-Option 1776,
+    streng im Wirtschaftsjahr von D), ``va_zeitraum_verbucht`` (Voranmeldung des Zeitraums von D verbucht und Gutschrift bzw. Soll-Nachzahlung),
+    ``frist_abgelaufen`` (Wohnraum-Nachzahlung nach ``frist_bis``; ``frist_ausnahme`` hebt sie auf). Warnungen: ``frist_abgelaufen_gewerbe``, ``frist_knapp``,
+    ``personenkonto_archiviert``. Ohne Abrechnungsdatum gilt heute.
+    """
+    from apps.konten.models import Personenkonto
+
+    datum = abrechnungsdatum or _heute()
+    objekt = abrechnung.objekt
+    plan = VerbuchungsPlan(abrechnung=abrechnung, datum=datum)
+    if abrechnung.status != 'geprueft':
+        anzeige = abrechnung.get_status_display()
+        plan.hindernisse.append(_hindernis('status_nicht_geprueft', f'Die Abrechnung hat den Status „{anzeige}“; verbucht werden kann nur eine geprüfte Abrechnung.'))
+    vorversion = abrechnung.ersetzt
+    if vorversion is not None and vorversion.status not in STATUS_FEST_AKTIV:
+        plan.hindernisse.append(_hindernis('vorversion_inaktiv', 'Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).'))
+    plan.hindernisse += _hindernisse_datum(abrechnung, datum)
+
+    rows = list(MietBKMieterabrechnung.objects.filter(abrechnung=abrechnung).select_related('mietvertrag__mieter', 'personenkonto')
+                .order_by('von', 'mietvertrag__vertragsnummer', 'pk'))
+    faellig = datum + timedelta(days=objekt.bk_faelligkeit_tage)
+    for ma in rows:
+        art = _art(ma.buchung_brutto)
+        pk = ma.personenkonto if ma.personenkonto_id is not None else None
+        plan.mieter.append(MieterPlan(
+            mieterabrechnung=ma, personenkonto=pk, art=art, netto=ma.buchung_netto, ust=ma.buchung_ust, brutto=ma.buchung_brutto,
+            steuerpflichtig=ma.umsatzsteuer_option, satz=ma.ust_satz, methode=ma.buchungsmethode,
+            faellig_am=faellig if art == 'nachzahlung' else None,
+        ))
+    zu_buchen = plan.zu_buchen
+    for m in zu_buchen:
+        nr = m.mieterabrechnung.mietvertrag.vertragsnummer
+        plan.hindernisse += _hindernisse_mieter(m, nr)
+        if m.personenkonto is not None and m.personenkonto.status != 'aktiv':
+            plan.warnungen.append(_warnung('personenkonto_archiviert', f'Vertrag {nr}: Das Mieterkonto ist archiviert; die Buchung erfolgt trotzdem.',
+                                           mietvertrag_id=m.mieterabrechnung.mietvertrag_id))
+        h, w = _frist_eintraege(abrechnung, datum, m, nr, frist_ausnahme)
+        plan.hindernisse += h
+        plan.warnungen += w
+    if zu_buchen:
+        plan.hindernisse += _hindernisse_konten(objekt, datum, plan, any(m.steuerpflichtig for m in zu_buchen))
+        if plan.hat_gutschrift or plan.hat_soll_nachzahlung:
+            plan.hindernisse += _hindernis_voranmeldung(objekt, datum)
+    for m in plan.mieter:
+        m.zeilen = _zeilen(m, datum, plan.erloeskonto, plan.ust_konto)
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Vorschau (nur lesend)
+# ---------------------------------------------------------------------------
+
+def _zeile_json(m: MieterPlan) -> dict:
+    ma = m.mieterabrechnung
+    return {
+        'mieterabrechnung': ma.pk, 'mietvertrag': ma.mietvertrag_id, 'vertragsnummer': ma.mietvertrag.vertragsnummer,
+        'mieter_name': ma.mietvertrag.mieter.name, 'personenkonto': m.personenkonto.pk if m.personenkonto is not None else None,
+        'personenkonto_nummer': m.personenkonto.kontonummer if m.personenkonto is not None else None,
+        'art': m.art, 'netto': m.netto, 'ust': m.ust, 'brutto': m.brutto, 'umsatzsteuer_option': m.steuerpflichtig, 'ust_satz': m.satz,
+        'methode': m.methode, 'faellig_am': m.faellig_am, 'zeilen': m.zeilen,
+    }
+
+
+def _ohne_doppelte(eintraege: list) -> list:
+    """Entfernt gleiche Eintraege (gleicher Code, Text, Vertrag und Konto), Reihenfolge bleibt (z. B. ``kosten_veraltet`` aus Plan und Berechnung)."""
+    gesehen, ergebnis = set(), []
+    for e in eintraege:
+        schluessel = (e.get('code'), e.get('meldung'), str(e.get('mietvertrag_id')), str(e.get('konto')))
+        if schluessel not in gesehen:
+            gesehen.add(schluessel)
+            ergebnis.append(e)
+    return ergebnis
+
+
+def verbuchungsvorschau(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None) -> dict:
+    """Vorschau der Verbuchung (nur lesend, JSON-faehig): Buchungszeilen je Mieter, Hindernisse, Warnungen und Schalterstand.
+
+    Erlaubt in jedem Status und unabhaengig von den Schaltern (``schalter`` zeigt sie samt ``folgestellen_fertig`` und ``grund``, ``verbuchbar``
+    beruecksichtigt sie). ``veraltet`` ist True, wenn die
+    gespeicherte Berechnung nicht mehr zum aktuellen Stand passt (Kosten/Vorauszahlungen geaendert) - dann zuerst neu berechnen. Das Abrechnungsdatum
+    (Default heute) bestimmt Wirtschaftsjahr, Konten, Faelligkeit und Frist.
+    """
+    from . import bk_berechnung_service as berechnung
+
+    plan = plane_verbuchung(abrechnung, abrechnungsdatum)
+    schalter = schalterstand()
+    veraltet = None
+    kosten = None
+    hinweise_hindernisse = []
+    if abrechnung.status == 'geprueft':
+        kosten = berechnung._kosten_hindernis(abrechnung)
+        ergebnis = berechnung.berechne_ergebnis(abrechnung)
+        veraltet = ergebnis.vorschau_hash != abrechnung.vorschau_hash
+        hinweise_hindernisse = berechnung.hindernisse_von(berechnung.alle_hinweise(abrechnung, ergebnis))
+    hindernisse = _ohne_doppelte(list(plan.hindernisse) + ([kosten] if kosten else []) + hinweise_hindernisse)
+    ust_noetig = any(m.steuerpflichtig for m in plan.zu_buchen)
+    grund = freigabegrund(ust_noetig)
+    schalter_ok = grund is None
+    daten = {
+        'abrechnung': abrechnung.pk, 'status': abrechnung.status, 'abrechnungsdatum': plan.datum, 'frist_bis': abrechnung.frist_bis,
+        'vorschau_hash': abrechnung.vorschau_hash, 'veraltet': bool(veraltet), 'schalter': {**schalter, 'folgestellen_fertig': _FOLGESTELLEN_6C4_FERTIG, 'ust_noetig': ust_noetig, 'frei': schalter_ok, 'grund': grund},
+        'mieter': [_zeile_json(m) for m in plan.mieter],
+        'summen': {
+            'nachzahlung': sum((m.brutto for m in plan.mieter if m.art == 'nachzahlung'), D0),
+            'erstattung': sum((-m.brutto for m in plan.mieter if m.art == 'erstattung'), D0),
+        },
+        'hindernisse': hindernisse, 'warnungen': plan.warnungen,
+        'verbuchbar': abrechnung.status == 'geprueft' and not hindernisse and not veraltet and schalter_ok,
+    }
+    return berechnung._json(daten)
+
+
+# ---------------------------------------------------------------------------
+# Verbuchen
+# ---------------------------------------------------------------------------
+
+def _pruefe_frist_ausnahme_recht(user, begruendung) -> str:
+    """Begruendung der Fristausnahme (leer = keine Ausnahme): nur ein Superuser darf sie erteilen (``PermissionDenied``, REST 403), mindestens 10 Zeichen."""
+    text = (begruendung or '').strip()
+    if not text:
+        return ''
+    if not getattr(user, 'is_superuser', False):
+        raise PermissionDenied('Eine Ausnahme von der Abrechnungsfrist darf nur ein Administrator (Superuser) erteilen.')
+    if len(text) < MIN_BEGRUENDUNG_FRIST:
+        raise ValidationError(f'Bitte für die Fristausnahme eine Begründung mit mindestens {MIN_BEGRUENDUNG_FRIST} Zeichen angeben.')
+    return text
+
+
+def _sperre_objekt_und_abrechnung(abrechnung_id) -> MietBKAbrechnung:
+    """Objekt (no_key) zuerst, dann die Abrechnung (frisch gelesen, samt Objekt/Wirtschaftsjahr)."""
+    from apps.objekte.models import Objekt
+
+    objekt_id = MietBKAbrechnung.objects.filter(pk=abrechnung_id).values_list('objekt_id', flat=True).first()
+    if objekt_id is None:
+        raise ValidationError('Die Betriebskostenabrechnung wurde nicht gefunden.')
+    Objekt.objects.select_for_update(no_key=True).get(pk=objekt_id)
+    return MietBKAbrechnung.objects.select_for_update(of=('self',)).select_related('objekt', 'wirtschaftsjahr', 'ersetzt').get(pk=abrechnung_id)
+
+
+def _sperre_personenkonten(rows) -> None:
+    from apps.konten.models import Personenkonto
+
+    # ALLE Mieterkonten der Abrechnung, auch bei Ergebnis 0: eine parallele Saldovortrag-Anlage (Personenkonto -> Vertrag) fuer einen Vertrag ohne Buchung
+    # wuerde sonst am Guard vorbeilaufen (sie liest die Abrechnung als 'geprueft', waehrend das Verbuchen noch laeuft).
+    ids = sorted({r.personenkonto_id for r in rows if r.personenkonto_id is not None}, key=str)
+    if ids:
+        list(Personenkonto.objects.select_for_update(of=('self',)).filter(pk__in=ids).order_by('id'))
+
+
+def _pruefe_schalter(rows) -> None:
+    pruefe_bk_aktiv()
+    if any(r.umsatzsteuer_option and r.buchung_brutto != 0 for r in rows):
+        pruefe_bk_ust_aktiv()
+
+
+def _ausnahme_hinweis(begruendung: str, user, anzahl: int) -> dict:
+    return _hindernis('frist_ausnahme', f'Fristausnahme (§ 556 Abs. 3 BGB) durch {user.get_username()}: {begruendung}'
+                      + (f' ({anzahl} Nachzahlung(en) nach Fristablauf verbucht)' if anzahl else ''), art='info')
+
+
+def _anzahl_nach_frist(plan: VerbuchungsPlan) -> int:
+    return sum(1 for m in plan.mieter if m.art == 'nachzahlung' and plan.datum > plan.abrechnung.frist_bis and m.mieterabrechnung.mietverhaeltnis_art != 'gewerbe')
+
+
+def pruefe_schreibaufruf(mieterabrechnung, abrechnung) -> None:
+    """Schutz der internen Buchungsfunktionen ``lege_bk_nachzahlung_an``/``lege_bk_gutschrift_an`` gegen Aufrufe an ``verbuche_abrechnung`` vorbei (Shell, Admin,
+    Celery): Schalter frei (``pruefe_bk_aktiv``, bei USt-Mieterabrechnung mit Betrag auch ``pruefe_bk_ust_aktiv``), die Mieterabrechnung gehoert zur Abrechnung
+    und die Abrechnung hat in der Datenbank den Status 'geprueft' (der Statuswechsel auf 'verbucht' folgt erst nach dem Schreiben)."""
+    pruefe_bk_aktiv()
+    if mieterabrechnung.umsatzsteuer_option and mieterabrechnung.buchung_brutto != 0:
+        pruefe_bk_ust_aktiv()
+    if mieterabrechnung.abrechnung_id != abrechnung.pk:
+        raise ValidationError('Die Mieterabrechnung gehört nicht zu dieser Abrechnung.')
+    if not MietBKAbrechnung.objects.filter(pk=abrechnung.pk, status='geprueft').exists():
+        raise BKStatusKonflikt('Gebucht wird nur aus einer geprüften Abrechnung (über das Verbuchen der Abrechnung).')
+
+
+def _schreibe_buchungen(plan: VerbuchungsPlan, user) -> None:
+    """Legt je Mieterabrechnung Sollstellung bzw. Gutschrift an und verknuepft sie (Kopf noch 'geprueft': die Whitelist erlaubt das)."""
+    from . import miet_zahlung_service as zahlung_service
+
+    for m in plan.zu_buchen:
+        ma = m.mieterabrechnung
+        if m.art == 'nachzahlung':
+            ma.sollstellung = ss_service.lege_bk_nachzahlung_an(
+                ma, plan.abrechnung, plan.datum, m.faellig_am, m.personenkonto, plan.wirtschaftsjahr, user,
+                erloeskonto=plan.erloeskonto, ust_konto=plan.ust_konto if m.steuerpflichtig else None,
+            )
+            ma.save(update_fields=['sollstellung'])
+        else:
+            ma.gutschrift = zahlung_service.lege_bk_gutschrift_an(ma, plan.abrechnung, plan.datum, m.personenkonto, plan.wirtschaftsjahr, user)
+            ma.save(update_fields=['gutschrift'])
+
+
+@transaction.atomic
+def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatum: Optional[date] = None, frist_ausnahme_begruendung: str = '') -> MietBKAbrechnung:
+    """Verbucht eine GEPRUEFTE Abrechnung: je Mieter mit Nachzahlung eine Sollstellung (typ 'bk_abrechnung'), mit Erstattung eine Gutschrift
+    (``MietZahlung`` quelle 'bk_erstattung'); danach Status 'verbucht'. EINE Transaktion: jeder Fehler rollt alles zurueck.
+
+    Sperren: Objekt (no_key) -> Abrechnung -> Vorversion -> ALLE Personenkonten der Abrechnung (nach ID); nie der Mietvertrag. Pruefreihenfolge in der Sperre: (1) Status - bei
+    'verbucht' und gleichem ``vorschau_hash`` idempotent (die verbuchte Abrechnung wird unveraendert zurueckgegeben), sonst ``BKStatusKonflikt`` (409);
+    (2) Schalter (``BKVerbuchungGesperrt``: beide 'schalter_aus', die USt-Mieterabrechnungen 'ust_schalter_aus'); (3) Kosten nicht ermittelt/veraltet
+    (``BKAbrechnungKostenVeraltet``); (4) frisch berechneter Hash gegen gespeicherten UND eingegebenen (``BKAbrechnungVeraltet``); (5) Hindernisse der
+    Berechnung und (6) des Plans (``BKAbrechnungHindernisse``, REST 400, alle VOR dem ersten Schreiben).
+
+    ``abrechnungsdatum`` (Default heute; Zeitraumende < D <= heute) ist Buchungsdatum von Sollstellung/Gutschrift, Faelligkeit D + ``bk_faelligkeit_tage``.
+    ``frist_ausnahme_begruendung``: Ausnahme von der Abrechnungsfrist (§ 556 Abs. 3 BGB) - nur Superuser (``PermissionDenied``), mindestens 10 Zeichen; sie
+    wird am Kopf festgehalten (+ Hinweis ``frist_ausnahme``) und hebt nur das Hindernis ``frist_abgelaufen`` auf; liegt keine Nachzahlung nach der Frist,
+    ist sie nicht noetig und wird abgelehnt (``ValidationError``, nichts gespeichert). Mieter mit Differenz 0 bekommen weder
+    Sollstellung/Gutschrift noch eine OPOS-Nummer. Eine Korrekturversion (``ersetzt``) kann erst ab 6c-3 verbucht werden.
+    """
+    from . import bk_berechnung_service as berechnung
+
+    if user is None:
+        raise ValidationError('Zum Verbuchen ist ein Benutzer erforderlich.')
+    begruendung = _pruefe_frist_ausnahme_recht(user, frist_ausnahme_begruendung)
+    if abrechnungsdatum is not None and not isinstance(abrechnungsdatum, date):
+        raise ValidationError('abrechnungsdatum: ein Datum ist erforderlich.')
+    vorschau_hash = (vorschau_hash or '').strip()
+
+    abrechnung = _sperre_objekt_und_abrechnung(getattr(abrechnung_id, 'pk', abrechnung_id))
+    if abrechnung.ersetzt_id is not None:
+        MietBKAbrechnung.objects.select_for_update(of=('self',)).get(pk=abrechnung.ersetzt_id)
+    if abrechnung.status == 'verbucht' and vorschau_hash and vorschau_hash == abrechnung.vorschau_hash:
+        return abrechnung                                                       # (1) idempotent: Doppelklick/Retry
+    if abrechnung.status != 'geprueft':
+        anzeige = abrechnung.get_status_display()
+        raise BKStatusKonflikt(f'Die Abrechnung hat den Status „{anzeige}“; verbucht werden kann nur eine geprüfte Abrechnung.')
+    if abrechnung.ersetzt is not None:
+        if abrechnung.ersetzt.status not in STATUS_FEST_AKTIV:
+            raise BKVorversionInaktiv('Die Vorversion, die diese Korrektur ersetzt, ist nicht mehr verbucht (storniert oder ersetzt).')
+        raise BKKorrekturFolgt('Die Verbuchung einer Korrekturversion ist noch nicht freigeschaltet (folgt in Stufe 6c-3).')
+
+    rows = list(MietBKMieterabrechnung.objects.filter(abrechnung=abrechnung))
+    _pruefe_schalter(rows)                                                       # (2)
+    _sperre_personenkonten(rows)
+    kosten = berechnung._kosten_hindernis(abrechnung)                            # (3)
+    if kosten is not None:
+        raise berechnung.BKAbrechnungKostenVeraltet(kosten['meldung'], kosten['code'])
+    ergebnis = berechnung.berechne_ergebnis(abrechnung)                          # (4)
+    if ergebnis.vorschau_hash != abrechnung.vorschau_hash or ergebnis.vorschau_hash != vorschau_hash:
+        raise berechnung.BKAbrechnungVeraltet(
+            'Die Vorschau ist veraltet: Die Zahlen der Abrechnung stimmen nicht mehr mit dem aktuellen Stand überein (oder die übergebene Prüfsumme gehört '
+            'zu einem anderen Stand). Bitte die Abrechnung neu berechnen und prüfen.'
+        )
+    alle = berechnung.alle_hinweise(abrechnung, ergebnis)
+    hindernisse = berechnung.hindernisse_von(alle)                                               # (5)
+    if hindernisse:
+        raise berechnung.BKAbrechnungHindernisse(hindernisse, 'Die Abrechnung kann nicht verbucht werden')
+    plan = plane_verbuchung(abrechnung, abrechnungsdatum, frist_ausnahme=bool(begruendung))      # (6)
+    if plan.hindernisse:
+        raise berechnung.BKAbrechnungHindernisse(plan.hindernisse, 'Die Abrechnung kann nicht verbucht werden')
+    if begruendung and _anzahl_nach_frist(plan) == 0:
+        raise ValidationError('Eine Fristausnahme ist nicht nötig: keine Nachzahlung liegt nach der Abrechnungsfrist (§ 556 Abs. 3 BGB). '
+                              'Bitte ohne Begründung verbuchen.')
+
+    _schreibe_buchungen(plan, user)
+    hinweise = list(berechnung._json(alle + plan.warnungen))
+    jetzt = timezone.now()
+    abrechnung.status = 'verbucht'
+    abrechnung.abrechnungsdatum = plan.datum
+    abrechnung.verbucht_von, abrechnung.verbucht_am = user, jetzt
+    felder = ['status', 'abrechnungsdatum', 'verbucht_von', 'verbucht_am', 'hinweise']
+    if begruendung:
+        abrechnung.frist_ausnahme_begruendung, abrechnung.frist_ausnahme_von, abrechnung.frist_ausnahme_am = begruendung, user, jetzt
+        hinweise += berechnung._json([_ausnahme_hinweis(begruendung, user, _anzahl_nach_frist(plan))])
+        felder += ['frist_ausnahme_begruendung', 'frist_ausnahme_von', 'frist_ausnahme_am']
+    abrechnung.hinweise = hinweise
+    abrechnung.save(update_fields=felder)
+    return abrechnung
+
+
+# ---------------------------------------------------------------------------
+# Vorauszahlungs-Guards (Abschnitt 8.9)
+# ---------------------------------------------------------------------------
+
+def _verbuchte_abrechnung_zum_monat(mietvertrag_id, periode: date) -> Optional[MietBKMieterabrechnung]:
+    """Die verbuchte/versendete Mieterabrechnung dieses Vertrags, deren Zeitraum den Monat ``periode`` enthaelt (sonst None)."""
+    return (
+        MietBKMieterabrechnung.objects.filter(
+            mietvertrag_id=mietvertrag_id, abrechnung__status__in=STATUS_FEST_AKTIV,
+            abrechnung__zeitraum_von__lte=periode, abrechnung__zeitraum_bis__gte=periode,
+        ).select_related('abrechnung').order_by('-abrechnung__version').first()
+    )
+
+
+def _zeitraum_text(ma: MietBKMieterabrechnung) -> str:
+    a = ma.abrechnung
+    return f'{a.zeitraum_von:%d.%m.%Y}–{a.zeitraum_bis:%d.%m.%Y} (Version {a.version})'
+
+
+def pruefe_vz_storno_erlaubt(ss) -> None:
+    """Guard (Storno): Eine Sollstellung mit Vorauszahlung (BA 016) im Zeitraum einer verbuchten/versendeten BK-Abrechnung dieses Vertrags ist festgeschrieben
+    (sie steckt im Ergebnis der Abrechnung) -> ``ValidationError`` (REST 400); Korrektur nur ueber eine neue Version. Nach dem Storno der Abrechnung
+    (oder wenn der Monat ausserhalb liegt) frei. Der Aufrufer ruft ihn NACH den Sperren."""
+    if ss.typ == ss_service.TYP_BK_ABRECHNUNG or not ss.positionen.filter(ba__nr=_BA_VZ).exists():
+        return
+    treffer = _verbuchte_abrechnung_zum_monat(ss.mietvertrag_id, ss.periode)
+    if treffer is not None:
+        raise ValidationError(
+            f'Die Vorauszahlung ist in der verbuchten BK-Abrechnung {_zeitraum_text(treffer)} enthalten und kann nicht storniert werden. '
+            'Eine Korrektur erfolgt nur über eine neue Version der Abrechnung.'
+        )
+
+
+def pruefe_vz_anlage_erlaubt(mietvertrag_id, periode: date) -> None:
+    """Guard (Anlage): Fuer einen Monat im Zeitraum einer verbuchten/versendeten BK-Abrechnung des Vertrags darf keine neue Vorauszahlung (BA 016) gestellt werden
+    (``ValidationError``, REST 400). Aufruf bei neuen Sollstellungen mit Nebenkosten (Mietlauf) und Saldovortraegen mit Nebenkosten-Anteil."""
+    treffer = _verbuchte_abrechnung_zum_monat(mietvertrag_id, periode)
+    if treffer is not None:
+        raise ValidationError(
+            f'Für {periode:%m/%Y} kann keine Vorauszahlung mehr gestellt werden: die BK-Abrechnung {_zeitraum_text(treffer)} ist verbucht und enthält diesen Monat. '
+            'Eine Korrektur erfolgt nur über eine neue Version der Abrechnung.'
+        )

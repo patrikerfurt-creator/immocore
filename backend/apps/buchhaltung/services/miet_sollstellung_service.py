@@ -418,6 +418,11 @@ def plane_miet_sollstellung(mietvertrag, periode: date) -> MietSollstellungPlan:
             '— es wird nichts angelegt.'
         )
 
+    if any(pos.ba_nr == BA_NKVZ for pos in berechnung.positionen):
+        # Guard (6c-2): fuer einen Monat im Zeitraum einer verbuchten BK-Abrechnung wird keine Vorauszahlung mehr gestellt (sie steckt im Ergebnis).
+        from apps.buchhaltung.services.bk_verbuchung_service import pruefe_vz_anlage_erlaubt
+        pruefe_vz_anlage_erlaubt(mietvertrag.pk, periode)
+
     aufgeloest = []
     for pos in berechnung.positionen:
         ba = Buchungsart.objects.filter(nr=pos.ba_nr).first()
@@ -485,6 +490,15 @@ def _buchungen_zur_sollstellung(ss, plan: MietSollstellungPlan, user) -> list:
     return buchungen
 
 
+def _sperre_objekt_des_vertrags(mietvertrag_id) -> None:
+    """Sperrt die Objektzeile des Vertrags (FOR NO KEY UPDATE; kollidiert nicht mit den Fremdschluessel-Pruefungen paralleler Buchungen)."""
+    from apps.objekte.models import Objekt
+    from apps.personen.models import Mietvertrag
+
+    objekt_id = Mietvertrag.objects.values_list('einheit__objekt_id', flat=True).get(pk=mietvertrag_id)
+    Objekt.objects.select_for_update(no_key=True).get(pk=objekt_id)
+
+
 @transaction.atomic
 def legt_miet_sollstellung_an(mietvertrag, periode: date, user=None, lauf=None):
     """Legt die Miet-Sollstellung (Kopf + Positionen [+ Buchungen]) fuer einen Vertrag und Monat an.
@@ -509,6 +523,10 @@ def legt_miet_sollstellung_an(mietvertrag, periode: date, user=None, lauf=None):
     if user is None:
         raise ValidationError('Für die Sollstellung ist ein Benutzer (Ersteller) erforderlich.')
 
+    # Objektzeile (FOR NO KEY UPDATE) ZUERST (6c-2): gleiche Sperrrichtung wie die Zahlung und das Verbuchen der BK-Abrechnung (Objekt -> Personenkonto ->
+    # Sollstellungen); so prueft der Vorauszahlungs-Guard (``pruefe_vz_anlage_erlaubt``) nie gegen ein gleichzeitig laufendes Verbuchen. Der Mietlauf
+    # haelt vorher nur die Lauf-Zeile; das Verbuchen sperrt den Lauf nie (keine Gegenrichtung).
+    _sperre_objekt_des_vertrags(mietvertrag.pk)
     # Zeilensperre auf dem Vertrag: serialisiert parallele Anlagen und liefert den frischen Stand. FOR NO KEY UPDATE (Stufe 4f-8b):
     # ein volles FOR UPDATE blockiert die Fremdschluessel-Zugriffe (FOR KEY SHARE) einer parallelen Zahlung auf den Vertrag, waehrend
     # diese Anlage ihrerseits auf das von der Zahlung gesperrte Personenkonto wartet -> Deadlock (im Mehr-Thread-Test nachgewiesen).
@@ -682,6 +700,97 @@ def lege_nebenforderung_an(mietvertrag, typ: str, betrag, datum: date, user, *, 
 
 
 # ---------------------------------------------------------------------------
+# Nachzahlung aus der BK-Abrechnung (Stufe 6c-2) - nur ueber ``bk_verbuchung_service.verbuche_abrechnung``
+# ---------------------------------------------------------------------------
+
+BA_BK_NACHZAHLUNG = '017'
+BA_BK_ERSTATTUNG = '018'
+
+
+def bk_buchungstext(art: str, abrechnung, vertragsnr: str = '') -> str:
+    """Text von Nachzahlung ('Nachzahlung') bzw. Erstattung ('Erstattung') einer BK-Abrechnung: ``<art> BK-Abrechnung TT.MM.JJJJ–TT.MM.JJJJ <Vertragsnr>``;
+    eine Korrekturversion (ab Version 2) bekommt den Vorsatz ``Korrektur v<n>: ``."""
+    vorsatz = f'Korrektur v{abrechnung.version}: ' if abrechnung.ersetzt_id is not None else ''
+    return f'{vorsatz}{art} BK-Abrechnung {abrechnung.zeitraum_von:%d.%m.%Y}–{abrechnung.zeitraum_bis:%d.%m.%Y} {vertragsnr}'.strip()
+
+
+def _buchungen_zur_bk_nachzahlung(ss, ba, erloeskonto, ust_konto, wj, personenkonto, abrechnung, mieterabrechnung, datum: date, user) -> list:
+    """Soll-Methode: Erloes (netto) und, bei USt-Option, eine eigene USt-Buchung - beide "Personenkonto an Konto", Buchungs- und Belegdatum = ``datum``."""
+    from apps.buchhaltung.models import Buchung
+
+    text = bk_buchungstext('Nachzahlung', abrechnung, mieterabrechnung.mietvertrag.vertragsnummer)
+    if ss.umsatzsteuer_option:
+        kz, satz = 'ust_pflichtig', ss.ust_satz
+    else:
+        kz, satz = 'ust_frei_4_12', None
+
+    def buche(betrag, haben_konto, buchungstext):
+        return Buchung.objects.create(
+            objekt=ss.objekt, buchungsart=ba, betrag=betrag, soll_konto=None, haben_konto=haben_konto, personenkonto=personenkonto,
+            belegnr=ss.opos_nr, buchungsdatum=datum, belegdatum=datum, buchungstext=buchungstext, wirtschaftsjahr=wj,
+            status='festgeschrieben', erstellt_von=user, miet_sollstellung=ss, steuer_kz=kz, ust_satz=satz,
+        )
+
+    buchungen = []
+    if ss.summe_netto > 0:                                            # Betrag 0,00 wird nie gebucht
+        buchungen.append(buche(ss.summe_netto, erloeskonto, text))
+    if ss.umsatzsteuer_option and ss.summe_ust > 0:
+        buchungen.append(buche(ss.summe_ust, ust_konto, f'{text} — USt {_satz_text(ss.ust_satz)} %'))
+    return buchungen
+
+
+@transaction.atomic
+def lege_bk_nachzahlung_an(mieterabrechnung, abrechnung, datum: date, faellig_am: date, personenkonto, wj, user, *, erloeskonto, ust_konto=None):
+    """Legt die Nachzahlung einer BK-Abrechnung als ``MietSollstellung(typ='bk_abrechnung')`` an (INTERN, kein REST; Aufrufer: ``verbuche_abrechnung``).
+
+    Betraege sind ``mieterabrechnung.buchung_*`` (Nachzahlung: Brutto > 0; Netto/USt der Differenz, bei steuerfreiem Vertrag USt 0). ``datum`` (Abrechnungsdatum)
+    ist Perioden-Monatserster, ``leistung_von = leistung_bis`` und Buchungsdatum; ``faellig_am`` = Abrechnungsdatum + ``bk_faelligkeit_tage``. Keine Monatswerte,
+    kein Lauf. Genau eine Position (BA 017, ``erloeskonto`` 41610, ``ust_konto`` 1776 nur bei USt-Option). Snapshots (Option, Satz, Methode) stammen aus der
+    Mieterabrechnung. Soll-Methode: Buchungen "Personenkonto an 41610" (netto) und "Personenkonto an 1776" (USt, nur wenn > 0) zu ``datum`` mit Beleg = OPOS-Nr.;
+    Ist-Methode: keine Hauptbuchung (Erloes/USt bei der Zahlung, ``_buche_ist_zuordnung``). ``personenkonto`` und ``wj`` (Wirtschaftsjahr von ``datum``) liefert
+    der Aufrufer (Personenkonto bereits gesperrt). Schutz vor Aufrufen an ``verbuche_abrechnung`` vorbei: ``pruefe_schreibaufruf`` (Schalter, Zugehoerigkeit,
+    Status 'geprueft'). Rueckgabe: die ``MietSollstellung``.
+    """
+    from apps.buchhaltung.models import Buchungsart, MietSollstellung, MietSollstellungPosition
+    from apps.buchhaltung.services.opos_nr_service import naechste_opos_nr
+
+    from apps.buchhaltung.services.bk_verbuchung_service import pruefe_schreibaufruf
+
+    m = mieterabrechnung
+    pruefe_schreibaufruf(m, abrechnung)
+    netto, ust, brutto = m.buchung_netto, m.buchung_ust, m.buchung_brutto
+    if brutto <= 0:
+        raise ValidationError('Eine BK-Nachzahlung braucht einen positiven Betrag.')
+    if personenkonto is None or personenkonto.mietvertrag_id != m.mietvertrag_id:
+        raise ValidationError('Das Mieterkonto gehört nicht zum Mietvertrag der Abrechnung.')
+    if erloeskonto is None or (m.umsatzsteuer_option and ust_konto is None):
+        raise ValidationError('Erlös- bzw. Umsatzsteuerkonto fehlen für die BK-Nachzahlung.')
+    if not m.umsatzsteuer_option and ust != 0:
+        raise ValidationError('Ein steuerfreier Vertrag hat keine Umsatzsteuer (§ 14c UStG).')
+    ba = Buchungsart.objects.filter(nr=BA_BK_NACHZAHLUNG).first()
+    if ba is None:
+        raise ValidationError(f'Buchungsart {BA_BK_NACHZAHLUNG} fehlt (Migration 0091 nicht gelaufen?).')
+    objekt = abrechnung.objekt
+    periode = datum.replace(day=1)
+    ss = MietSollstellung.objects.create(
+        objekt=objekt, mietvertrag=m.mietvertrag, personenkonto=personenkonto, lauf=None, typ=TYP_BK_ABRECHNUNG, periode=periode,
+        leistung_von=datum, leistung_bis=datum, tage_anteil=0, tage_monat=monatsende(periode).day,
+        faellig_am=faellig_am, opos_nr=naechste_opos_nr(objekt),
+        umsatzsteuer_option=m.umsatzsteuer_option, ust_satz=m.ust_satz if m.umsatzsteuer_option else Decimal('0.00'),
+        objekt_ust_pflichtig=objekt.umsatzsteuer_pflichtig, versteuerung_objekt=objekt.versteuerung, buchungsmethode=m.buchungsmethode,
+        kaltmiete_monat=Decimal('0.00'), nk_monat=Decimal('0.00'),
+        summe_netto=netto, summe_ust=ust, summe_brutto=brutto, ist_betrag=Decimal('0.00'), status_cached='offen', erstellt_von=user,
+    )
+    MietSollstellungPosition.objects.create(
+        sollstellung=ss, ba=ba, erloeskonto=erloeskonto, ust_konto=ust_konto if m.umsatzsteuer_option else None,
+        netto=netto, ust_satz=m.ust_satz if m.umsatzsteuer_option else None, ust_betrag=ust, brutto=brutto,
+    )
+    if ss.buchungsmethode == 'soll':
+        _buchungen_zur_bk_nachzahlung(ss, ba, erloeskonto, ust_konto, wj, personenkonto, abrechnung, m, datum, user)
+    return ss
+
+
+# ---------------------------------------------------------------------------
 # Storno
 # ---------------------------------------------------------------------------
 
@@ -784,7 +893,13 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenfor
     # Sperrreihenfolge (Stufe 4f-8b, per Mehr-Thread-Test belegt): Personenkonto VOR der Sollstellung wie in ``erfasse_miet_zahlung``.
     # Sonst haelt der Storno die Sollstellung und wartet beim Schreiben der Gegenbuchungen (Fremdschluessel) auf das Personenkonto,
     # das eine parallele Zahlung haelt, waehrend diese auf die Sollstellung wartet -> Deadlock.
-    pk_id = MietSollstellung.objects.values_list('personenkonto_id', flat=True).get(pk=sollstellung.pk)
+    pk_id, typ = MietSollstellung.objects.values_list('personenkonto_id', 'typ').get(pk=sollstellung.pk)
+    if typ in (TYP_MIETE, TYP_SALDOVORTRAG):
+        # Objekt (no_key) VOR dem Personenkonto (6c-2): der Vorauszahlungs-Guard unten prueft nie gegen ein gleichzeitig laufendes Verbuchen der BK-Abrechnung
+        # (Objekt -> Abrechnung -> Personenkonten). Nebenforderungen und BK-Nachzahlungen haben keine 016-Position und sind oft von Aufrufern gerufen, die
+        # schon das Personenkonto halten (Mahnung/Verzugszins/Rücklastschriftgebühr): fuer sie KEINE Objektsperre (waere die falsche Richtung -> Deadlock).
+        from apps.buchhaltung.services.miet_zahlung_service import _sperre_objekt_vor_personenkonto
+        _sperre_objekt_vor_personenkonto(pk_id)
     Personenkonto.objects.select_for_update(of=('self',)).get(pk=pk_id)
     ss = MietSollstellung.objects.select_for_update().get(pk=sollstellung.pk)
     if ss.storniert_am is not None:
@@ -800,6 +915,9 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenfor
         )
     if ss.typ in (TYP_MIETE, TYP_BK_ABRECHNUNG):
         _pruefe_keine_aktive_mahnung(ss)
+    if not bk_erlaubt:
+        from apps.buchhaltung.services.bk_verbuchung_service import pruefe_vz_storno_erlaubt
+        pruefe_vz_storno_erlaubt(ss)
     if ss.ist_betrag != 0:
         raise ValidationError(
             f'Die Sollstellung kann nicht storniert werden — es sind bereits {ss.ist_betrag} € '

@@ -46,19 +46,25 @@ class BKNutzungsabschnittSerializer(serializers.ModelSerializer):
 class BKAbrechnungListeSerializer(serializers.ModelSerializer):
     objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True)
     aenderbar = serializers.SerializerMethodField()
+    ersetzt_durch = serializers.SerializerMethodField()
 
     class Meta:
         model = MietBKAbrechnung
         fields = [
-            'id', 'objekt', 'objekt_bezeichnung', 'wirtschaftsjahr', 'zeitraum_von', 'zeitraum_bis', 'version', 'ersetzt', 'status', 'abrechnungsdatum',
-            'frist_bis', 'frist_ausnahme_begruendung', 'kostenbasis_hash', 'vorschau_hash', 'summe_kosten', 'summe_umgelegt',
-            'summe_vermieteranteil', 'summe_nicht_umlagefaehig', 'aenderbar', 'erstellt_von', 'erstellt_am', 'berechnet_am', 'geprueft_am',
-            'verbucht_am', 'versendet_am', 'storniert_am', 'storno_grund',
+            'id', 'objekt', 'objekt_bezeichnung', 'wirtschaftsjahr', 'zeitraum_von', 'zeitraum_bis', 'version', 'ersetzt', 'ersetzt_durch', 'status',
+            'abrechnungsdatum', 'frist_bis', 'frist_ausnahme_begruendung', 'frist_ausnahme_von', 'frist_ausnahme_am', 'kostenbasis_hash', 'vorschau_hash',
+            'summe_kosten', 'summe_umgelegt', 'summe_vermieteranteil', 'summe_nicht_umlagefaehig', 'aenderbar', 'erstellt_von', 'erstellt_am',
+            'berechnet_am', 'geprueft_am', 'verbucht_von', 'verbucht_am', 'versendet_am', 'storniert_von', 'storniert_am', 'storno_grund',
         ]
         read_only_fields = fields
 
     def get_aenderbar(self, obj):
         return obj.status not in service.STATUS_FEST
+
+    def get_ersetzt_durch(self, obj):
+        """ID der Folgeversion (hoechstens eine, ``uniq_miet_bk_abr_ersetzt``) oder None."""
+        nachfolger = next(iter(obj.ersetzt_durch.all()), None)
+        return nachfolger.pk if nachfolger is not None else None
 
 
 class BKMieterpositionSerializer(serializers.ModelSerializer):
@@ -78,6 +84,9 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
     einheit_nr = serializers.CharField(source='mietvertrag.einheit.einheit_nr', read_only=True)
     richtung = serializers.CharField(read_only=True, allow_null=True)
     positionen = BKMieterpositionSerializer(many=True, read_only=True)
+    sollstellung = serializers.SerializerMethodField()
+    gutschrift = serializers.SerializerMethodField()
+    buchungsstatus = serializers.CharField(read_only=True)
 
     class Meta:
         model = MietBKMieterabrechnung
@@ -86,9 +95,18 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
             'ust_satz', 'buchungsmethode', 'mietverhaeltnis_art', 'kosten_netto', 'kosten_ust', 'kosten_brutto', 'vz_soll_netto', 'vz_soll_ust',
             'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
             'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust', 'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto',
-            'richtung', 'positionen',
+            'richtung', 'sollstellung', 'gutschrift', 'buchungsstatus', 'positionen',
         ]
         read_only_fields = fields
+
+    def get_sollstellung(self, obj):
+        ss = obj.sollstellung if obj.sollstellung_id is not None else None
+        return None if ss is None else {'id': ss.pk, 'opos_nr': ss.opos_nr, 'status': ss.status, 'faellig_am': ss.faellig_am, 'summe_brutto': ss.summe_brutto,
+                                        'ist_betrag': ss.ist_betrag}
+
+    def get_gutschrift(self, obj):
+        z = obj.gutschrift if obj.gutschrift_id is not None else None
+        return None if z is None else {'id': z.pk, 'betrag': z.betrag, 'guthaben': z.guthaben, 'status': z.status, 'zahlungsdatum': z.zahlungsdatum}
 
 
 class BKAbrechnungDetailSerializer(BKAbrechnungListeSerializer):
@@ -162,3 +180,11 @@ class BKAltsystemVorauszahlungSerializer(serializers.Serializer):
     netto = serializers.DecimalField(max_digits=14, decimal_places=2)
     ust = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, default=0)
     begruendung = serializers.CharField(allow_blank=True, required=False, default='')
+
+
+class BKVerbuchenSerializer(serializers.Serializer):
+    """Verbuchen: ``vorschau_hash`` (Pflicht, die Pruefsumme der geprueften Abrechnung), optional Abrechnungsdatum (Default heute) und - nur fuer einen
+    Superuser, mindestens 10 Zeichen - die Begruendung einer Ausnahme von der Abrechnungsfrist. Alle Fachregeln prueft der Service."""
+    vorschau_hash = serializers.CharField(min_length=64, max_length=64)
+    abrechnungsdatum = serializers.DateField(required=False, allow_null=True, default=None)
+    frist_ausnahme_begruendung = serializers.CharField(required=False, allow_blank=True, default='', max_length=2000)

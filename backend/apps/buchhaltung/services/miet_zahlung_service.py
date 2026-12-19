@@ -75,10 +75,13 @@ MSG_ZAHLUNG_NUR_UEBER_KAUTION = (
 )
 TILGUNGSSTUFE_HAUPTFORDERUNG = 'hauptforderung'
 TILGUNGSSTUFE_RANG = {'kosten': 0, 'zinsen': 1, 'hauptforderung': 2}
+# Innerhalb der Stufe 'hauptforderung': laufende Miete und Saldovortrag vor der BK-Nachzahlung (6c-2, Annahme N23; der Mieter kann ausdruecklich anders waehlen).
+TYP_RANG = {'miete': 0, 'saldovortrag': 0, 'bk_abrechnung': 1}
 # § 367 Abs. 1 BGB: Kosten -> Zinsen -> Hauptforderung. Stufe je MietSollstellung.typ (Design 4d, M1).
 TILGUNGSSTUFE_JE_TYP = {
     'miete': TILGUNGSSTUFE_HAUPTFORDERUNG,
     'saldovortrag': TILGUNGSSTUFE_HAUPTFORDERUNG,     # Altbestand (4f-4a, Entscheidung D3): wie Miete, aelteste zuerst
+    'bk_abrechnung': TILGUNGSSTUFE_HAUPTFORDERUNG,    # Nachzahlung BK-Abrechnung (6c-2): Hauptforderung, aber NACH Miete/Saldovortrag (Typrang)
     'mahngebuehr': 'kosten',
     'ruecklastschriftgebuehr': 'kosten',
     'verzugszinsen': 'zinsen',
@@ -309,10 +312,11 @@ def _sollstellung_sortierung(ss, stichtag: date) -> tuple:
     """Faellige (faellig_am <= Stichtag) vor nicht faelligen, dann Kosten -> Zinsen -> Hauptforderung
     (§ 367 Abs. 1 BGB), dann aelteste zuerst (§ 366 Abs. 2 BGB).
 
-    Solange nur typ 'miete' existiert, ist der Rang fuer alle gleich: Reihenfolge wie in Stufe 4a.
+    Innerhalb einer Stufe zaehlt der Typrang (``TYP_RANG``: Miete/Saldovortrag vor BK-Nachzahlung); ohne BK-Nachzahlung ist er fuer alle gleich
+    (Reihenfolge wie in Stufe 4a).
     """
     return (
-        0 if ss.faellig_am <= stichtag else 1, TILGUNGSSTUFE_RANG[tilgungsstufe_von(ss)],
+        0 if ss.faellig_am <= stichtag else 1, TILGUNGSSTUFE_RANG[tilgungsstufe_von(ss)], TYP_RANG.get(ss.typ, 0),
         ss.faellig_am, ss.periode, ss.opos_nr, str(ss.id),
     )
 
@@ -468,6 +472,17 @@ def _buche_ist_zuordnung(zahlung, ss, pos, netto_teil: Decimal, ust_teil: Decima
             )
         kz, satz = STEUER_KZ_NICHT_STEUERBAR, None
         text = f'Zahlung {ss_service.nebenforderung_text(ss.typ, ss.faellig_am, vertragsnr)}'
+    elif ss.typ == ss_service.TYP_BK_ABRECHNUNG:
+        # Nachzahlung BK-Abrechnung (6c-2, Ist-Methode): Erloes 41610 netto + USt 1776 erst jetzt, im Zahlungsmonat; Satz der Position (wie eine laufende Miete).
+        text = f'Zahlung BK-Abrechnung {ss.leistung_von:%d.%m.%Y} {vertragsnr}'.strip()
+        if ss.umsatzsteuer_option:
+            kz, satz = 'ust_pflichtig', pos.ust_satz
+        else:
+            if ust_teil > 0:
+                raise ValidationError(
+                    f'Inkonsistente BK-Nachzahlung {ss.opos_nr}: ein USt-Anteil ist nicht zulässig.'
+                )
+            kz, satz = 'ust_frei_4_12', None
     elif ss_service.ist_saldovortrag(ss):
         # Saldovortrag: Text mit Stichtag statt Periode. Steuerpflichtiger Vortrag (4f-5a, Ist-Methode, 'bei_zahlung'):
         # die USt entsteht erst jetzt, im Zahlungsmonat, mit dem Satz der Position (wie eine laufende Miete).
@@ -724,6 +739,67 @@ def erfasse_miet_zahlung(
         zahlung.save(update_fields=['betrag_zugeordnet'])
     if ku is not None:
         _verbuche_kontoumsatz(ku, kopf, user)
+    return zahlung
+
+
+# ---------------------------------------------------------------------------
+# Gutschrift aus der BK-Abrechnung (Stufe 6c-2) - nur ueber ``bk_verbuchung_service.verbuche_abrechnung``
+# ---------------------------------------------------------------------------
+
+BA_BK_ERSTATTUNG = ss_service.BA_BK_ERSTATTUNG
+ERLOESKONTO_BK = '41610'
+
+
+@transaction.atomic
+def lege_bk_gutschrift_an(mieterabrechnung, abrechnung, datum: date, personenkonto, wj, user):
+    """Legt die Erstattung einer BK-Abrechnung als Gutschrift an: ``MietZahlung(quelle='bk_erstattung')`` samt Hauptbuch (INTERN; Aufrufer ``verbuche_abrechnung``).
+
+    Betraege: ``mieterabrechnung.buchung_*`` (Erstattung: Brutto < 0). ``MietZahlung.betrag`` = Brutto (|buchung_brutto|, das Guthaben des Mieters), ohne
+    Kontoumsatz/Lastschrift/Mandat; ``zahlungsdatum`` = ``datum``. Beide Methoden buchen die Gutschrift sofort (Annahme Q52): Kopfbuchung Soll 41610 / Haben
+    Personenkonto (BA 018, Betrag = NETTO, Beleg ``MZ-JJJJ-NNNNNN``) und bei USt-Option die Teilbuchung Soll 1776 / Haben Personenkonto (USt, ``parent_buchung`` =
+    Kopf, nur wenn > 0). Steuerfrei: Kopf Soll 41610 / Haben Personenkonto ueber den Bruttobetrag (``ust_frei_4_12``). Steuerpflichtig ist die Kopfbuchung
+    (netto) also KLEINER als ``MietZahlung.betrag`` (brutto): wer den Gutschriftsbetrag braucht, liest ``MietZahlung.betrag``, nie ``buchung.betrag``.
+    Keine automatische Verrechnung (N11): das Guthaben bleibt, bis der Mieter es verrechnet. Konten strikt im Wirtschaftsjahr ``wj`` von ``datum``.
+    Rueckgabe: die ``MietZahlung``.
+    """
+    from apps.buchhaltung.models import Buchung, MietZahlung
+    from apps.buchhaltung.services.bk_verbuchung_service import pruefe_schreibaufruf
+    from apps.buchhaltung.services.zahlungsbeleg_service import naechste_zahlungsbelegnr
+
+    m = mieterabrechnung
+    pruefe_schreibaufruf(m, abrechnung)                   # nie an ``verbuche_abrechnung`` vorbei (Schalter, Zugehoerigkeit, Status 'geprueft')
+    brutto, netto, ust = -m.buchung_brutto, -m.buchung_netto, -m.buchung_ust
+    if brutto <= 0 or netto <= 0:
+        raise ValidationError('Eine BK-Gutschrift braucht einen negativen Abrechnungsbetrag (Erstattung) mit Nettobetrag.')
+    if personenkonto is None or personenkonto.mietvertrag_id != m.mietvertrag_id:
+        raise ValidationError('Das Mieterkonto gehört nicht zum Mietvertrag der Abrechnung.')
+    if not m.umsatzsteuer_option and ust != 0:
+        raise ValidationError('Ein steuerfreier Vertrag hat keine Umsatzsteuer (§ 14c UStG).')
+    objekt = abrechnung.objekt
+    erloes = _konto_strikt(wj, ERLOESKONTO_BK, 'Erlöse BK-Abrechnung')
+    ust_konto = _konto_strikt(wj, KONTO_UST, 'Umsatzsteuer (Verbindlichkeit)') if ust > 0 else None
+    ba = _buchungsart(BA_BK_ERSTATTUNG)
+    kz, satz = ('ust_pflichtig', m.ust_satz) if m.umsatzsteuer_option else ('ust_frei_4_12', None)
+    text = ss_service.bk_buchungstext('Erstattung', abrechnung, m.mietvertrag.vertragsnummer)
+    belegnr = naechste_zahlungsbelegnr(objekt, datum.year)
+    kopf = Buchung.objects.create(
+        objekt=objekt, buchungsart=ba, betrag=netto, soll_konto=erloes, haben_konto=None, personenkonto=personenkonto,
+        belegnr=belegnr, buchungsdatum=datum, belegdatum=datum, buchungstext=text, wirtschaftsjahr=wj,
+        status='festgeschrieben', erstellt_von=user, steuer_kz=kz, ust_satz=satz,
+    )
+    zahlung = MietZahlung.objects.create(
+        objekt=objekt, personenkonto=personenkonto, mietvertrag=m.mietvertrag, buchung=kopf, betrag=brutto, zahlungsdatum=datum,
+        quelle='bk_erstattung', betrag_zugeordnet=_NULL, status='aktiv', erstellt_von=user,
+    )
+    kopf.miet_zahlung = zahlung
+    kopf.save(update_fields=['miet_zahlung'])
+    if ust > 0:
+        Buchung.objects.create(
+            objekt=objekt, buchungsart=ba, betrag=ust, soll_konto=ust_konto, haben_konto=None, personenkonto=personenkonto,
+            parent_buchung=kopf, miet_zahlung=zahlung, belegnr=belegnr, buchungsdatum=datum, belegdatum=datum,
+            buchungstext=f'{text} — USt {_satz_text(m.ust_satz)} %', wirtschaftsjahr=wj, status='festgeschrieben', erstellt_von=user,
+            steuer_kz=kz, ust_satz=satz,
+        )
     return zahlung
 
 

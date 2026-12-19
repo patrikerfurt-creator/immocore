@@ -9,6 +9,8 @@ from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection
 from django.db.models import QuerySet
+from unittest import mock
+
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 
@@ -34,6 +36,7 @@ class SchalterTest(SimpleTestCase):
         self.assertEqual(verbuchung.schalterstand(), {'aktiv': False, 'ust_aktiv': False})
 
     @override_settings(MIET_BK_ABRECHNUNG_AKTIV=True)
+    @mock.patch.object(verbuchung, '_FOLGESTELLEN_6C4_FERTIG', True)             # seit 6c-2: harte Code-Sperre bis 6c-4 (siehe test_bk_verbuchen_status)
     def test_nur_aktiv(self):
         self.assertEqual((verbuchung.bk_aktiv(), verbuchung.bk_ust_aktiv()), (True, False))
         verbuchung.pruefe_bk_aktiv()
@@ -42,6 +45,7 @@ class SchalterTest(SimpleTestCase):
         self.assertEqual(ctx.exception.fehlercode, 'ust_schalter_aus')
 
     @override_settings(MIET_BK_ABRECHNUNG_AKTIV=True, MIET_BK_ABRECHNUNG_UST_AKTIV=True)
+    @mock.patch.object(verbuchung, '_FOLGESTELLEN_6C4_FERTIG', True)
     def test_beide_an(self):
         self.assertEqual(verbuchung.schalterstand(), {'aktiv': True, 'ust_aktiv': True})
         verbuchung.pruefe_bk_aktiv()

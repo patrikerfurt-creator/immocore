@@ -464,6 +464,10 @@ def plane_miet_saldovortrag(mietvertrag, stichtag, betrag_miete, betrag_nk=0, us
     betrag_nk = _betrag(betrag_nk, 'betrag_nk')
     if betrag_miete + betrag_nk <= 0:
         raise ValidationError('Die Summe aus Miete und Nebenkosten muss größer als 0 sein.')
+    if betrag_nk > 0:
+        # Guard (6c-2): der Nebenkosten-Anteil zaehlt als Vorauszahlung; im Zeitraum einer verbuchten BK-Abrechnung des Vertrags gibt es keine neue.
+        from apps.buchhaltung.services.bk_verbuchung_service import pruefe_vz_anlage_erlaubt
+        pruefe_vz_anlage_erlaubt(mietvertrag.pk, stichtag)
 
     satz, aufteilung, warnungen, behandlung = None, None, [], ''
     if mietvertrag.umsatzsteuer_option:

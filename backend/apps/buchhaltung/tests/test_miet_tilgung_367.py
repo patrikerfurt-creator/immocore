@@ -238,8 +238,8 @@ class Regression4aTest(NfIstBasis):
         ss = self.sollstellung(FEB)
         self.assertEqual(zahlung_service.tilgungsstufe_von(ss), 'hauptforderung')
         schluessel = zahlung_service._sollstellung_sortierung(ss, date(2027, 2, 15))
-        self.assertEqual(schluessel[:2], (0, 2))
-        self.assertEqual(schluessel[2:], self.alter_schluessel(ss, date(2027, 2, 15))[1:])
+        self.assertEqual(schluessel[:3], (0, 2, 0))             # seit 6c-2: Typrang (Miete 0, BK-Nachzahlung 1) zwischen Stufe und Faelligkeit
+        self.assertEqual(schluessel[3:], self.alter_schluessel(ss, date(2027, 2, 15))[1:])
 
     def test_tr1_zahlung_tilgt_aelteste_zuerst_wie_bisher_und_stufe_hauptforderung(self):
         feb, maerz = self.sollstellung(FEB), self.sollstellung(MAERZ)

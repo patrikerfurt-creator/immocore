@@ -141,9 +141,7 @@ class TypfilterTest(KautionBasis):
     def test_bekannte_typen_sind_genau_die_der_tilgungsstufen(self):
         """Verhaltensneutral: jeder Typ aus TYP_CHOICES ist in TILGUNGSSTUFE_JE_TYP (sonst wuerde der Filter ihn verbergen)."""
         typen = {kuerzel for kuerzel, _ in MietSollstellung.TYP_CHOICES}
-        # 'bk_abrechnung' (6c-1) ist als Typ bekannt, die Tilgung (TILGUNGSSTUFE_JE_TYP, Typrang) folgt mit der Verbuchung in 6c-2;
-        # bis dahin gibt es keine BK-Nachzahlung und die Tilgung ignorierte sie wie jeden unbekannten Typ.
-        self.assertEqual(typen - {'bk_abrechnung'}, set(TILGUNGSSTUFE_JE_TYP))
+        self.assertEqual(typen, set(TILGUNGSSTUFE_JE_TYP))              # seit 6c-2 auch 'bk_abrechnung' (Hauptforderung, Typrang nach der Miete)
         # Die uebrigen Typen haengen an Constraints (Mahnung, Zahlung); ihr Verhalten decken die bestehenden Tilgungs-/OP-Tests ab.
         self.assertEqual({ss.pk for ss in _sperre_sollstellungen(self.mv.pk)}, {self.ss_bekannt.pk})
         self.assertEqual(self.ss_bekannt.typ, 'miete')

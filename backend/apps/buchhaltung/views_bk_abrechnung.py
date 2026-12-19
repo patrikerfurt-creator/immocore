@@ -1,5 +1,5 @@
 """
-BK-Abrechnung Mieter ZH/SEV (Phase 6b-1) - REST, duenner Layer ueber ``services/bk_abrechnung_service``. KEINE eigene Fachlogik. Bucht nichts.
+BK-Abrechnung Mieter ZH/SEV (Phase 6b-1/6c-2) - REST, duenner Layer ueber ``services/bk_abrechnung_service``/``bk_verbuchung_service``. KEINE eigene Fachlogik.
 
 GET    /objekte/<id>/bk-abrechnungen/              Abrechnungen des Objekts
 POST   /objekte/<id>/bk-abrechnungen/              anlegen {zeitraum_von?, zeitraum_bis?, wirtschaftsjahr?} (201; Monatserster bis Monatsletzter; 409 bei aktiver Abrechnung)
@@ -17,12 +17,20 @@ POST   /bk/abrechnungen/<id>/pruefung-zuruecknehmen/   geprueft -> berechnet
 POST   /bk/abrechnungen/<id>/zuruecksetzen/        berechnet|geprueft -> entwurf (verwirft die Mieterabrechnungen; Weg aus der Vertragssperre; 409 sonst)
 POST   /bk/abrechnungen/<id>/kostenpositionen/<position_id>/externe-verteilung/   Messdienst-Betraege je Vertrag {verteilung, begruendung}
 POST   /bk/abrechnungen/<id>/altsystem-vorauszahlung/  {mietvertrag, netto, ust, begruendung}
+GET    /bk/abrechnungen/<id>/verbuchungsvorschau/  Buchungszeilen je Mieter, Hindernisse, Warnungen, Schalterstand (?abrechnungsdatum=JJJJ-MM-TT; nur lesend, immer erlaubt)
+POST   /bk/abrechnungen/<id>/verbuchen/            geprueft -> verbucht {vorschau_hash, abrechnungsdatum?, frist_ausnahme_begruendung?} (6c-2: Sollstellung/Gutschrift je Mieter;
+                                                   400 Hindernisse, 403 Fristausnahme ohne Superuser, 409 schalter_aus|ust_schalter_aus|status|veraltet|kosten_veraltet|
+                                                   kosten_nicht_ermittelt|vorversion_inaktiv; idempotent bei gleicher Pruefsumme)
 
 Fehler: 400 (Validierung; Hindernisse beim Berechnen mit ``hindernisse``-Liste), 404, 409 (aktive Abrechnung vorhanden, Abrechnung ab 'verbucht'
 gesperrt, falscher Status, veraltete Zahlen beim Pruefen; bei veralteten/nie ermittelten Kosten zusaetzlich ``code`` = kosten_veraltet|kosten_nicht_ermittelt). Berechtigung wie bei
-Mietkaution/BK-Stammdaten: nur ``IsAuthenticated``. Berechnen/Entwurf laufen immer (kein Schalter); NICHTS hier bucht.
+Mietkaution/BK-Stammdaten: nur ``IsAuthenticated``. Berechnen/Entwurf/Vorschau laufen immer (kein Schalter); NUR ``verbuchen`` bucht (hinter den Schaltern MIET_BK_ABRECHNUNG_AKTIV/_UST_AKTIV).
 """
+from datetime import date
+
+from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError as DjVE
+from django.db.models import Prefetch
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -31,13 +39,14 @@ from rest_framework.views import APIView
 
 from apps.objekte.models import Objekt
 
-from .models import MietBKAbrechnung
+from .models import MietBKAbrechnung, MietBKMieterabrechnung
 from .serializers_bk_abrechnung import (
     BKAbrechnungAnlegenSerializer, BKAbrechnungDetailSerializer, BKAbrechnungListeSerializer, BKAltsystemVorauszahlungSerializer,
-    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer,
+    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKVerbuchenSerializer,
 )
 from .services import bk_abrechnung_service as service
 from .services import bk_berechnung_service as berechnung
+from .services import bk_verbuchung_service as verbuchung
 from .services import bk_vorauszahlung_service as vorauszahlung
 from .views import _miet_fehlertext, _miet_uuid
 
@@ -60,8 +69,10 @@ def _detail(abrechnung, http_status=status.HTTP_200_OK):
 
 def _abrechnungen():
     return MietBKAbrechnung.objects.select_related('objekt', 'wirtschaftsjahr').prefetch_related(
-        'kostenpositionen__kostenart', 'nutzungsabschnitte__einheit', 'nutzungsabschnitte__mietvertrag__mieter',
-        'mieterabrechnungen__positionen__kostenposition', 'mieterabrechnungen__mietvertrag__mieter', 'mieterabrechnungen__mietvertrag__einheit',
+        'kostenpositionen__kostenart', 'nutzungsabschnitte__einheit', 'nutzungsabschnitte__mietvertrag__mieter', 'ersetzt_durch',
+        Prefetch('mieterabrechnungen', queryset=MietBKMieterabrechnung.objects.select_related(
+            'abrechnung', 'sollstellung', 'gutschrift', 'mietvertrag__mieter', 'mietvertrag__einheit',
+        ).prefetch_related('positionen__kostenposition')),
     )
 
 
@@ -193,6 +204,37 @@ class BKAbrechnungViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         abrechnung = self.get_object()
         try:
             berechnung.pruefe_abrechnung(abrechnung, request.user)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung)
+
+    @action(detail=True, methods=['get'], url_path='verbuchungsvorschau')
+    def verbuchungsvorschau(self, request, pk=None):
+        """Buchungszeilen je Mieter, Hindernisse, Warnungen und Schalterstand (nur lesend, in jedem Status und unabhaengig von den Schaltern).
+        Query ``abrechnungsdatum`` (JJJJ-MM-TT, Default heute)."""
+        abrechnung = self.get_object()
+        datum = None
+        roh = request.query_params.get('abrechnungsdatum')
+        if roh:
+            try:
+                datum = date.fromisoformat(roh)
+            except ValueError:
+                return Response({'error': 'abrechnungsdatum: bitte als JJJJ-MM-TT angeben.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(verbuchung.verbuchungsvorschau(abrechnung, datum))
+
+    @action(detail=True, methods=['post'], url_path='verbuchen')
+    def verbuchen(self, request, pk=None):
+        """geprueft -> verbucht: Sollstellung je Nachzahlung, Gutschrift je Erstattung. 400 Hindernisse (``hindernisse``-Liste), 403 Fristausnahme ohne
+        Superuser, 409 mit ``code`` (schalter_aus, ust_schalter_aus, status, veraltet, kosten_veraltet, kosten_nicht_ermittelt, vorversion_inaktiv).
+        Idempotent: ein zweiter Aufruf mit derselben Pruefsumme liefert die verbuchte Abrechnung."""
+        abrechnung = self.get_object()
+        eingabe = BKVerbuchenSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        d = eingabe.validated_data
+        try:
+            verbuchung.verbuche_abrechnung(abrechnung.pk, request.user, d['vorschau_hash'], d['abrechnungsdatum'], d['frist_ausnahme_begruendung'])
+        except PermissionDenied as exc:
+            return Response({'error': str(exc) or 'Keine Berechtigung.'}, status=status.HTTP_403_FORBIDDEN)
         except DjVE as exc:
             return _fehler(exc)
         return _detail(abrechnung)
