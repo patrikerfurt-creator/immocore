@@ -61,6 +61,14 @@ MSG_QUELLE_KAUTION_8B = (
     'Die Zahlungsquelle „Kaution“ (Verrechnung/Einbehalt, Stufe 4f-8b) ist nur über den Kautions-Service möglich '
     '(Mietkaution → Verrechnung), nicht als freie Mietzahlung.'
 )
+MSG_QUELLE_BK_ERSTATTUNG = (
+    'Die Zahlungsquelle „Gutschrift aus BK-Abrechnung“ ist nur über die Verbuchung der Betriebskostenabrechnung möglich '
+    '(Stufe 6c), nicht als freie Mietzahlung.'
+)
+MSG_BK_GUTSCHRIFT_NUR_UEBER_ABRECHNUNG = (
+    'Die Gutschrift gehört zu einer Betriebskostenabrechnung und kann nur über den Storno der Betriebskostenabrechnung storniert werden '
+    '(zuvor kann das Guthaben verrechnet werden).'
+)
 MSG_ZAHLUNG_NUR_UEBER_KAUTION = (
     'Diese Zahlung gehört zu einer Mietkaution (Verrechnung/Einbehalt bzw. Aufteilung einer Überweisung in Kaution und Miete) und '
     'kann nur über die Mietkaution storniert bzw. geändert werden (Bewegung stornieren).'
@@ -647,6 +655,8 @@ def erfasse_miet_zahlung(
     schluessel = _uuid(idempotenz_schluessel, 'idempotenz_schluessel')
     if user is None:
         raise ValidationError('Für die Zahlung ist ein Benutzer erforderlich.')
+    if quelle == 'bk_erstattung':
+        raise ValidationError(MSG_QUELLE_BK_ERSTATTUNG)     # nie als freie Erfassung; die Gutschrift legt nur ``lege_bk_gutschrift_an`` an (6c-2)
     if quelle not in dict(MietZahlung.QUELLE_CHOICES):
         raise ValidationError(f'Unbekannte Quelle „{quelle}“.')
     _pruefe_kaution_quelle(quelle, kaution_bewegung, bank_sachkonto)
@@ -860,7 +870,7 @@ def _sperre_autobuchung(zahlung, weg: str, user, kontoumsatz=None) -> None:
 
 
 @transaction.atomic
-def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung=None):
+def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung=None, bk_erlaubt: bool = False):
     """Storniert eine aktive Mietzahlung vollstaendig.
 
     Alle aktiven Zuordnungen (auch Guthaben-Verrechnungen) werden storniert und die Caches
@@ -875,11 +885,15 @@ def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung
 
     Eine Zahlung, die zu einer Mietkaution gehoert (Verrechnung quelle 'kaution' oder Mietanteil einer aufgeteilten Ueberweisung),
     storniert nur der Kautions-Service und uebergibt dabei die Storno-Bewegung (``kaution_storno_bewegung``); sonst Fehler.
+
+    Eine Gutschrift aus der BK-Abrechnung (quelle 'bk_erstattung', Stufe 6c-1) storniert nur der Storno der Abrechnung (``bk_erlaubt=True``); sonst Fehler.
     """
     grund = _pflicht_grund(grund)
     z, ku = _sperre_zahlung(zahlung)
     if z.status != 'aktiv':
         raise ValidationError('Nur aktive Mietzahlungen können storniert werden.')
+    if z.quelle == 'bk_erstattung' and not bk_erlaubt:
+        raise ValidationError(MSG_BK_GUTSCHRIFT_NUR_UEBER_ABRECHNUNG)
     if kaution_storno_bewegung is None and _gehoert_zur_kaution(z):
         raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
 

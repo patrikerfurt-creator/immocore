@@ -48,7 +48,7 @@ def _fehler(exc):
     daten = {'error': _miet_fehlertext(exc)}
     if isinstance(exc, berechnung.BKAbrechnungHindernisse):
         daten['hindernisse'] = berechnung._json(exc.hindernisse)
-    if isinstance(exc, berechnung.BKAbrechnungKostenVeraltet):
+    if getattr(exc, 'fehlercode', None):             # BKAbrechnungVeraltet/-KostenVeraltet, BKVerbuchungGesperrt
         daten['code'] = exc.fehlercode
     return Response(daten, status=code)
 

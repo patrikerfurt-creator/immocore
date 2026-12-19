@@ -1,5 +1,5 @@
 """
-Seed-Command: Legt die Buchungsarten (BA-Katalog, aktuell 38 Einträge) gemäß MODUL_BUCHHALTUNG.md an.
+Seed-Command: Legt die Buchungsarten (BA-Katalog, aktuell 46 Einträge) gemäß MODUL_BUCHHALTUNG.md an.
 Idempotent — vorhandene BAs werden übersprungen.
 """
 from django.core.management.base import BaseCommand, CommandError
@@ -8,6 +8,9 @@ from apps.buchhaltung.models import Buchungsart
 
 # Mietkaution (Stufe 4f-8a): diese Nummern werden nie ueberschrieben (Konflikt = Abbruch, gleiches Kuerzel = unveraendert)
 KAUTION_BA = {'048': 'KAUT-EIN', '049': 'KAUT-ZINS', '057': 'KAUT-RZ', '058': 'KAUT-VERR', '059': 'KAUT-EB'}
+# Betriebskostenabrechnung Mieter (Stufe 6c-1): ebenso geschuetzt (Konflikt = Abbruch, gleiches Kuerzel = unveraendert)
+BK_BA = {'017': 'BK-NZ', '018': 'BK-GS'}
+GESCHUETZTE_BA = {**KAUTION_BA, **BK_BA}
 
 BA_KATALOG = [
     # nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage, umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp
@@ -22,6 +25,9 @@ BA_KATALOG = [
     ('014', 'GJA',    'Guthaben aus Jahresabrechnung',               'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('015', 'MIETE',  'Miete (ZH/SEV)',                              'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('016', 'NKVZ',   'Nebenkostenvorauszahlung (ZH/SEV)',           'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    # Betriebskostenabrechnung Mieter (Stufe 6c-1): Systembuchungsarten, nur durch den Service erzeugbar
+    ('017', 'BK-NZ',  'Nachzahlung BK-Abrechnung Mieter (ZH/SEV)',   'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    ('018', 'BK-GS',  'Erstattung BK-Abrechnung Mieter (ZH/SEV)',    'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('020', 'EING-P', 'Eingang Personenkonto (Zahlung)',             'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
     ('021', 'AUSG-P', 'Ausgang Personenkonto (Erstattung)',          'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
     ('022', 'UMB-P',  'Umbuchung Personenkonto',                     'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
@@ -66,6 +72,8 @@ BA_KATALOG = [
 ERLOESKONTO_DEFAULTS = {
     '015': '41500',   # MIETE
     '016': '41600',   # NKVZ
+    '017': '41610',   # BK-NZ (Erloese aus Betriebskostenabrechnung; die Verbuchung loest streng ueber ERLOESKONTO_BK auf, der Default ist nur Anzeige)
+    '018': '41610',   # BK-GS
 }
 
 VIER_AUGEN_SCHWELLEN = {
@@ -93,8 +101,8 @@ class Command(BaseCommand):
         created = 0
         skipped = 0
 
-        # Mietkaution (Stufe 4f-8a): nichts Fremdes ueberschreiben — vorab pruefen, bei Konflikt Abbruch ohne Schreiben
-        for nr, kuerzel in KAUTION_BA.items():
+        # Mietkaution (Stufe 4f-8a) und BK-Abrechnung (6c-1): nichts Fremdes ueberschreiben — vorab pruefen, bei Konflikt Abbruch ohne Schreiben
+        for nr, kuerzel in GESCHUETZTE_BA.items():
             vorhanden = Buchungsart.objects.filter(nr=nr).first()
             if vorhanden is not None and vorhanden.kuerzel != kuerzel:
                 raise CommandError(
@@ -106,8 +114,8 @@ class Command(BaseCommand):
             (nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage,
              umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp) = row
 
-            # Kautions-BA mit exakt unserem Kuerzel bleiben unveraendert (idempotent, kein Ueberschreiben)
-            if nr in KAUTION_BA and Buchungsart.objects.filter(nr=nr, kuerzel=kuerzel).exists():
+            # Kautions-/BK-BA mit exakt unserem Kuerzel bleiben unveraendert (idempotent, kein Ueberschreiben)
+            if nr in GESCHUETZTE_BA and Buchungsart.objects.filter(nr=nr, kuerzel=kuerzel).exists():
                 skipped += 1
                 continue
 

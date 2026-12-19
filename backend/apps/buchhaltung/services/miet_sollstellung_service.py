@@ -57,6 +57,7 @@ MIETOBJEKT_TYPEN = ('ZH', 'SEV')
 # Nebenforderungen des Mieters (Stufe 4d-2)
 TYP_MIETE = 'miete'
 TYP_SALDOVORTRAG = 'saldovortrag'    # Altbestand-Vortrag (Stufe 4f-4a); KEINE Nebenforderung
+TYP_BK_ABRECHNUNG = 'bk_abrechnung'  # Nachzahlung aus der BK-Abrechnung Mieter (Stufe 6c); KEINE Nebenforderung, nur ueber den Storno der Abrechnung stornierbar
 NEBENFORDERUNG_TYPEN = ('mahngebuehr', 'verzugszinsen', 'ruecklastschriftgebuehr')
 NEBENFORDERUNG_BA = {'mahngebuehr': '023', 'verzugszinsen': '024', 'ruecklastschriftgebuehr': '941'}
 NEBENFORDERUNG_KONTO = {'mahngebuehr': '41940', 'verzugszinsen': '49800', 'ruecklastschriftgebuehr': '41941'}
@@ -66,6 +67,8 @@ _BA_TEXT = {
     BA_MIETE: 'Miete', BA_NKVZ: 'Nebenkostenvorauszahlung',
     # Nebenforderungen (Stufe 4d-2).
     '023': 'Mahngebühr', '024': 'Verzugszinsen', '941': 'Rücklastschriftgebühr',
+    # Betriebskostenabrechnung Mieter (Stufe 6c-1).
+    '017': 'BK-Nachzahlung', '018': 'BK-Erstattung',
 }
 
 
@@ -755,12 +758,16 @@ def _pruefe_keine_aktive_mahnung(ss) -> None:
 
 
 @transaction.atomic
-def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenforderung_erlaubt: bool = False):
+def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenforderung_erlaubt: bool = False, bk_erlaubt: bool = False):
     """Storniert eine Miet-Sollstellung (nur wenn ``ist_betrag == 0`` und noch nicht storniert).
 
     Guard (Stufe 4d-2): Nebenforderungen (typ <> 'miete') sind hier nur mit dem internen Schalter
     ``nebenforderung_erlaubt`` stornierbar, den ausschliesslich ``storniere_nebenforderung`` (und der
     Mahnungs-Storno, 4d-4) setzt — sonst Fehler; REST und Mietlauf-Storno kommen so nie an sie heran.
+
+    Guard (Stufe 6c-1): Eine BK-Nachzahlung (typ 'bk_abrechnung') ist hier nur mit dem internen Schalter ``bk_erlaubt`` stornierbar, den ausschliesslich der
+    Storno der BK-Abrechnung (``bk_verbuchung_service``, 6c-3) setzt; REST und Mietlauf-Storno kommen so nie an sie heran. Die Pruefung auf aktive
+    Mahnungen gilt auch fuer sie.
 
     Setzt ``storniert_am/_von/_grund`` und ``status_cached='storniert'``. Bei Methode 'soll'
     entsteht je Originalbuchung eine Gegenbuchung (Beine vertauscht, BA 098 STO, ``storno_von``
@@ -787,7 +794,11 @@ def storniere_miet_sollstellung(sollstellung, user, grund: str = '', *, nebenfor
             'Mahngebühren, Verzugszinsen und Rücklastschriftgebühren können nicht einzeln storniert werden — '
             'nur über den Storno der Mahnung bzw. der Gebührenweiterbelastung.'
         )
-    if ss.typ == TYP_MIETE:
+    if ss.typ == TYP_BK_ABRECHNUNG and not bk_erlaubt:
+        raise ValidationError(
+            'Die BK-Nachzahlung kann nicht einzeln storniert werden — nur über den Storno der Betriebskostenabrechnung.'
+        )
+    if ss.typ in (TYP_MIETE, TYP_BK_ABRECHNUNG):
         _pruefe_keine_aktive_mahnung(ss)
     if ss.ist_betrag != 0:
         raise ValidationError(

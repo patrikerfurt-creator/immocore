@@ -85,7 +85,8 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
             'id', 'mietvertrag', 'vertragsnummer', 'mieter_name', 'einheit_nr', 'personenkonto', 'von', 'bis', 'tage', 'umsatzsteuer_option',
             'ust_satz', 'buchungsmethode', 'mietverhaeltnis_art', 'kosten_netto', 'kosten_ust', 'kosten_brutto', 'vz_soll_netto', 'vz_soll_ust',
             'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
-            'ergebnis_brutto', 'vorher_verbucht_brutto', 'buchung_brutto', 'richtung', 'positionen',
+            'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust', 'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto',
+            'richtung', 'positionen',
         ]
         read_only_fields = fields
 

@@ -22,7 +22,9 @@ Regeln (Design Abschnitt 2/3)
   HALF_UP) direkt auf die Differenz (vorzeichentreu, auch bei Erstattung). Steuerfrei behandelt (auch Option am Vertrag bei nicht steuerpflichtigem
   Objekt oder Satz 0): ``ergebnis_netto = kosten_brutto - (vz_soll_netto + vz_soll_ust + vz_altsystem_netto + vz_altsystem_ust)``, ``ergebnis_ust`` = 0;
   enthalten die Vorauszahlungen eines steuerfreien Vertrags USt, gibt es eine Warnung. Positiv = Nachzahlung, negativ = Erstattung.
-  Version 1: ``vorher_verbucht_brutto`` = 0, ``buchung_brutto`` = ``ergebnis_brutto`` (Korrekturversionen: 6c).
+  Version 1: ``vorher_verbucht_*`` = 0, ``buchung_*`` = ``ergebnis_*``. Korrekturversion (6c): ``vorher_verbucht_*`` = Ergebnis der Vorversion
+  (``bk_verbuchung_service.vorher_je_vertrag``), ``buchung_netto``/``buchung_ust`` = Ergebnis minus vorher je Betragsart (kumulative USt bleibt exakt);
+  der Hash bekommt dann zusaetzlich den Schluessel 'vorher'. Aendert sich der Steuerstatus gegenueber der Vorversion: Hindernis ``bk_korrektur_steuerstatus_geaendert``.
 * Summen am Kopf (brutto, Belegbrutto): ``summe_umgelegt`` (Mieteranteile) + ``summe_vermieteranteil`` = ``summe_kosten``.
 * Der Vorschau-Hash deckt alle Zahlen ab (Kostenbasis, Positionen samt externer Verteilung, Abschnitte, gestellte und Altsystem-Vorauszahlungen,
   alle Ergebnisse); ``vz_bezahlt``/``vz_offen`` (nur Info) gehoeren nicht dazu.
@@ -62,6 +64,7 @@ from .bk_kostenermittlung_service import ermittle_kostenpositionen
 from .bk_nutzungsabschnitt_service import ermittle_nutzungsabschnitte
 from .bk_stammdaten_service import _hindernis, _warnung, gueltige_zuordnungen
 from .miet_sollstellung_service import buchungsmethode_des_objekts
+from .bk_verbuchung_service import Verbucht, vorher_je_vertrag
 from .bk_verteilung_service import (
     PositionsVerteilung, VertragsAnteil, einheiten_werte, gewichte_je_abschnitt, ist_kostenart_vereinbart, lade_schluesselwerte,
     schluessel_der_position, verteile_nach_gewichten,
@@ -76,7 +79,8 @@ EXTERNE_SCHLUESSEL = ('extern', 'verbrauch')
 
 
 class BKAbrechnungVeraltet(BKAbrechnungKonflikt):
-    """Die Zahlen haben sich seit der Berechnung geaendert (REST 409)."""
+    """Die Zahlen haben sich seit der Berechnung geaendert (REST 409, ``fehlercode`` 'veraltet')."""
+    fehlercode = 'veraltet'
 
 
 class BKAbrechnungKostenVeraltet(BKAbrechnungVeraltet):
@@ -143,8 +147,13 @@ class MieterErgebnis:
     ergebnis_netto: Decimal = D0
     ergebnis_ust: Decimal = D0
     ergebnis_brutto: Decimal = D0
+    vorher_verbucht_netto: Decimal = D0
+    vorher_verbucht_ust: Decimal = D0
     vorher_verbucht_brutto: Decimal = D0
+    buchung_netto: Decimal = D0
+    buchung_ust: Decimal = D0
     buchung_brutto: Decimal = D0
+    vorher: Optional[Verbucht] = None                           # Snapshot der Vorversion (Korrektur), sonst None
 
     @property
     def richtung(self) -> Optional[str]:
@@ -164,6 +173,7 @@ class BerechnungsErgebnis:
     summe_umgelegt: Decimal = D0
     summe_vermieteranteil: Decimal = D0
     vermieter_netto: Decimal = D0
+    vorher: dict = field(default_factory=dict)                  # {vertrag_id: Verbucht} der Vorversion (nur Korrekturversionen)
     vorschau_hash: str = ''
 
     @property
@@ -373,7 +383,8 @@ def _steuerpflichtig(vertrag, objekt) -> bool:
     return bool(vertrag.umsatzsteuer_option and objekt.umsatzsteuer_pflichtig and vertrag.ust_satz > 0)
 
 
-def _mieter_ergebnis(vertrag, ctx: _Kontext, verteilungen: list, vz: Vorauszahlung, altsystem: Optional[dict], konten: dict) -> MieterErgebnis:
+def _mieter_ergebnis(vertrag, ctx: _Kontext, verteilungen: list, vz: Vorauszahlung, altsystem: Optional[dict], konten: dict,
+                     vorher: Optional[Verbucht] = None) -> MieterErgebnis:
     abschnitte = ctx.abschnitte_von(vertrag)
     steuerpflichtig = _steuerpflichtig(vertrag, ctx.objekt)
     satz = vertrag.ust_satz if steuerpflichtig else Decimal('0.00')
@@ -405,7 +416,14 @@ def _mieter_ergebnis(vertrag, ctx: _Kontext, verteilungen: list, vz: Vorauszahlu
         m.ergebnis_netto = m.kosten_brutto - (m.vz_soll_netto + m.vz_soll_ust + m.vz_altsystem_netto + m.vz_altsystem_ust)
         m.ergebnis_ust = D0
     m.ergebnis_brutto = m.ergebnis_netto + m.ergebnis_ust
-    m.buchung_brutto = m.ergebnis_brutto - m.vorher_verbucht_brutto
+    # Differenzverfahren (6c): zu buchen ist je Betragsart Ergebnis minus bisher Verbuchtes (Version 1: vorher 0, also das ganze Ergebnis)
+    if vorher is not None:
+        m.vorher = vorher
+        m.vorher_verbucht_netto, m.vorher_verbucht_ust = vorher.netto, vorher.ust
+        m.vorher_verbucht_brutto = vorher.netto + vorher.ust
+    m.buchung_netto = m.ergebnis_netto - m.vorher_verbucht_netto
+    m.buchung_ust = m.ergebnis_ust - m.vorher_verbucht_ust
+    m.buchung_brutto = m.buchung_netto + m.buchung_ust
     return m
 
 
@@ -448,6 +466,14 @@ def _hinweise_zur_berechnung(ctx: _Kontext, verteilungen: list, mieter: list) ->
                 mietvertrag_id=v.pk,
             ))
     for m in mieter:
+        if m.vorher is not None and (m.vorher.umsatzsteuer_option, m.vorher.ust_satz, m.vorher.buchungsmethode) != (m.umsatzsteuer_option, m.ust_satz, m.buchungsmethode):
+            hinweise.append(_hindernis(
+                'bk_korrektur_steuerstatus_geaendert',
+                f'Vertrag {m.mietvertrag.vertragsnummer}: Der Steuerstatus (Umsatzsteuer-Option, Satz oder Buchungsmethode) hat sich seit der verbuchten '
+                'Vorversion geändert; eine Korrektur als Differenz ist so nicht möglich. Bitte den Steuerstatus klären (Storno der Abrechnung).',
+                mietvertrag_id=m.mietvertrag.pk,
+            ))
+    for m in mieter:
         if not m.umsatzsteuer_option and (m.vz_soll_ust or m.vz_altsystem_ust):
             hinweise.append(_warnung(
                 'vz_ust_bei_steuerfreiem_vertrag',
@@ -479,11 +505,12 @@ def berechne_ergebnis(abrechnung: MietBKAbrechnung) -> BerechnungsErgebnis:
     vz = vorauszahlungen_je_vertrag([v.pk for v in ctx.vertraege], ctx.von, ctx.bis)
     altsystem = altsystem_je_vertrag(abrechnung)
     konten = dict(Personenkonto.objects.filter(mietvertrag_id__in=[v.pk for v in ctx.vertraege]).values_list('mietvertrag_id', 'pk'))
+    vorher = vorher_je_vertrag(abrechnung)
     mieter = [
-        _mieter_ergebnis(v, ctx, verteilungen, vz[v.pk], altsystem.get(str(v.pk)), konten)
+        _mieter_ergebnis(v, ctx, verteilungen, vz[v.pk], altsystem.get(str(v.pk)), konten, vorher.get(v.pk))
         for v in ctx.vertraege if ctx.abschnitte_von(v)
     ]
-    ergebnis = BerechnungsErgebnis(mieter=mieter, abschnitte=ctx.abschnitte, verteilungen=verteilungen)
+    ergebnis = BerechnungsErgebnis(mieter=mieter, abschnitte=ctx.abschnitte, verteilungen=verteilungen, vorher=vorher)
     ergebnis.hinweise = _hinweise_zur_berechnung(ctx, verteilungen, mieter)
     ergebnis.summe_kosten = sum((p.betrag_brutto for p in ctx.positionen), D0)
     ergebnis.summe_umgelegt = sum((p.anteil.betrag_brutto for m in mieter for p in m.positionen), D0)
@@ -528,6 +555,10 @@ def vorschau_hash(abrechnung: MietBKAbrechnung, positionen: list, ergebnis: Bere
         ),
         'summen': [_f(ergebnis.summe_kosten), _f(ergebnis.summe_umgelegt), _f(ergebnis.summe_vermieteranteil), _f(ergebnis.vermieter_netto)],
     }
+    if abrechnung.ersetzt_id is not None:
+        # Korrekturversion (6c): das bisher Verbuchte je Vertrag steckt im Hash (aendert sich die Vorversion, ist die Vorschau veraltet).
+        # Version 1 bekommt den Schluessel NICHT, damit ihre Hashes unveraendert (byte-gleich zu 6b) bleiben.
+        daten['vorher'] = sorted([str(vid), _f(v.netto), _f(v.ust), _f(v.netto + v.ust)] for vid, v in ergebnis.vorher.items())
     text = json.dumps(daten, sort_keys=True, separators=(',', ':'), ensure_ascii=True, cls=DjangoJSONEncoder)
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
@@ -600,7 +631,8 @@ def _mieter_dict(m: MieterErgebnis) -> dict:
     v = m.mietvertrag
     felder = ('von', 'bis', 'tage', 'umsatzsteuer_option', 'ust_satz', 'buchungsmethode', 'mietverhaeltnis_art', 'kosten_netto', 'kosten_ust',
               'kosten_brutto', 'vz_soll_netto', 'vz_soll_ust', 'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust',
-              'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust', 'ergebnis_brutto', 'vorher_verbucht_brutto', 'buchung_brutto')
+              'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust', 'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust',
+              'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto')
     daten = {f: getattr(m, f) for f in felder}
     daten.update({
         'mietvertrag': v.pk, 'vertragsnummer': v.vertragsnummer, 'mieter_name': v.mieter.name, 'einheit_nr': v.einheit.einheit_nr,
@@ -662,7 +694,8 @@ def _speichere_ergebnis(abrechnung: MietBKAbrechnung, ergebnis: BerechnungsErgeb
             vz_soll_netto=m.vz_soll_netto, vz_soll_ust=m.vz_soll_ust, vz_bezahlt=m.vz_bezahlt, vz_offen=m.vz_offen,
             vz_altsystem_netto=m.vz_altsystem_netto, vz_altsystem_ust=m.vz_altsystem_ust, vz_altsystem_begruendung=m.vz_altsystem_begruendung,
             ergebnis_netto=m.ergebnis_netto, ergebnis_ust=m.ergebnis_ust, ergebnis_brutto=m.ergebnis_brutto,
-            vorher_verbucht_brutto=m.vorher_verbucht_brutto, buchung_brutto=m.buchung_brutto,
+            vorher_verbucht_netto=m.vorher_verbucht_netto, vorher_verbucht_ust=m.vorher_verbucht_ust, vorher_verbucht_brutto=m.vorher_verbucht_brutto,
+            buchung_netto=m.buchung_netto, buchung_ust=m.buchung_ust, buchung_brutto=m.buchung_brutto,
         )
         MietBKMieterposition.objects.bulk_create([
             MietBKMieterposition(

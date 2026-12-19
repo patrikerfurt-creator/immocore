@@ -277,6 +277,13 @@ MIET_AUTOBUCHUNG_SCHARF_MIN_VERGLEICHE = int(os.environ.get('MIET_AUTOBUCHUNG_SC
 # Version des Regelwerks; wird in jedem Entscheid protokolliert (bei fachlicher Aenderung der Kriterien erhoehen).
 MIET_AUTOBUCHUNG_REGEL_VERSION = os.environ.get('MIET_AUTOBUCHUNG_REGEL_VERSION', '1')
 
+# Betriebskostenabrechnung Mieter (Phase 6c): Berechnen, Vorschau, Pruefen und Korrekturentwurf sind IMMER erlaubt; nur das VERBUCHEN und das
+# STORNIEREN einer verbuchten Abrechnung haengen an MIET_BK_ABRECHNUNG_AKTIV (Default AUS). Steuerpflichtige Mieterabrechnungen (USt-Option, Betrag <> 0)
+# werden zusaetzlich nur bei MIET_BK_ABRECHNUNG_UST_AKTIV verbucht (Steuerberater-/Anwaltsfragen offen, Default AUS). Nur per Umgebungsvariable schaltbar,
+# je Instanz separat (Prod erst nach Klaerung). Lesen ueber ``bk_verbuchung_service.bk_aktiv()``/``bk_ust_aktiv()``.
+MIET_BK_ABRECHNUNG_AKTIV = _env_bool('MIET_BK_ABRECHNUNG_AKTIV')
+MIET_BK_ABRECHNUNG_UST_AKTIV = _env_bool('MIET_BK_ABRECHNUNG_UST_AKTIV')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:

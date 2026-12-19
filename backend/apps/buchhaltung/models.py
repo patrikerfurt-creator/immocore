@@ -2052,6 +2052,7 @@ class MietSollstellung(models.Model):
         ('verzugszinsen',           'Verzugszinsen'),
         ('ruecklastschriftgebuehr', 'Rücklastschriftgebühr (Weiterbelastung)'),
         ('saldovortrag',            'Saldovortrag (Altbestand)'),
+        ('bk_abrechnung',           'Betriebskostenabrechnung (Nachzahlung)'),
     ]
     BUCHUNGSMETHODE_CHOICES = [
         ('soll', 'Soll-Versteuerung (Sachbuchung bei Sollstellung)'),
@@ -2181,10 +2182,22 @@ class MietSollstellung(models.Model):
                 ),
                 name='ck_miet_ss_typ_bezug_zahlung',
             ),
-            # Nebenforderungen ohne USt und ohne Lauf; seit 4f-5a darf der Saldovortrag (steuerpflichtiger Vertrag) USt tragen.
+            # Nebenforderungen ohne USt und ohne Lauf; seit 4f-5a darf der Saldovortrag (steuerpflichtiger Vertrag) USt tragen,
+            # seit 6c-1 auch die Nachzahlung aus der BK-Abrechnung (typ 'bk_abrechnung').
             models.CheckConstraint(
-                condition=Q(typ='miete') | (Q(lauf__isnull=True) & (Q(summe_ust=0) | Q(typ='saldovortrag'))),
+                condition=Q(typ='miete') | (Q(lauf__isnull=True) & (Q(summe_ust=0) | Q(typ__in=['saldovortrag', 'bk_abrechnung']))),
                 name='ck_miet_ss_nebenford_ohne_ust_lauf',
+            ),
+            # BK-Nachzahlung (6c-1): nie aus einem Lauf, keine Monatswerte, kein Mahn-/Zahlungsbezug, keine Saldovortrag-Behandlung.
+            models.CheckConstraint(
+                condition=(
+                    ~Q(typ='bk_abrechnung')
+                    | (
+                        Q(lauf__isnull=True) & Q(kaltmiete_monat=0) & Q(nk_monat=0) & Q(mahnung__isnull=True)
+                        & Q(bezug_zahlung__isnull=True) & Q(vortrag_ust_behandlung='')
+                    )
+                ),
+                name='ck_miet_ss_bk_form',
             ),
             # Saldovortrag (4f-4a/4f-5a): hoechstens ein aktiver je Vertrag, nie aus einem Lauf.
             models.UniqueConstraint(
@@ -2304,6 +2317,7 @@ class MietZahlung(models.Model):
         ('ebanking',    'E-Banking (Kontoumsatz)'),
         ('lastschrift', 'Lastschrift'),
         ('kaution',     'Kaution (Verrechnung/Einbehalt, Konto 1650)'),
+        ('bk_erstattung', 'Gutschrift aus BK-Abrechnung'),
     ]
     STATUS_CHOICES = [
         ('aktiv',          'Aktiv'),
@@ -2321,7 +2335,7 @@ class MietZahlung(models.Model):
     )
     betrag        = models.DecimalField(max_digits=12, decimal_places=2)
     zahlungsdatum = models.DateField()
-    quelle        = models.CharField(max_length=12, choices=QUELLE_CHOICES, default='manuell')
+    quelle        = models.CharField(max_length=20, choices=QUELLE_CHOICES, default='manuell')
     kontoumsatz   = models.OneToOneField(
         Kontoumsatz, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_zahlung',
     )
@@ -2374,6 +2388,17 @@ class MietZahlung(models.Model):
                 fields=['lastschrift_lauf', 'mietvertrag'],
                 condition=Q(lastschrift_lauf__isnull=False),
                 name='uniq_miet_zahlung_lauf_vertrag',
+            ),
+            # Gutschrift aus der BK-Abrechnung (6c-1): reine Buchung, nie mit Bankbezug (kein Kontoumsatz, keine Lastschrift, kein Mandat).
+            models.CheckConstraint(
+                condition=(
+                    ~Q(quelle='bk_erstattung')
+                    | (
+                        Q(kontoumsatz__isnull=True) & Q(lastschrift_lauf__isnull=True) & Q(sepa_mandat__isnull=True)
+                        & Q(idempotenz_schluessel__isnull=True)
+                    )
+                ),
+                name='ck_miet_zahlung_bk_ohne_bank',
             ),
         ]
         indexes = [
@@ -3848,6 +3873,16 @@ class BKMieterpositionQuerySet(BKAbrechnungKindQuerySet):
     ABRECHNUNG_ID_PFAD = 'mieterabrechnung__abrechnung_id'
 
 
+class BKMieterabrechnungQuerySet(BKAbrechnungKindQuerySet):
+    """Mieterabrechnung (6c-1): ``update`` folgt der Whitelist ab Kopfstatus verbucht/versendet (``pruefe_bk_mieterabrechnung_update``);
+    ``bulk_create``/``delete`` bleiben ab 'verbucht' ganz gesperrt (geerbt)."""
+
+    def update(self, **kwargs):
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_mieterabrechnung_update
+        pruefe_bk_mieterabrechnung_update(self, kwargs)
+        return models.QuerySet.update(self, **kwargs)
+
+
 class MietBKAbrechnungQuerySet(models.QuerySet):
     """Massen-Schreibpfade am Abrechnungskopf: ``update()`` (auch ``bulk_update``) und ``delete()`` umgehen ``Model.save``/``delete`` und werden deshalb
     hier ueber dieselben Service-Regeln gesperrt (explizit, kein Signal): ``update`` an festen Zeilen nur mit den erlaubten Feldern/Uebergaengen,
@@ -3897,6 +3932,8 @@ class MietBKAbrechnung(models.Model):
     abrechnungsdatum = models.DateField(null=True, blank=True)
     frist_bis = models.DateField(help_text='Ende des Abrechnungszeitraums + 12 Monate (§ 556 Abs. 3 BGB).')
     frist_ausnahme_begruendung = models.TextField(blank=True)
+    frist_ausnahme_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    frist_ausnahme_am = models.DateTimeField(null=True, blank=True)
     kostenbasis_hash = models.CharField(max_length=64, blank=True)
     vorschau_hash = models.CharField(max_length=64, blank=True)
     summe_kosten = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
@@ -3950,6 +3987,24 @@ class MietBKAbrechnung(models.Model):
             models.CheckConstraint(
                 condition=~Q(status__in=['verbucht', 'versendet']) | Q(verbucht_am__isnull=False),
                 name='ck_miet_bk_abr_verbucht_am',
+            ),
+            # Fristausnahme (§ 556 Abs. 3 BGB, 6c): entweder gar nichts oder Begruendung (mindestens 10 Zeichen) mit Person und Zeitpunkt.
+            models.CheckConstraint(
+                condition=(
+                    (Q(frist_ausnahme_begruendung='') & Q(frist_ausnahme_von__isnull=True) & Q(frist_ausnahme_am__isnull=True))
+                    | (Q(GreaterThanOrEqual(Length('frist_ausnahme_begruendung'), 10)) & Q(frist_ausnahme_von__isnull=False)
+                       & Q(frist_ausnahme_am__isnull=False))
+                ),
+                name='ck_miet_bk_abr_frist_ausnahme',
+            ),
+            # Verbucht/versendet gibt es nur mit Abrechnungsdatum (= Buchungsdatum der Sollstellung/Gutschrift).
+            models.CheckConstraint(
+                condition=~Q(status__in=['verbucht', 'versendet']) | Q(abrechnungsdatum__isnull=False),
+                name='ck_miet_bk_abr_abrechnungsdatum',
+            ),
+            models.CheckConstraint(
+                condition=~Q(status='storniert') | Q(storniert_am__isnull=False),
+                name='ck_miet_bk_abr_storniert_am',
             ),
         ]
 
@@ -4119,16 +4174,21 @@ class MietBKMieterabrechnung(models.Model):
     ergebnis_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     ergebnis_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     ergebnis_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    # Differenzverfahren (6c): bisher verbucht (kumuliert aus den Vorversionen, Version 1: 0) und zu buchende Differenz je Betragsart.
+    vorher_verbucht_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    vorher_verbucht_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     vorher_verbucht_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    buchung_netto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    buchung_ust = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     buchung_brutto = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
-    sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
-    gutschrift = models.ForeignKey('MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, null=True, blank=True, related_name='bk_mieterabrechnungen')
+    gutschrift = models.ForeignKey('MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='bk_mieterabrechnungen_gs')
     dokument = models.ForeignKey('dokumente.Dokument', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     versandweg = models.CharField(max_length=20, blank=True)
     versendet_am = models.DateTimeField(null=True, blank=True)
     zugang_am = models.DateField(null=True, blank=True)
 
-    objects = BKAbrechnungKindQuerySet.as_manager()
+    objects = BKMieterabrechnungQuerySet.as_manager()
 
     class Meta:
         verbose_name        = 'BK-Mieterabrechnung'
@@ -4158,6 +4218,42 @@ class MietBKMieterabrechnung(models.Model):
                 condition=(Q(vz_altsystem_netto=0) & Q(vz_altsystem_ust=0)) | Q(GreaterThanOrEqual(Length('vz_altsystem_begruendung'), 10)),
                 name='ck_miet_bk_mabr_altsystem_begruendung',
             ),
+            # Differenzverfahren (6c): Brutto = netto + USt; zu buchen ist je Betragsart Ergebnis minus bisher Verbuchtes.
+            models.CheckConstraint(
+                condition=Q(vorher_verbucht_brutto=models.F('vorher_verbucht_netto') + models.F('vorher_verbucht_ust')),
+                name='ck_miet_bk_mabr_vorher_brutto',
+            ),
+            models.CheckConstraint(
+                condition=Q(buchung_brutto=models.F('buchung_netto') + models.F('buchung_ust')),
+                name='ck_miet_bk_mabr_buchung_brutto',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(buchung_netto=models.F('ergebnis_netto') - models.F('vorher_verbucht_netto'))
+                    & Q(buchung_ust=models.F('ergebnis_ust') - models.F('vorher_verbucht_ust'))
+                ),
+                name='ck_miet_bk_mabr_buchung_differenz',
+            ),
+            # Steuerfreier Vertrag: auch bisher Verbuchtes und zu Buchendes ohne USt.
+            models.CheckConstraint(
+                condition=Q(umsatzsteuer_option=True) | (Q(vorher_verbucht_ust=0) & Q(buchung_ust=0)),
+                name='ck_miet_bk_mabr_steuerfrei_vorher_ohne_ust',
+            ),
+            # Je Mieterabrechnung entweder eine Sollstellung (Nachzahlung) oder eine Gutschrift (Erstattung), nie beides; Richtung passt zum Betrag.
+            models.CheckConstraint(
+                condition=Q(sollstellung__isnull=True) | Q(gutschrift__isnull=True),
+                name='ck_miet_bk_mabr_nicht_beides',
+            ),
+            models.CheckConstraint(
+                condition=Q(sollstellung__isnull=True) | Q(buchung_brutto__gt=0),
+                name='ck_miet_bk_mabr_ss_positiv',
+            ),
+            models.CheckConstraint(
+                condition=Q(gutschrift__isnull=True) | Q(buchung_brutto__lt=0),
+                name='ck_miet_bk_mabr_gs_negativ',
+            ),
+            models.UniqueConstraint(fields=['sollstellung'], condition=Q(sollstellung__isnull=False), name='uniq_miet_bk_mabr_sollstellung'),
+            models.UniqueConstraint(fields=['gutschrift'], condition=Q(gutschrift__isnull=False), name='uniq_miet_bk_mabr_gutschrift'),
         ]
 
     @property
@@ -4172,9 +4268,23 @@ class MietBKMieterabrechnung(models.Model):
     def abrechnung_id_fuer_guard(self):
         return self.abrechnung_id
 
+    @property
+    def buchungsstatus(self) -> str:
+        """Stand der Verbuchung dieser Mieterabrechnung: 'storniert' (Kopf oder gebuchter Beleg storniert), 'nachzahlung'/'erstattung' (Sollstellung bzw.
+        Gutschrift angelegt), 'keine' (nichts zu buchen: Differenz 0, oder verbucht ohne Beleg) und 'offen' (noch nicht verbucht, Buchung faellig)."""
+        if self.abrechnung.status == 'storniert':
+            return 'storniert'
+        if self.sollstellung_id is not None:
+            return 'storniert' if self.sollstellung.storniert_am is not None else 'nachzahlung'
+        if self.gutschrift_id is not None:
+            return 'storniert' if self.gutschrift.status == 'storniert' else 'erstattung'
+        if self.buchung_brutto == 0 or self.abrechnung.status in ('verbucht', 'versendet', 'ersetzt'):
+            return 'keine'
+        return 'offen'
+
     def save(self, *args, **kwargs):
-        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_aenderbar
-        pruefe_bk_aenderbar(self.abrechnung_id)
+        from apps.buchhaltung.services.bk_abrechnung_service import pruefe_bk_mieterabrechnung_aenderung
+        pruefe_bk_mieterabrechnung_aenderung(self, kwargs.get('update_fields'))
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

@@ -43,6 +43,15 @@ class BKAbrechnungKonflikt(ValidationError):
     """Zustandskonflikt (REST 409): aktive Abrechnung vorhanden, Abrechnung ab 'verbucht' gesperrt, falscher Status."""
 
 
+class BKVerbuchungGesperrt(BKAbrechnungKonflikt):
+    """Verbuchen/Stornieren auf diesem System nicht freigeschaltet (REST 409): ``fehlercode`` 'schalter_aus' (``MIET_BK_ABRECHNUNG_AKTIV``) bzw.
+    'ust_schalter_aus' (``MIET_BK_ABRECHNUNG_UST_AKTIV``, steuerpflichtige Mieterabrechnungen). Berechnen, Vorschau und Pruefen bleiben erlaubt."""
+
+    def __init__(self, meldung: str, fehlercode: str = 'schalter_aus'):
+        self.fehlercode = fehlercode
+        super().__init__(meldung)
+
+
 # ---------------------------------------------------------------------------
 # Unveraenderlichkeit (GoBD)
 # ---------------------------------------------------------------------------
@@ -63,6 +72,58 @@ def pruefe_bk_aenderbar(abrechnung_oder_id) -> None:
             f'Die Betriebskostenabrechnung ist {dict(MietBKAbrechnung.STATUS_CHOICES)[status].lower()} und kann nicht mehr geändert werden. '
             'Eine Korrektur erfolgt als neue Version.'
         )
+
+
+# Mieterabrechnung (6c-1): ab Kopfstatus verbucht/versendet duerfen nur Dokument und Versand-Angaben gesetzt werden (6d); storniert/ersetzt: nichts.
+MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT = frozenset({'dokument', 'versandweg', 'versendet_am', 'zugang_am'})
+
+
+def _unerlaubte_mieterabrechnung_felder(kopf_status: str, geaendert: set) -> set:
+    if kopf_status in _UEBERGAENGE:                    # verbucht/versendet
+        return set(geaendert) - MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT
+    return set(geaendert)                              # storniert/ersetzt: endgueltig
+
+
+def _meldung_mieterabrechnung_unveraenderlich(kopf_status: str, felder: set, sammel: bool = False) -> str:
+    anzeige = dict(MietBKAbrechnung.STATUS_CHOICES)[kopf_status]
+    art = 'Sammel-Update unzulässig' if sammel else 'geändert'
+    return (
+        f'Die Mieterabrechnung einer Betriebskostenabrechnung im Status „{anzeige}“ ist unveränderlich ({art}: {", ".join(sorted(felder))}). '
+        'Eine Korrektur erfolgt als neue Version.'
+    )
+
+
+def pruefe_bk_mieterabrechnung_aenderung(mieterabrechnung: MietBKMieterabrechnung, update_fields=None) -> None:
+    """Guard fuer ``MietBKMieterabrechnung.save`` (explizit, kein Signal): Neuanlage nur, solange die Abrechnung nicht fest ist (``pruefe_bk_aenderbar``);
+    bei bestehender Zeile gilt der in der DB gespeicherte KOPFSTATUS: verbucht/versendet -> nur ``MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT``,
+    storniert/ersetzt -> nichts (Vergleich gegen die gespeicherte Zeile). Vor 'verbucht' ist alles erlaubt (Berechnung, Verbuchen)."""
+    if mieterabrechnung._state.adding:
+        pruefe_bk_aenderbar(mieterabrechnung.abrechnung_id)
+        return
+    kopf_status = _aktueller_status(mieterabrechnung.abrechnung_id)
+    if kopf_status not in STATUS_FEST:
+        return
+    gespeichert = MietBKMieterabrechnung.objects.filter(pk=mieterabrechnung.pk).first()
+    if gespeichert is None:
+        pruefe_bk_aenderbar(mieterabrechnung.abrechnung_id)          # Zeile gibt es nicht: ein Insert in eine feste Abrechnung ist verboten
+        return
+    felder = [f.attname for f in MietBKMieterabrechnung._meta.concrete_fields]
+    if update_fields is not None:
+        felder = [f for f in felder if f in update_fields or f.removesuffix('_id') in update_fields]
+    geaendert = {f.removesuffix('_id') for f in felder if getattr(mieterabrechnung, f) != getattr(gespeichert, f)}
+    unerlaubt = _unerlaubte_mieterabrechnung_felder(kopf_status, geaendert)
+    if unerlaubt:
+        raise BKAbrechnungKonflikt(_meldung_mieterabrechnung_unveraenderlich(kopf_status, unerlaubt))
+
+
+def pruefe_bk_mieterabrechnung_update(queryset, felder: dict) -> None:
+    """Guard fuer ``MietBKMieterabrechnung.objects...update(**felder)`` (und damit ``bulk_update``): an Zeilen fester Abrechnungen nur die Whitelist
+    (verbucht/versendet) bzw. nichts (storniert/ersetzt); ``delete``/``bulk_create`` sperrt ``BKAbrechnungKindQuerySet`` ab 'verbucht' ganz."""
+    geaendert = _feldnamen(felder)
+    for kopf_status in set(queryset.filter(abrechnung__status__in=STATUS_FEST).values_list('abrechnung__status', flat=True)):
+        unerlaubt = _unerlaubte_mieterabrechnung_felder(kopf_status, geaendert)
+        if unerlaubt:
+            raise BKAbrechnungKonflikt(_meldung_mieterabrechnung_unveraenderlich(kopf_status, unerlaubt, sammel=True))
 
 
 def _pruefe_bearbeitbar(abrechnung: MietBKAbrechnung) -> None:

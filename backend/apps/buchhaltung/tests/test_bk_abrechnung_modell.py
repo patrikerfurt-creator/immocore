@@ -9,7 +9,7 @@ from apps.buchhaltung.models import (
     MietBKAbrechnung, MietBKKostenposition, MietBKMieterabrechnung, MietBKMieterposition, MietBKNutzungsabschnitt,
 )
 from apps.buchhaltung.services import bk_abrechnung_service as service
-from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, D, VON, roh_abrechnungen
+from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, D, VON, fest_felder, roh_abrechnungen
 from apps.personen.models import MietvertragPersonen
 from apps.personen.services import bk_vertrag, mietvertrag_personen
 
@@ -30,7 +30,7 @@ class ModellBasis(AbrBasis):
 
     def fest(self, abr, status='verbucht'):
         """Setzt den Status direkt in der Datenbank (Setup am Guard vorbei)."""
-        roh_abrechnungen().filter(pk=abr.pk).update(status=status, verbucht_am=timezone.now())
+        roh_abrechnungen().filter(pk=abr.pk).update(status=status, **fest_felder(status))
         abr.refresh_from_db()
         return abr
 
@@ -55,7 +55,7 @@ class AbrechnungConstraintTest(ModellBasis):
         self.verletzt(lambda: self.kopf(status='berechnet'))
 
     def test_stornierte_und_ersetzte_zaehlen_nicht_als_aktiv(self):
-        self.kopf(status='storniert')
+        self.kopf(status='storniert', storniert_am=timezone.now())
         self.kopf(status='ersetzt')
         self.kopf()                                   # aktive daneben ist erlaubt
         self.assertEqual(MietBKAbrechnung.objects.count(), 3)
@@ -70,11 +70,11 @@ class AbrechnungConstraintTest(ModellBasis):
 
     def test_verbucht_und_versendet_brauchen_verbucht_am(self):
         for status in ('verbucht', 'versendet'):
-            self.verletzt(lambda s=status: self.kopf(von=date(2027, 1, 1 if s == 'verbucht' else 2), status=s))
-        self.kopf(status='verbucht', verbucht_am=timezone.now())
+            self.verletzt(lambda s=status: self.kopf(von=date(2027, 1, 1 if s == 'verbucht' else 2), status=s, abrechnungsdatum=date(2028, 1, 15)))
+        self.kopf(status='verbucht', verbucht_am=timezone.now(), abrechnungsdatum=date(2028, 1, 15))
 
     def test_storniert_ohne_verbucht_am_ist_erlaubt(self):
-        self.kopf(status='storniert')
+        self.kopf(status='storniert', storniert_am=timezone.now())
 
 
 class KostenpositionConstraintTest(ModellBasis):
@@ -139,6 +139,10 @@ class MieterabrechnungConstraintTest(ModellBasis):
         daten = dict(abrechnung=abr or self.abr, mietvertrag=vertrag or self.v, von=date(2027, 1, 1), bis=date(2027, 12, 31), tage=365,
                      umsatzsteuer_option=True)
         daten.update(kw)
+        # 6c-1: Version 1 bucht das ganze Ergebnis (Check ``ck_miet_bk_mabr_buchung_differenz``)
+        daten.setdefault('buchung_netto', daten.get('ergebnis_netto', D('0.00')))
+        daten.setdefault('buchung_ust', daten.get('ergebnis_ust', D('0.00')))
+        daten.setdefault('buchung_brutto', daten.get('ergebnis_brutto', D('0.00')))
         return MietBKMieterabrechnung.objects.create(**daten)
 
     def test_standard_ist_gueltig(self):
@@ -222,6 +226,7 @@ class UnveraenderlichkeitTest(ModellBasis):
 
     def test_kinder_save_und_delete_gesperrt(self):
         self.fest(self.abr)
+        self.mabr.kosten_netto = D('1.00')           # 6c-1: die Mieterabrechnung folgt der Whitelist (ein unveraendertes Speichern ist kein Eingriff)
         for objekt in (self.pos, self.nabs, self.mabr, self.mpos):
             with self.assertRaises(service.BKAbrechnungKonflikt):
                 objekt.save()
@@ -300,7 +305,7 @@ class UnveraenderlichkeitTest(ModellBasis):
 
     def test_kopf_loeschen_nur_im_entwurf(self):
         for status in ('berechnet', 'geprueft', 'verbucht', 'storniert'):
-            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status, verbucht_am=timezone.now())
+            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status, verbucht_am=timezone.now(), **{k: v for k, v in fest_felder(status).items() if k != 'verbucht_am'})
             kopf = MietBKAbrechnung.objects.get(pk=self.abr.pk)
             with self.assertRaises(service.BKAbrechnungKonflikt):
                 kopf.delete()
@@ -351,13 +356,13 @@ class HookIstInBkAbrechnungTest(ModellBasis):
     def test_mit_mieterabrechnung_je_aktivem_status_true(self):
         self.mabr()
         for status in ('entwurf', 'berechnet', 'geprueft', 'verbucht', 'versendet'):
-            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status, verbucht_am=timezone.now())
+            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status, verbucht_am=timezone.now(), **{k: v for k, v in fest_felder(status).items() if k != 'verbucht_am'})
             self.assertTrue(bk_vertrag.ist_in_bk_abrechnung(self.v), status)
 
     def test_storniert_und_ersetzt_geben_den_vertrag_frei(self):
         self.mabr()
         for status in ('storniert', 'ersetzt'):
-            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status)
+            roh_abrechnungen().filter(pk=self.abr.pk).update(status=status, **fest_felder(status))
             self.assertFalse(bk_vertrag.ist_in_bk_abrechnung(self.v), status)
 
     def test_anderer_vertrag_bleibt_frei(self):
@@ -395,5 +400,5 @@ class HookIstInBkAbrechnungTest(ModellBasis):
         with self.assertRaises(ValidationError):
             mietvertrag_personen.personenzahl_eintrag_loeschen(eintrag)
         self.assertEqual(MietvertragPersonen.objects.filter(vertrag=self.v).count(), 1)
-        roh_abrechnungen().filter(pk=self.abr.pk).update(status='storniert')
+        roh_abrechnungen().filter(pk=self.abr.pk).update(status='storniert', **fest_felder('storniert'))
         mietvertrag_personen.personenzahl_eintrag_anlegen(self.v, date(2027, 6, 1), 3)

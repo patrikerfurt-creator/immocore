@@ -9,6 +9,20 @@ from apps.konten.models import Konto
 VON, BIS = date(2027, 1, 1), date(2027, 12, 31)
 
 
+def fest_felder(status):
+    """Pflichtfelder fuer Status am Guard vorbei (Checks 6b/6c-1): verbucht/versendet/storniert/ersetzt brauchen ``verbucht_am``, verbucht/versendet das
+    ``abrechnungsdatum``, storniert ``storniert_am``. Leeres Dict fuer entwurf/berechnet/geprueft."""
+    from django.utils import timezone
+    extra = {}
+    if status in ('verbucht', 'versendet', 'storniert', 'ersetzt'):
+        extra['verbucht_am'] = timezone.now()
+    if status in ('verbucht', 'versendet'):
+        extra['abrechnungsdatum'] = date(2028, 1, 15)
+    if status == 'storniert':
+        extra['storniert_am'] = timezone.now()
+    return extra
+
+
 def roh_abrechnungen():
     """Plain-QuerySet der Abrechnungsköpfe: ``update``/``delete`` ohne den GoBD-Guard des Managers (nur fuer Testaufbau, z. B. Status setzen)."""
     from django.db.models import QuerySet
@@ -43,7 +57,9 @@ class AbrBasis(BKBasis):
         """Status direkt in der DB setzen (am Guard vorbei, auch am QuerySet-Guard des Kopfs); verbucht/versendet brauchen laut Constraint ``verbucht_am``."""
         from django.db.models import QuerySet
         from django.utils import timezone
-        extra = {'verbucht_am': timezone.now()} if status in ('verbucht', 'versendet', 'storniert', 'ersetzt') else {}
+        extra = {'verbucht_am': timezone.now(), 'abrechnungsdatum': date(2028, 1, 15)} if status in ('verbucht', 'versendet', 'storniert', 'ersetzt') else {}
+        if status == 'storniert':
+            extra['storniert_am'] = timezone.now()                    # 6c-1: ck_miet_bk_abr_storniert_am; verbucht/versendet brauchen das Abrechnungsdatum
         QuerySet(MietBKAbrechnung).filter(pk=abr.pk).update(status=status, **extra)
         abr.refresh_from_db()
 

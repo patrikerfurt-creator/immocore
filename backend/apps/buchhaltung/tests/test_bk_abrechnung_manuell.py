@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from apps.buchhaltung.models import MietBKAbrechnung, MietBKKostenposition, MietBKNutzungsabschnitt
 from apps.buchhaltung.services import bk_abrechnung_service as service
-from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, D, roh_abrechnungen
+from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, D, fest_felder, roh_abrechnungen
 
 BEGR = 'Aus der WEG-Abrechnung 2027'
 
@@ -227,7 +227,7 @@ class GoBDSperreTest(ManuellBasis):
     def test_pruefe_bk_aenderbar_liest_frischen_status(self):
         abr = self.abrechnung()
         service.pruefe_bk_aenderbar(abr)                                      # entwurf: ok
-        roh_abrechnungen().filter(pk=abr.pk).update(status='verbucht', verbucht_am=timezone.now())    # Objekt im Speicher noch 'entwurf'
+        roh_abrechnungen().filter(pk=abr.pk).update(status='verbucht', **fest_felder('verbucht'))    # Objekt im Speicher noch 'entwurf'
         with self.assertRaises(service.BKAbrechnungKonflikt):
             service.pruefe_bk_aenderbar(abr)
         with self.assertRaises(service.BKAbrechnungKonflikt):

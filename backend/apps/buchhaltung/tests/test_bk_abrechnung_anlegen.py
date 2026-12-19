@@ -7,7 +7,7 @@ from django.test.utils import CaptureQueriesContext
 
 from apps.buchhaltung.models import MietBKAbrechnung, MietBKNutzungsabschnitt
 from apps.buchhaltung.services import bk_abrechnung_service as service
-from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, VON, roh_abrechnungen
+from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, VON, fest_felder, roh_abrechnungen
 from apps.buchhaltung.tests.bk_basis import lege_objekt, lege_wj_mit_kontenrahmen
 from apps.objekte.models import Wirtschaftsjahr
 
@@ -105,7 +105,7 @@ class AnlegenTest(AbrBasis):
     def test_nach_storno_oder_ersetzt_ist_neu_anlegen_moeglich(self):
         for status in ('storniert', 'ersetzt'):
             a = self.anlegen()
-            roh_abrechnungen().filter(pk=a.pk).update(status=status)
+            roh_abrechnungen().filter(pk=a.pk).update(status=status, **fest_felder(status))
         neu = self.anlegen()
         self.assertEqual(neu.status, 'entwurf')
         self.assertEqual(MietBKAbrechnung.objects.filter(objekt=self.objekt).count(), 3)

@@ -13,7 +13,7 @@ from apps.buchhaltung.services import bk_abrechnung_service as service
 from apps.buchhaltung.services import bk_berechnung_service as berechnung
 from apps.buchhaltung.services import bk_vorauszahlung_service as vz
 from apps.buchhaltung.services.bk_nutzungsabschnitt_service import ermittle_nutzungsabschnitte
-from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, D, VON
+from apps.buchhaltung.tests.bk_abrechnung_basis import AbrBasis, BIS, D, VON, fest_felder
 from apps.buchhaltung.tests.bk_berechnung_basis import BerechnungsBasis
 from apps.personen.models import Mietvertrag
 from apps.personen.services.bk_vertrag import ist_in_bk_abrechnung
@@ -25,8 +25,8 @@ class RohBasis(AbrBasis):
 
     def roh(self, status='entwurf', von=VON, bis=BIS, **kw):
         """Kopf direkt anlegen (am Service vorbei); feste Status brauchen ``verbucht_am``."""
-        if status in ('verbucht', 'versendet', 'storniert', 'ersetzt'):
-            kw.setdefault('verbucht_am', timezone.now())
+        for feld, wert in fest_felder(status).items():
+            kw.setdefault(feld, wert)
         return MietBKAbrechnung.objects.create(
             objekt=self.objekt, wirtschaftsjahr=self.wj, zeitraum_von=von, zeitraum_bis=bis, frist_bis=date(2028, 12, 31), erstellt_von=self.user,
             status=status, **kw,
@@ -114,7 +114,7 @@ class VersionsConstraintsTest(RohBasis):
         self.roh('verbucht')
         zweite = self.roh('entwurf', version=2)
         with self.assertRaises(IntegrityError), transaction.atomic():
-            MietBKAbrechnung.objects.filter(pk=zweite.pk).update(status='verbucht', verbucht_am=timezone.now())
+            MietBKAbrechnung.objects.filter(pk=zweite.pk).update(status='verbucht', **fest_felder('verbucht'))
 
     def test_constraint_namen(self):
         namen = {c.name for c in MietBKAbrechnung._meta.constraints}
