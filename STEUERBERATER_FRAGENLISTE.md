@@ -280,3 +280,95 @@ Diese Fragen gehören **nicht** zum Steuerberater. Alle rechtlichen Aussagen sin
 **RA8 · Kautionsverzug als Kündigungsgrund** – § 569 Abs. 2a BGB (soweit bekannt)
 *Bedarf:* Welchen Hinweistext soll das System bei Verzug mit der Kaution anzeigen, und gilt die Regel auch für Raten?
 *Default im System:* Raten sind nicht mahnbar, nur eine Rückstandsanzeige; kein Kündigungshinweis.
+
+## Teil G – Betriebskostenabrechnung Mieter (Phase 6, Steuerberater)
+
+**Q51 · Zeitpunkt der USt auf die BK-Nachzahlung (Soll-Versteuerung)** – § 13 Abs. 1 Nr. 1a UStG (soweit bekannt)
+*Bedarf:* Entsteht die USt im Zeitraum des Abrechnungsdatums oder im Leistungszeitraum (mit Berichtigung)?
+*Default im System:* Zeitraum des Abrechnungsdatums. Sperrt den USt-Schalter.
+
+**Q52 · Erstattung (Guthaben) aus der BK-Abrechnung** – § 17 Abs. 1 UStG (soweit bekannt)
+*Bedarf:* Minderung der USt im Zeitraum der Abrechnung oder (bei Ist-Versteuerung) erst bei Auszahlung/Verrechnung?
+*Default im System:* Abrechnungsdatum bei beiden Methoden. Sperrt den USt-Schalter.
+
+**Q53 · USt-Berechnung auf die Differenz**
+*Bedarf:* USt direkt auf die Netto-Differenz (Kosten − Vorauszahlungen) statt Gesamt-USt minus Vorauszahlungs-USt; Rundung je Abrechnung zulässig?
+*Default im System:* Direkt auf die Differenz, kaufmännisch gerundet.
+
+**Q54 · Steuersatzänderung innerhalb des Abrechnungszeitraums** – §§ 13, 27 UStG (soweit bekannt)
+*Default im System:* Vertragssatz (Snapshot), keine Aufteilung.
+
+**Q55 · Nebenleistung oder eigene Leistung?** – § 4 Nr. 12 UStG (soweit bekannt)
+*Bedarf:* Teilen Heizung, Wasser und Strom das Schicksal der Miete (steuerfrei bzw. 19 %), oder sind es eigene Leistungen (z. B. Wasser 7 %)?
+*Default im System:* Nebenleistung, ein Satz. Sperrt den USt-Schalter.
+
+**Q56 · Mietergruppen-Ansatz** (Bezug Q36)
+*Bedarf:* Steuerpflichtige Mieter netto, steuerfreie Mieter brutto inkl. Beleg-USt. Ist das zulässig? Was gilt beim Ausgleich mit der nicht abziehbaren Vorsteuer und beim Leerstand?
+*Default im System:* Wie beschrieben. Sperrt beide Schalter in gemischten Objekten.
+
+**Q57 · Kostenbuchungen ohne Beleg-USt (Journal, Wartungskosten)**
+*Default im System:* netto = brutto, USt 0, Warnung bei Objekten mit steuerpflichtigen Verträgen.
+
+**Q58 · Zuflussjahr der Nachzahlung/Erstattung (Anlage V/EÜR)** – § 11 EStG (soweit bekannt)
+*Default im System:* Keine Behandlung; Buchung folgt Abrechnung bzw. Zahlung.
+
+**Q59 · Steuerfreie Nachzahlungen**
+*Bedarf:* Gehören sie im Zeitraum der Abrechnung/Zahlung in Kz 48? Ist das separate Erlöskonto 41610 sinnvoll?
+*Default im System:* Ja.
+
+**Q60 · Pflichtangaben auf der Abrechnung** – §§ 14, 14c UStG (soweit bekannt)
+*Bedarf:* Ist die Abrechnung bei optierenden Mietern eine Rechnung (Steuernummer, Nummer, Leistungszeitraum)? Risiko bei versehentlichem USt-Ausweis gegenüber steuerfreien Mietern?
+*Default im System:* USt-Ausweis nur bei steuerpflichtigen Verträgen. Sperrt den USt-Schalter.
+
+**Q61 · Vorauszahlungen aus dem Altsystem im Übergangsjahr**
+*Bedarf:* Die USt wurde dort bereits angemeldet – ist der Abzug netto + USt korrekt?
+*Default im System:* Manuelle Erfassung mit Begründung.
+
+**Q62 · Korrekturabrechnung**
+*Default im System:* Differenz im Zeitraum der Korrektur (wie Q4).
+
+## Teil H – Rechtsanwalt (Betriebskostenabrechnung Mieter)
+
+**RA9 · Abrechnungsfrist** – § 556 Abs. 3 BGB (soweit bekannt)
+*Bedarf:* Zugang, Nachweis, „nicht zu vertreten“; Gewerbe (keine Ausschlussfrist, soweit bekannt).
+*Default im System:* Wohnraum-Nachzahlung nach 12 Monaten gesperrt, Ausnahme nur Superuser mit Begründung; Gewerbe nur Warnung. Sperrt den Abrechnungs-Schalter.
+
+**RA10 · Formelle Mindestangaben**
+*Bedarf:* Gesamtkosten, Schlüsselerläuterung, Anteil, Vorauszahlungen, Darstellung des Vorwegabzugs; Textform/E-Mail.
+*Default im System:* PDF mit diesen Angaben. Sperrt den Abrechnungs-Schalter.
+
+**RA11 · Soll- oder Ist-Vorauszahlungen**
+*Bedarf:* Was gilt für offene Vorauszahlungen nach Abrechnungsreife?
+*Default im System:* Abgezogen werden die gestellten Vorauszahlungen; offene bleiben eigene offene Posten. Sperrt den Abrechnungs-Schalter.
+
+**RA12 · Abflussprinzip**
+*Bedarf:* Ist es zulässig? Sind Heizkosten nach dem Leistungsprinzip abzurechnen (HeizkostenV)?
+*Default im System:* Kosten nach Zahlungsdatum, Heizkosten nach Verbrauchsjahr. Sperrt den Abrechnungs-Schalter.
+
+**RA13 · Umlagefähigkeit**
+*Bedarf:* Genügt der Verweis auf die BetrKV? Nr. 17 „sonstige“; Kabel-TV seit 7/2024; Rauchwarnmelder; Verwaltung/Instandhaltung bei Gewerbe.
+*Default im System:* Wohnraum „alle nach BetrKV“, Gewerbe nur angehakte Arten.
+
+**RA14 · Leerstand und Schlüssel**
+*Bedarf:* Mindestbelegung beim Personenschlüssel; Schlüsseländerung (§ 556a Abs. 2 BGB).
+*Default im System:* Leerstand zahlt der Vermieter, leere Wohnung zählt mit 1 Person.
+
+**RA15 · Vorwegabzug Gewerbe**
+*Bedarf:* Wann ist er Pflicht?
+*Default im System:* Eigener Schlüssel oder manuelle Aufteilung mit Begründung.
+
+**RA16 · Fälligkeit und Verrechnung**
+*Bedarf:* Fälligkeit von Nachzahlung/Guthaben, Prüffrist, Verrechnung mit künftiger Miete, Kautionseinbehalt bis zur Abrechnung (Bezug RA3).
+*Default im System:* Nachzahlung 30 Tage nach Versand; Guthaben nur auf Klick verrechnen oder auszahlen.
+
+**RA17 · HeizkostenV / CO2KostAufG**
+*Bedarf:* Verantwortung bei externer Abrechnung; Kürzungsrecht (§ 12 HeizkostenV).
+*Default im System:* Nur externe Beträge je Mieter.
+
+**RA18 · Belegeinsicht**
+*Bedarf:* Ort, Kopien gegen Kostenerstattung, digitale Einsicht.
+*Default im System:* Belegliste und PDF.
+
+**RA19 · Mieterwechsel ohne Zwischenablesung**
+*Bedarf:* Abrechnung an den Vormieter.
+*Default im System:* Hindernis, keine Gradtagszahlen.
