@@ -9,6 +9,8 @@ import client from './client'
  * Superuser), 409 (globaler Schalter `MIET_AUTOBUCHUNG_AKTIV` aus), 404 — lesbar machen über `apiFehler` aus ./fehler.
  *
  * Die Ausnahme `abweichungen_begruendung` gibt es nicht mehr (400): die Scharfschaltung verlangt eine Probelauf-Quote von 100 %.
+ * Neu (4f-9d): `ausnahme_begruendung` (nur bei modus='scharf', nach strip mind. 10 Zeichen, sonst 400) erlaubt einem Superuser, die
+ * Mindest-Lauf-/Mengenhürden (Dauer, Anzahl Vergleiche, Kalendermonate, Spanne) zu überspringen; die 100-%-Quote bleibt Pflicht.
  */
 
 export type AutobuchungModus = 'aus' | 'probelauf' | 'scharf'
@@ -21,6 +23,8 @@ export interface ScharfVoraussetzung {
   code: string
   ok: boolean
   text: string
+  /** true nur für die vier übersteuerbaren Hürden (Dauer, Vergleiche, Kalendermonate, Spanne); fehlt bei älteren Backends = false. */
+  ausnahme_moeglich?: boolean
 }
 
 export interface ProbelaufQuote {
@@ -62,6 +66,8 @@ export interface AutobuchungProtokollEintrag {
   geaendert_am: string
   geaendert_von: string
   begruendung: string
+  /** true: Scharfschaltung per Ausnahme (Mindest-Lauf-/Mengenhürden übersprungen). */
+  ausnahme?: boolean
 }
 
 /** `GET /objekte/<id>/miet-autobuchung/` (und Antwort des Moduswechsels). */
@@ -76,6 +82,8 @@ export interface AutobuchungStatus {
   ust_aktiv: boolean
   scharf_voraussetzungen: ScharfVoraussetzung[]
   scharf_verfuegbar: boolean
+  /** Alle nicht erfüllten Voraussetzungen sind übersteuerbar, ≥ 1 Vergleich, Quote ohne Abweichung, Superuser, Schalter an. */
+  scharf_mit_ausnahme_moeglich?: boolean
   /** Automatisch gebuchte Zahlungen dieses Objekts ohne Prüfvermerk. */
   ungeprueft: number
   /** false: kein Miet-Objekt (WEG). */
@@ -92,6 +100,8 @@ export interface AutobuchungModusEingabe {
   /** Pflicht bei aus -> probelauf und bei scharf. */
   bestaetigung?: boolean
   begruendung?: string
+  /** Nur bei modus='scharf' und nur wenn die Ausnahme tatsächlich nötig ist; nach strip mind. 10 Zeichen. */
+  ausnahme_begruendung?: string
 }
 
 export interface AutobuchungLaufObjektErgebnis {

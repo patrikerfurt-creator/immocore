@@ -10,9 +10,12 @@ export function quote(extra: Partial<ProbelaufQuote> = {}): ProbelaufQuote {
   }
 }
 
+const UEBERSTEUERBAR = ['probelauf_dauer', 'probelauf_vergleiche', 'probelauf_zyklus']
+
+/** Die Spanne (>= 28 Tage) gehört im Backend zum Code probelauf_zyklus; die Checkliste hat sieben Einträge. */
 export function voraussetzungen(ok = true, extra: Record<string, boolean> = {}): ScharfVoraussetzung[] {
   const w = (code: string) => extra[code] ?? ok
-  return [
+  return mitAusnahmeFlag([
     { code: 'global_aktiv', ok: w('global_aktiv'), text: 'Der globale Schalter MIET_AUTOBUCHUNG_AKTIV ist eingeschaltet.' },
     { code: 'superuser', ok: w('superuser'), text: 'Die Scharfschaltung der Auto-Buchung ist nur Superusern vorbehalten.' },
     { code: 'im_probelauf', ok: w('im_probelauf'), text: 'Das Objekt muss im Modus „probelauf“ stehen.' },
@@ -20,15 +23,24 @@ export function voraussetzungen(ok = true, extra: Record<string, boolean> = {}):
     { code: 'probelauf_vergleiche', ok: w('probelauf_vergleiche'), text: 'Mindestens 10 verglichene Probelauf-Umsätze.' },
     { code: 'probelauf_zyklus', ok: w('probelauf_zyklus'), text: 'Verglichene Zahlungen aus mindestens 2 Kalendermonaten.' },
     { code: 'probelauf_quote', ok: w('probelauf_quote'), text: 'Probelauf-Quote 100,0 % (12/12).' },
-  ]
+  ])
+}
+
+/** Setzt `ausnahme_moeglich` wie das Backend: true nur für die Mindest-Lauf-/Mengenhürden. */
+function mitAusnahmeFlag(v: ScharfVoraussetzung[]): ScharfVoraussetzung[] {
+  return v.map(x => ({ ...x, ausnahme_moeglich: UEBERSTEUERBAR.includes(x.code) }))
 }
 
 export function autoStatus(extra: Partial<AutobuchungStatus> = {}): AutobuchungStatus {
   const v = extra.scharf_voraussetzungen ?? voraussetzungen(true)
+  const q = extra.probelauf_quote ?? quote()
+  const offen = v.filter(x => !x.ok)
+  // Spiegel des Backend-Flags: alle offenen Punkte übersteuerbar, >= 1 Vergleich, Quote ohne Abweichung (Superuser/Schalter sind dann ok).
+  const mitAusnahme = offen.length > 0 && offen.every(x => x.ausnahme_moeglich === true) && q.bewertet >= 1 && q.abweichungen === 0
   return {
     objekt_id: 'o1', objekt_typ: 'ZH', modus: 'probelauf', seit: '2027-01-02T08:00:00Z', global_aktiv: true, ust_aktiv: false,
-    scharf_voraussetzungen: v, scharf_verfuegbar: v.every(x => x.ok), ungeprueft: 0, moeglich: true, regel_version: 'v1',
-    limits: { MAX_BETRAG: '5000.00', MAX_ANZAHL_TAG: '100' }, probelauf_quote: quote(), letzter_lauf: null, protokoll: [], ...extra,
+    scharf_voraussetzungen: v, scharf_verfuegbar: v.every(x => x.ok), scharf_mit_ausnahme_moeglich: mitAusnahme, ungeprueft: 0, moeglich: true, regel_version: 'v1',
+    limits: { MAX_BETRAG: '5000.00', MAX_ANZAHL_TAG: '100' }, probelauf_quote: q, letzter_lauf: null, protokoll: [], ...extra,
   }
 }
 

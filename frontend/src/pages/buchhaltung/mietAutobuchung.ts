@@ -195,27 +195,74 @@ export function istSuperuser(s: Pick<AutobuchungStatus, 'scharf_voraussetzungen'
   return s.scharf_voraussetzungen.find(v => v.code === 'superuser')?.ok === true
 }
 
+/** Eingabe des Ausnahme-Bereichs im Scharf-Dialog (Checkbox + Begründung der Ausnahme). */
+export interface AusnahmeEingabe {
+  gewaehlt: boolean
+  begruendung: string
+}
+
 export interface ScharfFreigabe {
   offen: ScharfVoraussetzung[]
+  /** Offene Voraussetzungen, die nicht per Ausnahme übersteuerbar sind (Quote, Superuser, Schalter, Modus). */
+  blocker: ScharfVoraussetzung[]
   nichtSuperuser: boolean
+  /** Scharfschaltung ist nur per Ausnahme möglich (Backend: `scharf_mit_ausnahme_moeglich`, nicht `scharf_verfuegbar`). */
+  ausnahmeNoetig: boolean
+  /** Ausnahme gewählt, nötig und mit gültiger Begründung (mind. 10 Zeichen nach strip). */
+  ausnahmeGueltig: boolean
+  /** Der Request enthält `ausnahme_begruendung` nur, wenn die Ausnahme gewählt UND tatsächlich nötig ist. */
+  sendeAusnahme: boolean
   kannSchalten: boolean
   /** Warum der Bestätigen-Knopf gesperrt ist (null = frei). */
   sperrgrund: string | null
 }
 
-/** Darf die Scharfschaltung abgeschickt werden? Voraussetzungen (Backend), Superuser, Bestätigung und Begründung. */
+/** Mindestlänge der Begründung der Ausnahme (nach strip), wie im Backend. */
+export const AUSNAHME_MIN_ZEICHEN = 10
+export const AUSNAHME_CHECKBOX_TEXT = 'Ich überspringe die Mindest-Lauf-/Mengenhürden'
+export const AUSNAHME_WARNUNG =
+  'Die Scharfschaltung wirkt sofort: Ab jetzt laufen die Buchungen automatisch, obwohl der Probelauf die Mindest-Lauf-/Mengenhürden '
+  + '(Dauer, Anzahl Vergleiche, Kalendermonate, Spanne) noch nicht erreicht hat. Der Vorgang wird im Einstellungsprotokoll als '
+  + 'Ausnahme festgehalten. Die Quote muss trotzdem 100 % betragen; sie lässt sich nicht übersteuern.'
+export const AUSNAHME_UEBERSPRINGBAR = 'per Ausnahme überspringbar'
+export const AUSNAHME_BLOCKER = 'Blocker – nicht übersteuerbar'
+export const AUSNAHME_NUR_SUPERUSER_HINWEIS = 'Eine Ausnahme steht nur Superusern offen.'
+
+/** Länge der Begründung der Ausnahme nach strip (Zähler im Dialog). */
+export function ausnahmeLaenge(begruendung: string): number {
+  return begruendung.trim().length
+}
+
+export function ausnahmeBegruendungGueltig(begruendung: string): boolean {
+  return ausnahmeLaenge(begruendung) >= AUSNAHME_MIN_ZEICHEN
+}
+
+/**
+ * Darf die Scharfschaltung abgeschickt werden? Voraussetzungen (Backend), Superuser, Bestätigung und Begründung. Sind die
+ * Mindest-Lauf-/Mengenhürden die einzigen offenen Punkte (Backend: `scharf_mit_ausnahme_moeglich`), genügt alternativ die Ausnahme
+ * mit eigener Begründung. Die Quote von 100 % und Superuser/Schalter bleiben immer Pflicht.
+ */
 export function scharfFreigabe(
-  s: Pick<AutobuchungStatus, 'scharf_voraussetzungen' | 'scharf_verfuegbar'>, bestaetigt: boolean, begruendung: string,
+  s: Pick<AutobuchungStatus, 'scharf_voraussetzungen' | 'scharf_verfuegbar'> & Partial<Pick<AutobuchungStatus, 'scharf_mit_ausnahme_moeglich'>>,
+  bestaetigt: boolean, begruendung: string, ausnahme: AusnahmeEingabe = { gewaehlt: false, begruendung: '' },
 ): ScharfFreigabe {
   const offen = s.scharf_voraussetzungen.filter(v => !v.ok)
+  const blocker = offen.filter(v => v.ausnahme_moeglich !== true)
   const nichtSuperuser = s.scharf_voraussetzungen.some(v => v.code === 'superuser' && !v.ok)
+  const ausnahmeNoetig = !nichtSuperuser && !s.scharf_verfuegbar && s.scharf_mit_ausnahme_moeglich === true
+    && offen.length > 0 && blocker.length === 0
+  const ausnahmeGueltig = ausnahmeNoetig && ausnahme.gewaehlt && ausnahmeBegruendungGueltig(ausnahme.begruendung)
+  const sendeAusnahme = ausnahmeNoetig && ausnahme.gewaehlt
   let sperrgrund: string | null = null
   if (nichtSuperuser) sperrgrund = SCHARF_NUR_SUPERUSER
-  else if (offen.length > 0) sperrgrund = `${offen.length === 1 ? 'Eine Voraussetzung ist' : `${offen.length} Voraussetzungen sind`} noch nicht erfüllt (siehe Checkliste).`
-  else if (!s.scharf_verfuegbar) sperrgrund = 'Die Voraussetzungen der Scharfschaltung sind nicht erfüllt.'
+  else if (!ausnahmeNoetig && offen.length > 0) sperrgrund = `${offen.length === 1 ? 'Eine Voraussetzung ist' : `${offen.length} Voraussetzungen sind`} noch nicht erfüllt (siehe Checkliste).`
+  else if (!ausnahmeNoetig && !s.scharf_verfuegbar) sperrgrund = 'Die Voraussetzungen der Scharfschaltung sind nicht erfüllt.'
   else if (!bestaetigt) sperrgrund = 'Bitte die Bestätigung ankreuzen.'
   else if (!begruendung.trim()) sperrgrund = 'Bitte eine Begründung eingeben.'
-  return { offen, nichtSuperuser, kannSchalten: sperrgrund === null, sperrgrund }
+  else if (ausnahmeNoetig && !ausnahme.gewaehlt) {
+    sperrgrund = `${offen.length === 1 ? 'Eine Voraussetzung ist' : `${offen.length} Voraussetzungen sind`} noch nicht erfüllt: abwarten oder die Ausnahme beantragen.`
+  } else if (ausnahmeNoetig && !ausnahmeGueltig) sperrgrund = `Bitte die Ausnahme begründen (mind. ${AUSNAHME_MIN_ZEICHEN} Zeichen).`
+  return { offen, blocker, nichtSuperuser, ausnahmeNoetig, ausnahmeGueltig, sendeAusnahme, kannSchalten: sperrgrund === null, sperrgrund }
 }
 
 /** Probelauf einschalten (aus -> probelauf): Bestätigung und Begründung sind Pflicht. */

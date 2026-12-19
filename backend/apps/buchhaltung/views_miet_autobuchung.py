@@ -3,8 +3,9 @@ Auto-Buchung Mieterzahlungen ZH/SEV (Stufe 4f-9a/9b) - REST, duenner Layer ueber
 
 GET  /objekte/<id>/miet-autobuchung/          Status: Modus, seit, globale Schalter, Limits, Probelauf-Quote, Voraussetzungen der Scharfschaltung,
                                               ungeprueft-Zaehler, letzter Lauf, Protokoll
-POST /objekte/<id>/miet-autobuchung/          Moduswechsel {modus: aus|probelauf|scharf, bestaetigung, begruendung};
-                                              'scharf' nur Superuser (403) und nur bei erfuellten Voraussetzungen (400 mit allen Gruenden)
+POST /objekte/<id>/miet-autobuchung/          Moduswechsel {modus: aus|probelauf|scharf, bestaetigung, begruendung, ausnahme_begruendung?};
+                                              'scharf' nur Superuser (403) und nur bei erfuellten Voraussetzungen (400 mit allen Gruenden);
+                                              ``ausnahme_begruendung`` (mind. 10 Zeichen, nur 'scharf') ueberspringt NUR die Mindest-Lauf-/Mengen-Huerden
 POST /objekte/<id>/miet-autobuchung/lauf/     „Lauf jetzt“ (synchron; Probelauf schreibt nur Entscheide, scharf bucht)
 GET  /miet-autobuchung/entscheide/            Liste (Query: objekt, ergebnis, modus, abgleich, kontoumsatz, ungeprueft=1) mit Gruenden, Plan, Signalen
 GET  /miet-autobuchung/entscheide/zaehler/    Badge: {gesamt, je_objekt} der automatisch gebuchten, noch nicht geprueften Entscheide (Query: objekt)
@@ -80,6 +81,7 @@ class ObjektMietAutobuchungView(APIView):
             service.wechsle_modus(
                 objekt, modus if isinstance(modus, str) else '', request.user,
                 bestaetigung=daten.get('bestaetigung') is True, begruendung=_text(daten.get('begruendung')),
+                ausnahme_begruendung=daten.get('ausnahme_begruendung'),      # Pruefung (Typ, Laenge, Modus) im Service
             )
         except DjVE as exc:
             return _fehlerantwort(exc)

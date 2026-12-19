@@ -74,6 +74,11 @@ AUTOPILOT_USERNAME = 'immocore-autopilot'     # System-User (Datenmigration buch
 IDEMPOTENZ_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_DNS, 'miet-autobuchung.immocore')
 MIN_PROBELAUF_TAGE = 28                   # Scharfschaltung: Probelauf mindestens so lange (ein voller Mietzyklus, N5)
 MIN_ZYKLUS_MONATE = 2                     # ... UND verglichene Zahlungen aus mindestens so vielen Kalendermonaten (oder Spanne >= 28 Tage)
+# Ausnahme bei der Scharfschaltung (4f-9d): NUR diese Huerden-Codes (Probelauf-Dauer, Mindestzahl Vergleiche, Kalendermonate + Spanne = ``probelauf_zyklus``)
+# darf ein Superuser mit Pflicht-Begruendung ueberspringen; alles andere (Superuser, Schalter, Bestaetigung, Quote 100 %, Regelversion/Phase) bleibt hart.
+AUSNAHME_HUERDEN = ('probelauf_dauer', 'probelauf_vergleiche', 'probelauf_zyklus')
+AUSNAHME_MIN_ZEICHEN = 10
+AUSNAHME_PRAEFIX = 'AUSNAHME (übersprungen:'          # Beginn der Protokoll-Begruendung eines Ausnahme-Eintrags (maschinenlesbar, ``ist_ausnahme_eintrag``)
 MAX_SAMMEL = 500                          # Sammelaktion 'geprueft': hoechstens so viele IDs je Aufruf
 MAX_FEHLER_JE_LAUF = 3                    # Schutzschalter: mehr als 3 Fehler je Objekt und Lauf brechen den Objekt-Lauf ab
 MAX_FEHLER_JE_UMSATZ = 3                  # Dauerfehler: nach so vielen aufeinanderfolgenden Fehlern wird der Umsatz gesperrt (nur manuell buchbar)
@@ -1404,10 +1409,12 @@ def pruefe_protokoll_nicht_loeschbar() -> None:
 def scharf_voraussetzungen(objekt, user=None, quote=None) -> list:
     """Alle Voraussetzungen der Scharfschaltung als Liste ``{code, ok, text}`` (nur lesend; Grundlage von ``wechsle_modus`` und Status).
 
-    Regeln (alle zugleich, konservativ, KEINE Ausnahme): globaler Schalter an; Benutzer ist Superuser (nur wenn ``user`` angegeben); Objekt steht im
+    Regeln (alle zugleich, konservativ): globaler Schalter an; Benutzer ist Superuser (nur wenn ``user`` angegeben); Objekt steht im
     Probelauf; Probelauf laeuft seit mindestens ``MIN_PROBELAUF_TAGE`` Tagen; mindestens ``min_vergleiche()`` verglichene Probelauf-Umsaetze UND diese
     stammen aus mindestens ``MIN_ZYKLUS_MONATE`` Kalendermonaten UND spannen mindestens ``MIN_PROBELAUF_TAGE`` Tage; Quote 100 % (keine Abweichung).
     ``quote``: bereits berechnetes ``probelauf_quote`` (damit es je Anfrage nur einmal berechnet wird).
+    Jeder Eintrag traegt ``ausnahme_moeglich``: True NUR fuer die Hürden-Codes ``AUSNAHME_HUERDEN`` (ein Superuser darf sie mit Pflicht-Begruendung
+    ueberspringen, 4f-9d); die 100-%-Quote und alle uebrigen Voraussetzungen sind nie uebersteuerbar.
     """
     quote = quote if quote is not None else probelauf_quote(objekt)
     seit = objekt.miet_autobuchung_seit
@@ -1435,12 +1442,56 @@ def scharf_voraussetzungen(objekt, user=None, quote=None) -> list:
                  'Jede Abweichung blockiert die Scharfschaltung (100 % erforderlich, keine Ausnahme).'
                  if quote['abweichungen'] else f'Probelauf-Quote {quote_text} ({quote["gleich"]}/{quote["bewertet"]}).'},
     ]
+    for eintrag in liste:
+        eintrag['ausnahme_moeglich'] = eintrag['code'] in AUSNAHME_HUERDEN
     return liste
 
 
-def _scharf_freigabe(objekt, user, bestaetigung: bool, begruendung: str) -> str:
-    """Prueft ALLE Voraussetzungen der Scharfschaltung (unter der Objektsperre) und liefert den Protokolltext; sonst Fehler mit allen
-    konkreten Gruenden."""
+def ausnahme_hindernisse(voraussetzungen: list, quote: dict) -> list:
+    """Gruende, warum die Scharfschaltung auch MIT Ausnahme nicht moeglich ist (leer = Ausnahme zulaessig): jede offene Voraussetzung, die keine
+    Huerde ist (Superuser, Schalter, Modus, Quote 100 %), jede Abweichung, und - Systemannahme, damit die Quote ueberhaupt etwas belegt - mindestens
+    ein verglichener Probelauf-Umsatz."""
+    gruende = [v['text'] for v in voraussetzungen if not v['ok'] and not v.get('ausnahme_moeglich')]
+    if quote['abweichungen'] and not any(not v['ok'] and v['code'] == 'probelauf_quote' for v in voraussetzungen):
+        gruende.append(f'Es gibt {quote["abweichungen"]} Abweichung(en) im Probelauf: {quote["abweichungen_text"]}')
+    if quote['bewertet'] < 1:
+        gruende.append('Es wurde noch kein einziger Probelauf-Umsatz mit einer manuellen Buchung verglichen; auch mit Ausnahme muss die Quote etwas belegen '
+                       '(mindestens 1 Vergleich).')
+    return gruende
+
+
+def ist_ausnahme_eintrag(protokoll) -> bool:
+    """True, wenn der Protokolleintrag (oder dessen Begruendungstext) eine Scharfschaltung MIT Ausnahme ist (konstantes Praefix ``AUSNAHME_PRAEFIX``)."""
+    if isinstance(protokoll, str):
+        text = protokoll
+    else:
+        if getattr(protokoll, 'modus_neu', MODUS_SCHARF) != MODUS_SCHARF:
+            return False
+        text = getattr(protokoll, 'begruendung', '') or ''
+    return text.startswith(AUSNAHME_PRAEFIX)
+
+
+def _pruefe_ausnahme_begruendung(neuer_modus: str, ausnahme_begruendung) -> str:
+    """Normalisiert den Parameter: None/'' => '' (normales Verhalten, alle Huerden); sonst nur bei 'scharf' und mit mindestens
+    ``AUSNAHME_MIN_ZEICHEN`` Zeichen (nach strip), sonst MietAutobuchungFehler. Rueckgabe: bereinigter Text."""
+    if ausnahme_begruendung is None or ausnahme_begruendung == '':
+        return ''
+    if not isinstance(ausnahme_begruendung, str):
+        raise MietAutobuchungFehler('Begründung der Ausnahme zu kurz')
+    if neuer_modus != MODUS_SCHARF:
+        raise MietAutobuchungFehler('Eine Ausnahme (ausnahme_begruendung) gibt es nur bei der Scharfschaltung (modus „scharf“).')
+    text = ausnahme_begruendung.strip()
+    if len(text) < AUSNAHME_MIN_ZEICHEN:
+        raise MietAutobuchungFehler(f'Begründung der Ausnahme zu kurz (mindestens {AUSNAHME_MIN_ZEICHEN} Zeichen).')
+    return text
+
+
+def _scharf_freigabe(objekt, user, bestaetigung: bool, begruendung: str, ausnahme: str = '') -> tuple:
+    """Prueft ALLE Voraussetzungen der Scharfschaltung (unter der Objektsperre) und liefert ``(Protokoll-Zusatz, uebersprungene Huerden-Codes)``;
+    sonst Fehler mit allen konkreten Gruenden.
+
+    Mit ``ausnahme`` (bereits geprueft, nicht leer) werden NUR die offenen Huerden aus ``AUSNAHME_HUERDEN`` uebersprungen; alles andere
+    (Superuser, Schalter, Modus, Bestaetigung, Begruendung, Quote 100 %, mindestens 1 Vergleich) laeuft unveraendert."""
     if not getattr(user, 'is_superuser', False):
         raise MietAutobuchungVerboten(MSG_NUR_SUPERUSER)
     if not autobuchung_aktiv():
@@ -1452,22 +1503,43 @@ def _scharf_freigabe(objekt, user, bestaetigung: bool, begruendung: str) -> str:
     if not begruendung:
         raise MietAutobuchungFehler('Für die Scharfschaltung ist eine Begründung erforderlich.')
     quote = probelauf_quote(objekt)
-    offen = [v['text'] for v in scharf_voraussetzungen(objekt, user, quote) if not v['ok']]
-    if offen:
-        raise MietAutobuchungFehler('Scharfschaltung nicht möglich: ' + ' | '.join(offen))
+    voraussetzungen = scharf_voraussetzungen(objekt, user, quote)
+    offen = [v for v in voraussetzungen if not v['ok']]
+    uebersprungen = []                                         # ohne offene Huerde: normale Freigabe (auch wenn eine Ausnahme beantragt wurde)
+    if offen and ausnahme:
+        hindernisse = ausnahme_hindernisse(voraussetzungen, quote)
+        if hindernisse:
+            raise MietAutobuchungFehler('Ausnahme nicht möglich: ' + ' | '.join(hindernisse))
+        uebersprungen = [v['code'] for v in offen]
+    elif offen:
+        raise MietAutobuchungFehler('Scharfschaltung nicht möglich: ' + ' | '.join(v['text'] for v in offen))
     return (f'[Freigabe scharf: Probelauf seit {quote["tage_im_probelauf"]} Tagen, Quote {quote["quote_prozent"]} % '
-            f'({quote["gleich"]}/{quote["bewertet"]}, {quote["monate"]} Monate, Spanne {quote["spanne_tage"]} Tage), Regel v{regel_version()}]')
+            f'({quote["gleich"]}/{quote["bewertet"]}, {quote["monate"]} Monate, Spanne {quote["spanne_tage"]} Tage), Regel v{regel_version()}]'), uebersprungen
 
 
-def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False, begruendung: str = ''):
+def _scharf_protokolltext(begruendung: str, zusatz: str, ausnahme: str, uebersprungen: list) -> str:
+    """Begruendungstext des Protokolleintrags der Scharfschaltung. Mit uebersprungenen Huerden:
+    ``AUSNAHME (übersprungen: <Codes>): <Ausnahme-Begruendung> | <Begruendung> <Zusatz>``."""
+    normal = f'{begruendung} {zusatz}'
+    if uebersprungen:
+        return f'{AUSNAHME_PRAEFIX} {", ".join(uebersprungen)}): {ausnahme} | {normal}'
+    if ausnahme:
+        return f'{normal} [Ausnahme beantragt, aber keine Hürde offen: {ausnahme}]'
+    return normal
+
+
+def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False, begruendung: str = '', ausnahme_begruendung=None):
     """Aendert den Auto-Buchungs-Modus eines Objekts (aus / probelauf / scharf) und protokolliert die Aenderung unveraenderlich.
 
     * Wechsel nach 'probelauf' nur bei eingeschaltetem globalem Schalter (sonst MietAutobuchungKonflikt = 409); aus -> probelauf
       verlangt ``bestaetigung=True`` und eine Begruendung und setzt ``miet_autobuchung_seit`` = jetzt (kein Rueckstau).
     * Wechsel nach 'scharf' (nur aus 'probelauf'): ``bestaetigung`` + ``begruendung`` Pflicht und ALLE Voraussetzungen von
-      ``scharf_voraussetzungen`` (Superuser, Schalter, Probelauf-Dauer/-Zyklus, Mindestzahl Vergleiche, Quote 100 %, keine Ausnahme).
+      ``scharf_voraussetzungen`` (Superuser, Schalter, Probelauf-Dauer/-Zyklus, Mindestzahl Vergleiche, Quote 100 %).
       ``miet_autobuchung_seit`` wird auf den Zeitpunkt des Protokolleintrags gesetzt (kein Rueckstau; der Lauf prueft genau diese Kopplung).
       Der Protokolltext haelt die Freigabe-Kennzahlen fest. Nicht-Superuser => MietAutobuchungVerboten (403).
+    * ``ausnahme_begruendung`` (4f-9d, nur 'scharf', mindestens 10 Zeichen): ein Superuser darf NUR die Huerden Probelauf-Dauer, Mindestzahl
+      Vergleiche und Monate/Spanne ueberspringen (Protokoll-Praefix ``AUSNAHME (übersprungen: ...)``). Quote 100 % (auch ``nicht_gebucht``
+      abweichend), mindestens 1 Vergleich und alle uebrigen Pruefungen bleiben hart.
     * Zurueck auf 'probelauf'/'aus' ist jederzeit ohne Bestaetigung moeglich (``seit`` bleibt); der Lauf liest den Modus je Umsatz unter
       der Objektsperre neu.
     * Nur ZH/SEV. Gleicher Modus -> Fehler. Rueckgabe: das aktualisierte Objekt.
@@ -1482,6 +1554,8 @@ def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False,
     if neuer_modus == MODUS_SCHARF:
         if not getattr(user, 'is_superuser', False):
             raise MietAutobuchungVerboten(MSG_NUR_SUPERUSER)
+    ausnahme = _pruefe_ausnahme_begruendung(neuer_modus, ausnahme_begruendung)
+    if neuer_modus == MODUS_SCHARF:
         abgleich_aktualisieren(objekt)        # vor der Objektsperre: der Abgleich schreibt Entscheid-Zeilen, die Pruefung unten nur liest
     begruendung = (begruendung or '').strip()
     with transaction.atomic():
@@ -1503,8 +1577,8 @@ def wechsle_modus(objekt, neuer_modus: str, user, *, bestaetigung: bool = False,
                     raise MietAutobuchungFehler('Für das Einschalten ist eine Begründung erforderlich.')
                 seit_neu = True
         elif neuer_modus == MODUS_SCHARF:
-            zusatz = _scharf_freigabe(gesperrt, user, bestaetigung, begruendung)
-            begruendung = f'{begruendung} {zusatz}'
+            zusatz, uebersprungen = _scharf_freigabe(gesperrt, user, bestaetigung, begruendung, ausnahme)
+            begruendung = _scharf_protokolltext(begruendung, zusatz, ausnahme, uebersprungen)
             seit_neu = True
         protokoll = MietAutobuchungEinstellungsprotokoll.objects.create(
             objekt=gesperrt, modus_alt=alt, modus_neu=neuer_modus, geaendert_von=user, begruendung=begruendung,
@@ -1526,11 +1600,16 @@ def status_des_objekts(objekt, user=None) -> dict:
     protokoll = MietAutobuchungEinstellungsprotokoll.objects.filter(objekt=objekt).select_related('geaendert_von')[:20]
     quote = probelauf_quote(objekt)                                   # nur EINMAL je Anfrage
     voraussetzungen = scharf_voraussetzungen(objekt, user, quote) if objekt.objekt_typ in MIETOBJEKT_TYPEN else []
+    ausnahme_moeglich = (
+        bool(voraussetzungen) and bool(getattr(user, 'is_superuser', False)) and autobuchung_aktiv()
+        and not ausnahme_hindernisse(voraussetzungen, quote)
+    )
     return {
         'objekt_id': str(objekt.pk), 'objekt_typ': objekt.objekt_typ, 'modus': objekt.miet_autobuchung_modus,
         'seit': objekt.miet_autobuchung_seit.isoformat() if objekt.miet_autobuchung_seit else None,
         'global_aktiv': autobuchung_aktiv(), 'ust_aktiv': ust_aktiv(),
         'scharf_verfuegbar': bool(voraussetzungen) and all(v['ok'] for v in voraussetzungen), 'scharf_voraussetzungen': voraussetzungen,
+        'scharf_mit_ausnahme_moeglich': ausnahme_moeglich,
         'ungeprueft': ungeprueft_zaehler(objekt)['gesamt'],
         'moeglich': objekt.objekt_typ in MIETOBJEKT_TYPEN, 'regel_version': regel_version(),
         'limits': {k: str(v) for k, v in grenzen.items()},
@@ -1542,7 +1621,8 @@ def status_des_objekts(objekt, user=None) -> dict:
         },
         'protokoll': [
             {'modus_alt': p.modus_alt, 'modus_neu': p.modus_neu, 'geaendert_am': p.geaendert_am.isoformat(),
-             'geaendert_von': p.geaendert_von.get_username(), 'begruendung': p.begruendung}
+             'geaendert_von': p.geaendert_von.get_username(), 'begruendung': p.begruendung,
+             'ausnahme': ist_ausnahme_eintrag(p)}
             for p in protokoll
         ],
     }

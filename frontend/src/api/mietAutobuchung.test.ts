@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import client from './client'
-import { entscheidParams, mietAutobuchungApi } from './mietAutobuchung'
+import { entscheidParams, mietAutobuchungApi, type AutobuchungProtokollEintrag, type AutobuchungStatus, type ScharfVoraussetzung } from './mietAutobuchung'
 
 vi.mock('./client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 
@@ -28,6 +28,15 @@ describe('mietAutobuchungApi', () => {
     expect(post).toHaveBeenCalledWith('/objekte/o1/miet-autobuchung/', { modus: 'scharf', bestaetigung: true, begruendung: 'x' })
     await mietAutobuchungApi.lauf('o1')
     expect(post).toHaveBeenCalledWith('/objekte/o1/miet-autobuchung/lauf/', {})
+  })
+
+  it('Scharfschaltung mit Ausnahme sendet ausnahme_begruendung unverändert; Typen für Flags und Protokoll', async () => {
+    await mietAutobuchungApi.setzeModus('o1', { modus: 'scharf', bestaetigung: true, begruendung: 'x', ausnahme_begruendung: 'Bestandsobjekt geprüft' })
+    expect(post).toHaveBeenCalledWith('/objekte/o1/miet-autobuchung/', { modus: 'scharf', bestaetigung: true, begruendung: 'x', ausnahme_begruendung: 'Bestandsobjekt geprüft' })
+    const v: ScharfVoraussetzung = { code: 'probelauf_dauer', ok: false, text: 't', ausnahme_moeglich: true }
+    const p: AutobuchungProtokollEintrag = { modus_alt: 'probelauf', modus_neu: 'scharf', geaendert_am: '2027-01-01T00:00:00Z', geaendert_von: 'a', begruendung: 'b', ausnahme: true }
+    const s: Pick<AutobuchungStatus, 'scharf_mit_ausnahme_moeglich'> = { scharf_mit_ausnahme_moeglich: true }
+    expect([v.ausnahme_moeglich, p.ausnahme, s.scharf_mit_ausnahme_moeglich]).toEqual([true, true, true])
   })
 
   it('Entscheide, Zähler, Aktionen und Läufe treffen die Backend-Pfade', async () => {

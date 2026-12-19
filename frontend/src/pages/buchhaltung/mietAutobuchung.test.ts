@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  AUSSCHLUSS_GRUND_PFLICHT, ERLEDIGT_HINWEIS, GLOBAL_AUS_TITEL, SCHARF_NUR_SUPERUSER, autobuchungFehlertext, autoZeitpunkt, badgeText,
+  AUSNAHME_MIN_ZEICHEN, AUSSCHLUSS_GRUND_PFLICHT, ausnahmeBegruendungGueltig, ausnahmeLaenge, ERLEDIGT_HINWEIS, GLOBAL_AUS_TITEL, SCHARF_NUR_SUPERUSER, autobuchungFehlertext, autoZeitpunkt, badgeText,
   bannerZaehlerText, einschaltFreigabe, entscheidAktionen, grundTexte, istSuperuser, laufMeldung, moeglicheWechsel, moduswechsel,
   planZeilen, quoteProzentText, quoteZeilen, reiterFilter, sammelMeldung, sammelPruefbar, scharfFreigabe, signalTexte, statusBanner,
   steuerSchalterText, umsatzHinweis, zaehlerWert,
@@ -89,6 +89,78 @@ describe('Scharfschaltung: Freigabe', () => {
     expect(einschaltFreigabe(false, 'x').kannSchalten).toBe(false)
     expect(einschaltFreigabe(true, ' ').kannSchalten).toBe(false)
     expect(einschaltFreigabe(true, 'Test').kannSchalten).toBe(true)
+  })
+})
+
+describe('Scharfschaltung: Ausnahme der Mindest-Lauf-/Mengenhürden (nur Superuser)', () => {
+  const nurHuerden = () => autoStatus({ scharf_voraussetzungen: voraussetzungen(true, { probelauf_dauer: false, probelauf_vergleiche: false }) })
+  const mitAusnahme = (gewaehlt: boolean, begruendung: string) => ({ gewaehlt, begruendung })
+
+  it('Testdaten spiegeln das Backend-Flag: nur Hürden offen => Ausnahme möglich', () => {
+    expect(nurHuerden().scharf_verfuegbar).toBe(false)
+    expect(nurHuerden().scharf_mit_ausnahme_moeglich).toBe(true)
+    expect(autoStatus().scharf_mit_ausnahme_moeglich).toBe(false)
+  })
+
+  it('ohne Ausnahme erfüllt: normale Freigabe, nie Ausnahme im Request', () => {
+    const f = scharfFreigabe(autoStatus(), true, 'ok', mitAusnahme(true, 'eine lange Begründung'))
+    expect(f).toMatchObject({ kannSchalten: true, ausnahmeNoetig: false, sendeAusnahme: false })
+  })
+
+  it('nur Hürden offen: ohne Ausnahme gesperrt, Hinweis auf die Ausnahme', () => {
+    const f = scharfFreigabe(nurHuerden(), true, 'ok')
+    expect(f).toMatchObject({ kannSchalten: false, ausnahmeNoetig: true, sendeAusnahme: false })
+    expect(f.blocker).toEqual([])
+    expect(f.sperrgrund).toMatch(/2 Voraussetzungen sind noch nicht erfüllt: abwarten oder die Ausnahme beantragen/)
+  })
+
+  it('Ausnahme gewählt, aber Begründung zu kurz (nach strip) => gesperrt', () => {
+    const f = scharfFreigabe(nurHuerden(), true, 'ok', mitAusnahme(true, '  kurz  '))
+    expect(f).toMatchObject({ kannSchalten: false, ausnahmeGueltig: false, sendeAusnahme: true })
+    expect(f.sperrgrund).toMatch(new RegExp(`mind. ${AUSNAHME_MIN_ZEICHEN} Zeichen`))
+  })
+
+  it('Ausnahme gültig + normale Bestätigung und Begründung => frei, Request mit Ausnahme', () => {
+    const f = scharfFreigabe(nurHuerden(), true, 'ok', mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft'))
+    expect(f).toMatchObject({ kannSchalten: true, ausnahmeGueltig: true, sendeAusnahme: true, sperrgrund: null })
+  })
+
+  it('Ausnahme gültig, aber normale Bestätigung oder Begründung fehlt => weiter gesperrt', () => {
+    const a = mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft')
+    expect(scharfFreigabe(nurHuerden(), false, 'ok', a).sperrgrund).toMatch(/Bestätigung/)
+    expect(scharfFreigabe(nurHuerden(), true, ' ', a).sperrgrund).toMatch(/Begründung/)
+  })
+
+  it('Ausnahme nicht gewählt, aber gültiger Text getippt => nichts wird gesendet', () => {
+    const f = scharfFreigabe(nurHuerden(), true, 'ok', mitAusnahme(false, 'Bestandsobjekt, Buchungen manuell geprüft'))
+    expect(f).toMatchObject({ kannSchalten: false, sendeAusnahme: false })
+  })
+
+  it('Quote nicht erfüllt: keine Ausnahme, Quote ist Blocker', () => {
+    const s = autoStatus({ scharf_voraussetzungen: voraussetzungen(true, { probelauf_dauer: false, probelauf_quote: false }), probelauf_quote: quote({ gleich: 11, abweichungen: 1, bewertet: 12, quote_prozent: '91.7' }) })
+    expect(s.scharf_mit_ausnahme_moeglich).toBe(false)
+    const f = scharfFreigabe(s, true, 'ok', mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft'))
+    expect(f).toMatchObject({ kannSchalten: false, ausnahmeNoetig: false, sendeAusnahme: false })
+    expect(f.blocker.map(b => b.code)).toEqual(['probelauf_quote'])
+  })
+
+  it('Backend-Flag fehlt oder ist false (älteres Backend): nie eine Ausnahme, auch wenn Hürden ausnahme_moeglich tragen', () => {
+    const s = { ...nurHuerden(), scharf_mit_ausnahme_moeglich: false }
+    expect(scharfFreigabe(s, true, 'ok', mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft')).kannSchalten).toBe(false)
+    const { scharf_mit_ausnahme_moeglich: _weg, ...ohneFlag } = nurHuerden()
+    expect(scharfFreigabe(ohneFlag, true, 'ok', mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft')).ausnahmeNoetig).toBe(false)
+  })
+
+  it('Nicht-Superuser: keine Ausnahme, Superuser-Regel hat Vorrang (selbst bei gesetztem Flag)', () => {
+    const s = { ...autoStatus({ scharf_voraussetzungen: voraussetzungen(true, { superuser: false, probelauf_dauer: false }) }), scharf_mit_ausnahme_moeglich: true }
+    const f = scharfFreigabe(s, true, 'ok', mitAusnahme(true, 'Bestandsobjekt, Buchungen manuell geprüft'))
+    expect(f).toMatchObject({ kannSchalten: false, nichtSuperuser: true, ausnahmeNoetig: false, sendeAusnahme: false, sperrgrund: SCHARF_NUR_SUPERUSER })
+  })
+
+  it('Zähler und Mindestlänge zählen nach strip', () => {
+    expect(ausnahmeLaenge('  abc  ')).toBe(3)
+    expect(ausnahmeBegruendungGueltig('123456789')).toBe(false)
+    expect(ausnahmeBegruendungGueltig(' 1234567890 ')).toBe(true)
   })
 })
 

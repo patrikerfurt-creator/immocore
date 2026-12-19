@@ -225,6 +225,135 @@ describe('Karte: Scharfschaltung (Dialog)', () => {
   })
 })
 
+describe('Karte: Scharfschaltung per Ausnahme (nur Superuser)', () => {
+  const GRUND = 'Bestandsobjekt, Zahlungen manuell geprüft'
+  const nurHuerden = () => autoStatus({ scharf_voraussetzungen: voraussetzungen(true, { probelauf_dauer: false, probelauf_vergleiche: false }) })
+
+  async function oeffne(status: ReturnType<typeof autoStatus>) {
+    const user = userEvent.setup()
+    api.status.mockResolvedValue(status)
+    rendere()
+    await user.click(await screen.findByTestId('autobuchung-wechsel-scharf'))
+    return { user, dialog: await screen.findByRole('dialog', { name: 'Auto-Buchung scharf schalten' }) }
+  }
+  async function normalAusfuellen(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
+    await user.click(within(dialog).getByTestId('autobuchung-scharf-bestaetigung'))
+    await user.type(within(dialog).getByLabelText('Begründung (Pflicht)'), 'Probelauf sauber')
+  }
+
+  it('ohne Ausnahme möglich: kein Ausnahme-Bereich, Request ohne ausnahme_begruendung', async () => {
+    api.setzeModus.mockResolvedValue(autoStatus({ modus: 'scharf' }))
+    const { user, dialog } = await oeffne(autoStatus())
+    expect(within(dialog).queryByTestId('autobuchung-ausnahme')).not.toBeInTheDocument()
+    await normalAusfuellen(user, dialog)
+    await user.click(within(dialog).getByTestId('autobuchung-scharf-ok'))
+    await waitFor(() => expect(api.setzeModus).toHaveBeenCalledTimes(1))
+    expect(api.setzeModus.mock.calls[0][1]).toEqual({ modus: 'scharf', bestaetigung: true, begruendung: 'Probelauf sauber' })
+    expect(api.setzeModus.mock.calls[0][1]).not.toHaveProperty('ausnahme_begruendung')
+  })
+
+  it('nur mit Ausnahme möglich: Hürden als überspringbar gekennzeichnet, Quote/Superuser als Blocker nicht, Warntext sichtbar', async () => {
+    const { dialog } = await oeffne(nurHuerden())
+    expect(within(dialog).getByTestId('autobuchung-voraussetzung-ausnahme-probelauf_dauer')).toHaveTextContent('per Ausnahme überspringbar')
+    expect(within(dialog).getByTestId('autobuchung-voraussetzung-ausnahme-probelauf_vergleiche')).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('autobuchung-voraussetzung-ausnahme-probelauf_quote')).not.toBeInTheDocument()
+    expect(within(dialog).queryByTestId('autobuchung-voraussetzung-blocker-probelauf_quote')).not.toBeInTheDocument()   // Quote ok
+    const ausnahme = within(dialog).getByTestId('autobuchung-ausnahme')
+    expect(within(ausnahme).getByTestId('autobuchung-ausnahme-warnung')).toHaveTextContent(/wirkt sofort.*automatisch.*Einstellungsprotokoll als Ausnahme.*100 %/)
+    expect(within(ausnahme).getByLabelText('Ich überspringe die Mindest-Lauf-/Mengenhürden')).not.toBeChecked()
+    expect(within(dialog).getByTestId('autobuchung-scharf-ok')).toBeDisabled()
+  })
+
+  it('Begründung zu kurz sperrt mit Zähler; gültig + gewählt gibt frei und sendet ausnahme_begruendung (getrimmt)', async () => {
+    api.setzeModus.mockResolvedValue(autoStatus({ modus: 'scharf' }))
+    const { user, dialog } = await oeffne(nurHuerden())
+    const ok = within(dialog).getByTestId('autobuchung-scharf-ok')
+    await normalAusfuellen(user, dialog)
+    expect(ok).toBeDisabled()                                                     // Ausnahme noch nicht gewählt
+    await user.click(within(dialog).getByTestId('autobuchung-ausnahme-checkbox'))
+    expect(ok).toBeDisabled()
+    await user.type(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'), '  kurz  ')
+    expect(within(dialog).getByTestId('autobuchung-ausnahme-zaehler')).toHaveTextContent('4 / mind. 10 Zeichen')
+    expect(ok).toBeDisabled()
+    expect(within(dialog).getByTestId('autobuchung-scharf-sperrgrund')).toHaveTextContent(/mind. 10 Zeichen/)
+    await user.clear(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'))
+    await user.type(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'), ` ${GRUND} `)
+    expect(ok).toBeEnabled()
+    await user.click(ok)
+    await waitFor(() => expect(api.setzeModus).toHaveBeenCalledWith('o1', { modus: 'scharf', bestaetigung: true, begruendung: 'Probelauf sauber', ausnahme_begruendung: GRUND }))
+    expect(await screen.findByTestId('autobuchung-karte-meldung')).toHaveTextContent(/scharf geschaltet.*Ausnahme/)
+  })
+
+  it('Ausnahme gewählt, danach wieder abgewählt: Knopf wieder gesperrt, nichts gesendet', async () => {
+    const { user, dialog } = await oeffne(nurHuerden())
+    await normalAusfuellen(user, dialog)
+    await user.click(within(dialog).getByTestId('autobuchung-ausnahme-checkbox'))
+    await user.type(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'), GRUND)
+    expect(within(dialog).getByTestId('autobuchung-scharf-ok')).toBeEnabled()
+    await user.click(within(dialog).getByTestId('autobuchung-ausnahme-checkbox'))
+    expect(within(dialog).getByTestId('autobuchung-scharf-ok')).toBeDisabled()
+    expect(api.setzeModus).not.toHaveBeenCalled()
+  })
+
+  it('Quote-Abweichung: keine Ausnahme, Quote als Blocker gekennzeichnet', async () => {
+    const { dialog } = await oeffne(autoStatus({
+      scharf_voraussetzungen: voraussetzungen(true, { probelauf_dauer: false, probelauf_quote: false }),
+      probelauf_quote: quote({ gleich: 11, abweichungen: 1, bewertet: 12, quote_prozent: '91.7', abweichungen_text: 'Umsatz 12.03.' }),
+    }))
+    expect(within(dialog).queryByTestId('autobuchung-ausnahme')).not.toBeInTheDocument()
+    expect(within(dialog).getByTestId('autobuchung-voraussetzung-blocker-probelauf_quote')).toHaveTextContent('Blocker – nicht übersteuerbar')
+    expect(within(dialog).getByTestId('autobuchung-voraussetzung-ausnahme-probelauf_dauer')).toBeInTheDocument()
+    expect(within(dialog).getByTestId('autobuchung-scharf-ok')).toBeDisabled()
+  })
+
+  it('kein Superuser: keine Ausnahme, Superuser-Voraussetzung ist Blocker', async () => {
+    const { dialog } = await oeffne(autoStatus({ scharf_voraussetzungen: voraussetzungen(true, { superuser: false, probelauf_dauer: false }) }))
+    expect(within(dialog).queryByTestId('autobuchung-ausnahme')).not.toBeInTheDocument()
+    expect(within(dialog).getByTestId('autobuchung-voraussetzung-blocker-superuser')).toBeInTheDocument()
+    expect(within(dialog).getByTestId('autobuchung-scharf-sperrgrund')).toHaveTextContent('nur Superusern vorbehalten')
+    expect(within(dialog).getByTestId('autobuchung-scharf-ok')).toBeDisabled()
+  })
+
+  it('Backend-Fehler 400 zur Ausnahme wird mit konkreter Meldung angezeigt, Dialog bleibt offen', async () => {
+    api.setzeModus.mockRejectedValue(apiFehlerMit(400, { error: 'Begründung der Ausnahme zu kurz' }))
+    const { user, dialog } = await oeffne(nurHuerden())
+    await normalAusfuellen(user, dialog)
+    await user.click(within(dialog).getByTestId('autobuchung-ausnahme-checkbox'))
+    await user.type(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'), GRUND)
+    await user.click(within(dialog).getByTestId('autobuchung-scharf-ok'))
+    expect(await within(dialog).findByText('Begründung der Ausnahme zu kurz')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('403 und 409 bei der Ausnahme: konkrete Backend-Meldung', async () => {
+    api.setzeModus.mockRejectedValueOnce(apiFehlerMit(403, { error: 'Nur Superuser.' }))
+    const { user, dialog } = await oeffne(nurHuerden())
+    await normalAusfuellen(user, dialog)
+    await user.click(within(dialog).getByTestId('autobuchung-ausnahme-checkbox'))
+    await user.type(within(dialog).getByLabelText('Begründung der Ausnahme (Pflicht)'), GRUND)
+    await user.click(within(dialog).getByTestId('autobuchung-scharf-ok'))
+    expect(await within(dialog).findByText('Keine Berechtigung: Nur Superuser.')).toBeInTheDocument()
+    api.setzeModus.mockRejectedValueOnce(apiFehlerMit(409, { error: 'Schalter aus.' }))
+    await user.click(within(dialog).getByTestId('autobuchung-scharf-ok'))
+    expect(await within(dialog).findByText('Nicht möglich: Schalter aus.')).toBeInTheDocument()
+  })
+
+  it('Einstellungsprotokoll: Zeile mit ausnahme=true trägt das Badge „Ausnahme“, normale Zeile nicht', async () => {
+    api.status.mockResolvedValue(autoStatus({
+      protokoll: [
+        { modus_alt: 'probelauf', modus_neu: 'scharf', geaendert_am: '2027-02-02T08:00:00Z', geaendert_von: 'admin', begruendung: 'Ausnahme', ausnahme: true },
+        { modus_alt: 'aus', modus_neu: 'probelauf', geaendert_am: '2027-01-02T08:00:00Z', geaendert_von: 'admin', begruendung: 'Start', ausnahme: false },
+        { modus_alt: 'scharf', modus_neu: 'aus', geaendert_am: '2027-01-01T08:00:00Z', geaendert_von: 'admin', begruendung: 'alt' },
+      ],
+    }))
+    rendere()
+    const zeilen = await screen.findAllByTestId('autobuchung-protokoll-zeile')
+    expect(within(zeilen[0]).getByTestId('autobuchung-protokoll-ausnahme')).toHaveTextContent('Ausnahme')
+    expect(within(zeilen[1]).queryByTestId('autobuchung-protokoll-ausnahme')).not.toBeInTheDocument()
+    expect(within(zeilen[2]).queryByTestId('autobuchung-protokoll-ausnahme')).not.toBeInTheDocument()
+  })
+})
+
 describe('Karte: Lauf jetzt', () => {
   it('ruft den Lauf auf und zeigt die Zusammenfassung', async () => {
     const user = userEvent.setup()

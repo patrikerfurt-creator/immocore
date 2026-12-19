@@ -168,7 +168,12 @@ export function MietAutobuchungKarte({ objektId }: { objektId: string }) {
                         <tr key={i} className="border-t align-top" data-testid="autobuchung-protokoll-zeile">
                           <td className="pr-3 whitespace-nowrap">{autoZeitpunkt(p.geaendert_am)}</td>
                           <td className="pr-3">{p.geaendert_von}</td>
-                          <td className="pr-3 whitespace-nowrap">{MODUS_LABEL[p.modus_alt]} → {MODUS_LABEL[p.modus_neu]}</td>
+                          <td className="pr-3 whitespace-nowrap">
+                            {MODUS_LABEL[p.modus_alt]} → {MODUS_LABEL[p.modus_neu]}
+                            {p.ausnahme === true && (
+                              <span className="ml-2 inline-flex px-1.5 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800" data-testid="autobuchung-protokoll-ausnahme">Ausnahme</span>
+                            )}
+                          </td>
                           <td>{p.begruendung || '—'}</td>
                         </tr>
                       ))}
