@@ -193,7 +193,7 @@ class SchalterTest(VerbuchenBasis):
 
 
 class CodeSperreBis6c4Test(VerbuchenBasis):
-    """W1: harte Code-Sperre ``_FOLGESTELLEN_6C4_FERTIG`` - auch mit beiden Umgebungsschaltern EIN wird nichts verbucht (6c-4 entfernt die Konstante)."""
+    """W1: harte Code-Sperre ``_FOLGESTELLEN_6C4_FERTIG`` - auch mit beiden Umgebungsschaltern EIN wird nichts verbucht (bleibt bis zur ausdruecklichen Freigabe gesperrt)."""
 
     def test_ohne_freigabe_gesperrt_auch_bei_aktiv_true(self):
         abr = self.szenario()
@@ -201,7 +201,7 @@ class CodeSperreBis6c4Test(VerbuchenBasis):
             with self.assertRaises(BKVerbuchungGesperrt) as ctx:
                 self.verbuche(abr)
         self.assertEqual(ctx.exception.fehlercode, 'schalter_aus')
-        self.assertIn('Verbuchung erst nach Stufe 6c-4 (Folgestellen: Voranmeldung, J2, Kontoauszug, Vertragssperre) freigegeben', ctx.exception.messages[0])
+        self.assertIn('Verbuchung ist bis zur ausdrücklichen Freigabe (Test/Prod, offene Steuerberater-/Anwaltsfragen) technisch gesperrt.', ctx.exception.messages[0])
         self.assertEqual(MietBKAbrechnung.objects.get(pk=abr.pk).status, 'geprueft')
         nichts_gebucht(self)
 
@@ -210,7 +210,7 @@ class CodeSperreBis6c4Test(VerbuchenBasis):
         with mock.patch.object(verbuchung, '_FOLGESTELLEN_6C4_FERTIG', False):
             v = verbuchung.verbuchungsvorschau(abr)
         self.assertEqual((v['schalter']['aktiv'], v['schalter']['folgestellen_fertig'], v['schalter']['frei'], v['verbuchbar']), (True, False, False, False))
-        self.assertIn('Stufe 6c-4', v['schalter']['grund'])
+        self.assertIn('ausdrücklichen Freigabe', v['schalter']['grund'])
         frei = verbuchung.verbuchungsvorschau(abr)
         self.assertEqual((frei['schalter']['folgestellen_fertig'], frei['schalter']['grund'], frei['verbuchbar']), (True, None, True))
 
@@ -229,7 +229,7 @@ class CodeSperreBis6c4Test(VerbuchenBasis):
 
 
 class CodeSperreStandardTest(SimpleTestCase):
-    """Der echte Code-Stand ohne Test-Patch: gesperrt, egal was die Umgebung sagt (loest sich erst mit der Entfernung der Konstante in 6c-4)."""
+    """Der echte Code-Stand ohne Test-Patch: gesperrt, egal was die Umgebung sagt (loest sich erst mit der ausdruecklichen Freigabe)."""
 
     @override_settings(MIET_BK_ABRECHNUNG_AKTIV=True, MIET_BK_ABRECHNUNG_UST_AKTIV=True)
     def test_standard_ist_gesperrt(self):
@@ -237,7 +237,7 @@ class CodeSperreStandardTest(SimpleTestCase):
         with self.assertRaises(BKVerbuchungGesperrt) as ctx:
             verbuchung.pruefe_bk_aktiv()
         self.assertEqual(ctx.exception.fehlercode, 'schalter_aus')
-        self.assertIn('6c-4', ctx.exception.messages[0])
+        self.assertIn('ausdrücklichen Freigabe', ctx.exception.messages[0])
         self.assertIsNotNone(verbuchung.freigabegrund(ust_noetig=True))
 
 

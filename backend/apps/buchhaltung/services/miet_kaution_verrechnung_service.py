@@ -146,7 +146,7 @@ def _faellige(sollstellungen, datum: date, sollstellungs_ids) -> list:
 
 
 MSG_BK_GUTSCHRIFT_UNVERRECHNET = (
-    'Der Mieter hat ein unverrechnetes Guthaben aus einer Betriebskostenabrechnung ({betrag} €), während die Kaution gegen eine BK-Nachzahlung verrechnet würde. '
+    'Der Mieter hat ein unverrechnetes Guthaben aus einer Betriebskostenabrechnung ({betrag}), während die Kaution gegen eine BK-Nachzahlung verrechnet würde. '
     'Bitte zuerst prüfen, ob das Guthaben mit der Nachzahlung verrechnet werden soll (Mieterkonto, Guthaben verrechnen).'
 )
 
@@ -157,13 +157,14 @@ def _bk_gutschrift_warnung(kaution, zuordnung) -> list:
     from django.db.models import F, Sum
 
     from apps.buchhaltung.models import MietZahlung
+    from apps.buchhaltung.services.bk_stammdaten_service import _euro
 
     if not any(ss.typ == 'bk_abrechnung' for ss, _v in zuordnung):
         return []
     offen = MietZahlung.objects.filter(
         mietvertrag_id=kaution.mietvertrag_id, quelle='bk_erstattung', status='aktiv', betrag_zugeordnet__lt=F('betrag'),
     ).aggregate(s=Sum(F('betrag') - F('betrag_zugeordnet')))['s']
-    return [MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=offen)] if offen else []
+    return [MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=_euro(offen))] if offen else []
 
 
 def _plane(kaution, betrag, datum, sollstellungs_ids, sollstellungen) -> _VerrechnungPlan:

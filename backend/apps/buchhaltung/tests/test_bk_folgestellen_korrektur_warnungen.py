@@ -1,5 +1,10 @@
-"""Phase 6c-4: Korrektur - (f) ``bk_korrektur_steuerstatus_geaendert`` nur bei vorher verbuchtem Betrag, (g) Warnungen ``korrektur_offene_vorversion_ist`` und
-``korrektur_gegenposten_offen`` (kein Blocker, keine automatische Verrechnung), (h) ``ergebnis_*``/``vorher_verbucht_*`` je Zeile der Verbuchungsvorschau."""
+"""Phase 6c-4: Korrektur - (f) ``bk_korrektur_steuerstatus_geaendert`` nur bei vorher verbuchtem Betrag, (g) Hindernis ``korrektur_gutschrift_offene_nachzahlung_ist`` (W1, vorher Warnung) und
+Warnung ``korrektur_gegenposten_offen`` (kein Blocker, keine automatische Verrechnung), (h) ``ergebnis_*``/``vorher_verbucht_*`` je Zeile der Verbuchungsvorschau."""
+from unittest import mock
+
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from apps.buchhaltung.models import MietSollstellung
 from apps.buchhaltung.services import bk_berechnung_service as berechnung
 from apps.buchhaltung.services import bk_verbuchung_service as verbuchung
@@ -8,7 +13,9 @@ from apps.buchhaltung.tests.bk_korrektur_basis import D1, D2, KorrekturBasis
 from apps.buchhaltung.tests.bk_verbuchen_basis import V2_ALT_GS
 
 STEUERSTATUS = 'bk_korrektur_steuerstatus_geaendert'
-OFFEN_IST = 'korrektur_offene_vorversion_ist'
+OFFEN_IST = 'korrektur_offene_vorversion_ist'                              # entfaellt (W1): Warnung wurde zum Hindernis
+ABFRAGEN_PLAN_MAX = 16                                                          # gemessen 11 bei zwei Mietern; waechst nicht je Mieter
+HINDERNIS = 'korrektur_gutschrift_offene_nachzahlung_ist'
 GEGENPOSTEN = 'korrektur_gegenposten_offen'
 
 
@@ -108,8 +115,9 @@ class WarnungGegenpostenTest(WarnungenSollBasis):
         self.assertIn(GEGENPOSTEN, codes(d['warnungen']))
 
 
-class WarnungOffeneVorversionIstTest(KorrekturBasis):
-    """Ist-Versteuerung: eine Gutschrift mindert die USt zu D fuer eine nie versteuerte (unbezahlte) Forderung."""
+class HindernisGutschriftOffeneNachzahlungIstTest(KorrekturBasis):
+    """W1 (konservativ bis zur Entscheidung des Steuerberaters S9): Ist-Versteuerung - eine Korrektur-Gutschrift mindert die USt zu D fuer eine nie versteuerte
+    (unbezahlte) Forderung; solange die Vorversions-Nachzahlung offen ist, ist das ein HINDERNIS (steuerpflichtiger Vertrag), kein Warnhinweis."""
 
     def setUp(self):
         super().setUp()
@@ -118,31 +126,122 @@ class WarnungOffeneVorversionIstTest(KorrekturBasis):
 
     def plan(self, kosten_netto='1350.00', kosten_ust='256.50'):
         v2 = self.geprueft_v2(self.v1abr, kosten_netto, kosten_ust)
-        return verbuchung.plane_verbuchung(v2, D2)
+        return v2, verbuchung.plane_verbuchung(v2, D2)
 
-    def test_beide_warnungen_bei_offener_nachzahlung(self):
-        plan = self.plan()
-        self.assertEqual(sorted(codes(plan.warnungen, self.v1.pk)), sorted([OFFEN_IST, GEGENPOSTEN]))
-        self.assertEqual(codes(plan.warnungen, self.v2.pk), [GEGENPOSTEN])            # V2 steuerfrei: keine USt-Warnung, nur der offene Gegenposten
-        ist = next(e for e in plan.warnungen if e['code'] == OFFEN_IST)
-        self.assertIn('nie versteuerte Forderung', ist['meldung'])
-        self.assertIn('Verrechnung', ist['meldung'])
-        self.assertEqual(plan.hindernisse, [])
+    def test_hindernis_nur_beim_steuerpflichtigen_vertrag(self):
+        _v2, plan = self.plan()
+        self.assertEqual(codes(plan.hindernisse), [HINDERNIS])
+        self.assertEqual(codes(plan.hindernisse, self.v1.pk), [HINDERNIS])
+        self.assertEqual(plan.hindernisse[0]['schwere'], 'hindernis')
+        self.assertEqual(codes(plan.warnungen, self.v1.pk), [GEGENPOSTEN])                # der offene Gegenposten bleibt zusaetzlich Warnung
+        self.assertEqual(codes(plan.warnungen, self.v2.pk), [GEGENPOSTEN])                # V2 steuerfrei: nur Warnung, kein Hindernis
+        self.assertNotIn(OFFEN_IST, codes(plan.warnungen))                                 # die alte Warnung gibt es nicht mehr
 
-    def test_teilzahlung_der_nachzahlung_warnt_noch(self):
+    def test_text_nennt_steuerberater_s9(self):
+        _v2, plan = self.plan()
+        meldung = plan.hindernisse[0]['meldung']
+        self.assertIn('würde USt für eine noch nicht versteuerte Forderung mindern', meldung)
+        self.assertIn('Zahlung/Verrechnung', meldung)
+        self.assertIn('Steuerberater S9', meldung)
+        self.assertIn(self.v1.vertragsnummer, meldung)
+
+    def test_vorschau_nicht_verbuchbar(self):
+        v2, _plan = self.plan()
+        d = verbuchung.verbuchungsvorschau(v2, D2)
+        self.assertFalse(d['verbuchbar'])
+        self.assertEqual([h['code'] for h in d['hindernisse']], [HINDERNIS])
+
+    def test_verbuchen_service_wirft_hindernisse_und_bucht_nichts(self):
+        v2, _plan = self.plan()
+        gutschriften = len(self.gutschriften(self.v1, aktiv=False))
+        with self.assertRaises(berechnung.BKAbrechnungHindernisse) as ctx:
+            self.verbuche(v2, D2)
+        self.assertEqual([h['code'] for h in ctx.exception.hindernisse], [HINDERNIS])
+        self.assertEqual(len(self.gutschriften(self.v1, aktiv=False)), gutschriften)
+        self.assertEqual(self.status(v2), 'geprueft')
+
+    def test_api_verbuchen_400_mit_hindernisliste(self):
+        v2, _plan = self.plan()
+        r = self.client.post(f'/api/v1/bk/abrechnungen/{v2.pk}/verbuchen/',
+                             {'vorschau_hash': v2.vorschau_hash, 'abrechnungsdatum': D2.isoformat()}, format='json')
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual([h['code'] for h in r.data['hindernisse']], [HINDERNIS])
+
+    def test_teilzahlung_der_nachzahlung_bleibt_hindernis(self):
         ss = self.sollstellungen(self.v1)[0]
         from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung
         erfasse_miet_zahlung(ss.personenkonto, self.bank(), D('100.00'), D2, self.user, sollstellungs_ids=[ss.pk])
-        self.assertIn(OFFEN_IST, codes(self.plan().warnungen, self.v1.pk))
+        _v2, plan = self.plan()
+        self.assertEqual(codes(plan.hindernisse, self.v1.pk), [HINDERNIS])
 
-    def test_keine_warnung_nach_voller_zahlung(self):
+    def test_nach_voller_zahlung_der_vorversion_moeglich(self):
         for v in (self.v1, self.v2):
             self.zahl_ss(self.sollstellungen(v)[0], D2)
-        self.assertEqual(codes(self.plan().warnungen), [])
+        v2, plan = self.plan()
+        self.assertEqual((codes(plan.hindernisse), codes(plan.warnungen)), ([], []))
+        self.verbuche(v2, D2)
+        self.assertEqual(self.status(v2), 'verbucht')
 
-    def test_keine_ist_warnung_bei_nachzahlung_der_korrektur(self):
-        self.assertEqual(codes(self.plan('1500.00', '285.00').warnungen), [])
+    def test_nach_verrechnung_der_vorversion_moeglich(self):
+        """Die offene Nachzahlung der Vorversion wird mit einem Guthaben verrechnet (Zahlung 249,90: 11,90 Miete + 238 Guthaben) -> kein Hindernis mehr."""
+        from datetime import date
+        from apps.buchhaltung.services.miet_sollstellung_service import legt_miet_sollstellung_an
+        from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung, verrechne_guthaben
+        from apps.personen.models import Mietvertrag
+        Mietvertrag.objects.filter(pk=self.v1.pk).update(kaltmiete=D('10.00'), nebenkosten_vorauszahlung=D('0.00'))
+        self.v1.refresh_from_db()
+        miete = legt_miet_sollstellung_an(self.v1, date(2028, 1, 1), self.user)
+        self.assertEqual(miete.summe_brutto, D('11.90'))
+        z = erfasse_miet_zahlung(self.v1.personenkonto, self.bank(), D('249.90'), D2, self.user, sollstellungs_ids=[miete.pk])
+        self.assertEqual(z.guthaben, D('238.00'))
+        ss1 = self.sollstellungen(self.v1)[0]
+        verrechne_guthaben(z, self.user, D2, [ss1.pk])
+        ss1.refresh_from_db()
+        self.assertEqual(ss1.ist_betrag, D('238.00'))
+        _v2, plan = self.plan()
+        self.assertEqual(codes(plan.hindernisse, self.v1.pk), [])
 
+    def test_nachzahlung_der_korrektur_unberuehrt(self):
+        _v2, plan = self.plan('1500.00', '285.00')
+        self.assertEqual((codes(plan.hindernisse), codes(plan.warnungen)), ([], []))
+
+
+class HindernisSollUndSteuerfreiUnberuehrtTest(KorrekturBasis):
+
+    def test_soll_methode_nur_warnung(self):
+        v1 = self.verbuchte_v1()                                           # Soll, SS 238 offen
+        self.heute.return_value = D2
+        v2 = self.geprueft_v2(v1, '1350.00', '256.50')
+        plan = verbuchung.plane_verbuchung(v2, D2)
+        self.assertEqual(plan.hindernisse, [])
+        self.assertIn(GEGENPOSTEN, codes(plan.warnungen, self.v1.pk))
+        self.verbuche(v2, D2)                                              # bleibt verbuchbar
+        self.assertEqual(self.status(v2), 'verbucht')
+
+    def test_steuerfreier_vertrag_in_ist_methode_unberuehrt(self):
+        v1 = self.verbuchte_v1(methode='ist')
+        self.heute.return_value = D2
+        v2 = self.geprueft_v2(v1, '1350.00', '256.50')
+        plan = verbuchung.plane_verbuchung(v2, D2)
+        self.assertEqual(codes(plan.hindernisse, self.v2.pk), [])
+        self.assertEqual(codes(plan.hindernisse, self.v1.pk), [HINDERNIS])
+
+
+class KorrekturEintraegeAbfragenTest(KorrekturBasis):
+    """N+1 beseitigt: Kette und Zeilen der Vorversionen werden einmal je Plan geladen, nicht je Mieter (hier zwei Mieter mit Gutschrift)."""
+
+    def test_kette_und_zeilen_einmal_je_plan(self):
+        v1 = self.verbuchte_v1()
+        self.heute.return_value = D2
+        v2 = self.geprueft_v2(v1, '1350.00', '256.50')
+        with mock.patch.object(verbuchung, '_kette_absteigend', wraps=verbuchung._kette_absteigend) as kette:
+            with CaptureQueriesContext(connection) as ctx:
+                plan = verbuchung.plane_verbuchung(v2, D2)
+        self.assertEqual(len(plan.mieter), 2)
+        self.assertEqual(kette.call_count, 1)
+        vorversion_abfragen = [q['sql'] for q in ctx.captured_queries if 'bk_mieterabrechnung' in q['sql'].lower() and ' IN (' in q['sql']]
+        self.assertLessEqual(len(vorversion_abfragen), 1)
+        self.assertLessEqual(len(ctx.captured_queries), ABFRAGEN_PLAN_MAX)
 
 
 class VorschauErgebnisFelderTest(KorrekturBasis):

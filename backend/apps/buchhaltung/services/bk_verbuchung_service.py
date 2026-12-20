@@ -32,7 +32,7 @@ from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
 
 from . import miet_sollstellung_service as ss_service
 from .bk_abrechnung_service import BKAbrechnungKonflikt, BKVerbuchungGesperrt
-from .bk_stammdaten_service import ERLOESKONTO_BK, _hindernis, _warnung
+from .bk_stammdaten_service import ERLOESKONTO_BK, _euro, _hindernis, _warnung
 
 D0 = Decimal('0.00')
 STATUS_FEST_AKTIV = ('verbucht', 'versendet')              # eine gueltige, nicht ersetzte/stornierte Version
@@ -43,7 +43,7 @@ MELDUNG_SCHALTER_AUS = (
     '(Einstellung MIET_BK_ABRECHNUNG_AKTIV ist aus). Berechnen, Vorschau und Prüfen sind weiterhin möglich.'
 )
 MELDUNG_FOLGESTELLEN_6C4 = (
-    'Verbuchung erst nach Stufe 6c-4 (Folgestellen: Voranmeldung, J2, Kontoauszug, Vertragssperre) freigegeben.'
+    'Verbuchung ist bis zur ausdrücklichen Freigabe (Test/Prod, offene Steuerberater-/Anwaltsfragen) technisch gesperrt.'
 )
 MELDUNG_UST_SCHALTER_AUS = (
     'Die Verbuchung steuerpflichtiger Betriebskostenabrechnungen (Umsatzsteuer-Option) ist auf diesem System nicht freigeschaltet '
@@ -55,8 +55,9 @@ MELDUNG_UST_SCHALTER_AUS = (
 # Schalter
 # ---------------------------------------------------------------------------
 
-# Harte technische Sperre (unabhaengig von der Umgebung): solange die Folgestellen der Verbuchung (Voranmeldungszeilen, J2, Kontoauszug/OP-Liste,
-# Vertragssperre; Stufe 6c-4) fehlen, bucht KEIN System - auch nicht mit MIET_BK_ABRECHNUNG_AKTIV=True. Stufe 6c-4 entfernt diese Konstante.
+# Harte technische Sperre (unabhaengig von der Umgebung): die Folgestellen der Verbuchung (Voranmeldungszeilen, J2, Kontoauszug/OP-Liste, Vertragssperre;
+# Stufe 6c-4) sind gebaut, die Verbuchung bleibt aber bis zur ausdruecklichen Freigabe (Test/Prod, offene Steuerberater-/Anwaltsfragen) gesperrt: KEIN System
+# bucht - auch nicht mit MIET_BK_ABRECHNUNG_AKTIV=True. Nur die Freigabe-Entscheidung setzt diese Konstante auf True.
 _FOLGESTELLEN_6C4_FERTIG = False
 
 def bk_aktiv() -> bool:
@@ -375,9 +376,9 @@ def _hindernisse_mieter(m: MieterPlan, mv_nr: str) -> list:
                                  mietvertrag_id=ma.mietvertrag_id))
     if not m.steuerpflichtig and m.ust != 0:
         fehler.append(_hindernis('ust_bei_steuerfrei', f'Vertrag {mv_nr}: Ein steuerfreier Vertrag hat keine Umsatzsteuer (§ 14c UStG), die Abrechnung weist aber '
-                                 f'{m.ust} aus; bitte die Abrechnung neu berechnen.', mietvertrag_id=ma.mietvertrag_id))
+                                 f'{_euro(m.ust)} aus; bitte die Abrechnung neu berechnen.', mietvertrag_id=ma.mietvertrag_id))
     if (m.netto == 0 and m.ust != 0) or m.netto * m.ust < 0:
-        fehler.append(_hindernis('rundung_inkonsistent', f'Vertrag {mv_nr}: Nettobetrag ({m.netto}) und Umsatzsteuer ({m.ust}) passen nicht zusammen '
+        fehler.append(_hindernis('rundung_inkonsistent', f'Vertrag {mv_nr}: Nettobetrag ({_euro(m.netto)}) und Umsatzsteuer ({_euro(m.ust)}) passen nicht zusammen '
                                  '(Rundung); bitte die Abrechnung prüfen.', mietvertrag_id=ma.mietvertrag_id))
     return fehler
 
@@ -415,38 +416,58 @@ def _hindernisse_entfallen(abrechnung: MietBKAbrechnung, rows: list) -> list:
     nummern = dict(Mietvertrag.objects.filter(pk__in=fehlende).values_list('pk', 'vertragsnummer'))
     return [
         _hindernis('bk_korrektur_vertrag_entfallen',
-                   f'Vertrag {nummern.get(vid, vid)}: In der verbuchten Vorversion wurden {vorher[vid].brutto} € abgerechnet, die Korrektur enthält den Vertrag aber nicht mehr; '
+                   f'Vertrag {nummern.get(vid, vid)}: In der verbuchten Vorversion wurden {_euro(vorher[vid].brutto)} abgerechnet, die Korrektur enthält den Vertrag aber nicht mehr; '
                    'eine Korrektur als Differenz ist so nicht möglich (Storno der Abrechnung).', mietvertrag_id=vid)
         for vid in sorted(fehlende, key=str)
     ]
 
 
-def _korrektur_warnungen(abrechnung: MietBKAbrechnung, m: MieterPlan, mv_nr: str) -> list:
-    """Warnungen (kein Blocker, keine automatische Verrechnung - N11) einer Korrekturversion, die fuer den Vertrag etwas bucht:
+MSG_KORREKTUR_GUTSCHRIFT_OFFENE_NACHZAHLUNG_IST = (
+    'Korrektur-Gutschrift bei Ist-Versteuerung würde USt für eine noch nicht versteuerte Forderung mindern. '
+    'Bitte zuerst die offene Nachzahlung der Vorversion klären (Zahlung/Verrechnung) – Entscheidung Steuerberater S9.'
+)
 
-    * ``korrektur_offene_vorversion_ist``: Methode 'ist', steuerpflichtiger Vertrag, die Korrektur erzeugt eine Gutschrift, aber BK-Sollstellungen der Vorversionen sind noch offen -
-      die USt-Minderung der Gutschrift entsteht zu D fuer eine nie versteuerte Forderung (Ist: USt erst bei Zahlung); eine Verrechnung ist noetig.
-    * ``korrektur_gegenposten_offen``: Gegenposten - bei einer Gutschrift ist eine alte Nachzahlung noch offen, bei einer Nachzahlung eine alte Gutschrift
-      noch unverrechnet; Nachzahlung und Guthaben bestehen dann nebeneinander (bitte verrechnen).
-    """
+
+@dataclass(frozen=True)
+class _KorrekturKontext:
+    """Je Vertrag, was die Vorversionen der Kette noch offen haben (einmal je Plan geladen, nicht je Mieter): ``offene_ss`` = Vertraege mit einer nicht stornierten,
+    nicht voll bezahlten BK-Sollstellung, ``offene_gs`` = Vertraege mit einer aktiven, nicht voll verrechneten BK-Gutschrift."""
+    offene_ss: frozenset = frozenset()
+    offene_gs: frozenset = frozenset()
+
+
+def _korrektur_kontext(abrechnung: MietBKAbrechnung) -> _KorrekturKontext:
+    """Laedt Kette und Zeilen der Vorversionen sowie deren offene Sollstellungen/Gutschriften in konstant vielen Abfragen (Version 1: leer)."""
     from apps.buchhaltung.models import MietSollstellung, MietZahlung
 
+    if abrechnung.ersetzt_id is None:
+        return _KorrekturKontext()
+    vorversionen = [a.pk for a in _kette_absteigend(abrechnung)[1:]]
+    zeilen = list(MietBKMieterabrechnung.objects.filter(abrechnung_id__in=vorversionen).values_list('mietvertrag_id', 'sollstellung_id', 'gutschrift_id'))
+    ss_zu_vertrag = {ss: vid for vid, ss, _gs in zeilen if ss is not None}
+    gs_zu_vertrag = {gs: vid for vid, _ss, gs in zeilen if gs is not None}
+    offene_ss = MietSollstellung.objects.filter(pk__in=list(ss_zu_vertrag), storniert_am__isnull=True, ist_betrag__lt=models.F('summe_brutto')).values_list('pk', flat=True)
+    offene_gs = MietZahlung.objects.filter(pk__in=list(gs_zu_vertrag), status='aktiv', betrag_zugeordnet__lt=models.F('betrag')).values_list('pk', flat=True)
+    return _KorrekturKontext(offene_ss=frozenset(ss_zu_vertrag[pk] for pk in offene_ss), offene_gs=frozenset(gs_zu_vertrag[pk] for pk in offene_gs))
+
+
+def _korrektur_eintraege(abrechnung: MietBKAbrechnung, m: MieterPlan, mv_nr: str, kontext: _KorrekturKontext) -> tuple:
+    """``(Hindernisse, Warnungen)`` einer Korrekturversion, die fuer den Vertrag etwas bucht (keine automatische Verrechnung - N11):
+
+    * HINDERNIS ``korrektur_gutschrift_offene_nachzahlung_ist``: Methode 'ist', steuerpflichtiger Vertrag, die Korrektur erzeugt eine Gutschrift, aber eine BK-Sollstellung der
+      Vorversionen ist noch nicht voll bezahlt - die USt-Minderung der Gutschrift entsteht zu D fuer eine nie versteuerte Forderung (Ist: USt erst bei Zahlung).
+      Konservativ gesperrt bis zur Entscheidung des Steuerberaters (S9); nach Zahlung/Verrechnung der Vorversion moeglich.
+    * WARNUNG ``korrektur_gegenposten_offen``: Gegenposten - bei einer Gutschrift ist eine alte Nachzahlung noch offen, bei einer Nachzahlung eine alte Gutschrift
+      noch unverrechnet; Nachzahlung und Guthaben bestehen dann nebeneinander (bitte verrechnen).
+    """
     if abrechnung.ersetzt_id is None or m.art not in ('nachzahlung', 'erstattung'):
-        return []
-    vorversionen = [a.pk for a in _kette(abrechnung) if a.version < abrechnung.version]
-    zeilen = list(MietBKMieterabrechnung.objects.filter(abrechnung_id__in=vorversionen, mietvertrag_id=m.mieterabrechnung.mietvertrag_id))
-    ss_ids = [z.sollstellung_id for z in zeilen if z.sollstellung_id is not None]
-    gs_ids = [z.gutschrift_id for z in zeilen if z.gutschrift_id is not None]
-    offene_ss = list(MietSollstellung.objects.filter(pk__in=ss_ids, storniert_am__isnull=True, ist_betrag__lt=models.F('summe_brutto')))
-    offene_gs = list(MietZahlung.objects.filter(pk__in=gs_ids, status='aktiv', betrag_zugeordnet__lt=models.F('betrag')))
+        return [], []
     mv_id = m.mieterabrechnung.mietvertrag_id
-    warnungen = []
+    offene_ss = mv_id in kontext.offene_ss
+    offene_gs = mv_id in kontext.offene_gs
+    hindernisse, warnungen = [], []
     if m.art == 'erstattung' and m.methode == 'ist' and m.steuerpflichtig and offene_ss:
-        warnungen.append(_warnung(
-            'korrektur_offene_vorversion_ist',
-            f'Vertrag {mv_nr}: Die Korrektur erzeugt eine Gutschrift, die BK-Nachzahlung der Vorversion ist aber noch offen (Ist-Versteuerung): die Umsatzsteuer-Minderung '
-            'der Gutschrift entsteht zum Abrechnungsdatum für eine nie versteuerte Forderung. Eine Verrechnung von Gutschrift und offener Nachzahlung ist nötig; '
-            'bitte mit dem Steuerberater klären.', mietvertrag_id=mv_id))
+        hindernisse.append(_hindernis('korrektur_gutschrift_offene_nachzahlung_ist', f'Vertrag {mv_nr}: ' + MSG_KORREKTUR_GUTSCHRIFT_OFFENE_NACHZAHLUNG_IST, mietvertrag_id=mv_id))
     if (m.art == 'erstattung' and offene_ss) or (m.art == 'nachzahlung' and offene_gs):
         gegen = ('die Korrektur erzeugt eine Gutschrift, eine alte BK-Nachzahlung ist aber noch offen' if m.art == 'erstattung'
                  else 'die Korrektur erzeugt eine Nachzahlung, eine alte BK-Gutschrift ist aber noch nicht verrechnet')
@@ -454,7 +475,7 @@ def _korrektur_warnungen(abrechnung: MietBKAbrechnung, m: MieterPlan, mv_nr: str
             'korrektur_gegenposten_offen',
             f'Vertrag {mv_nr}: Gegenposten offen - {gegen}. Bitte Nachzahlung und Guthaben am Mieterkonto verrechnen (es wird nichts automatisch verrechnet).',
             mietvertrag_id=mv_id))
-    return warnungen
+    return hindernisse, warnungen
 
 
 def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None, *, frist_ausnahme: bool = False) -> VerbuchungsPlan:
@@ -465,7 +486,8 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
     ``personenkonto_fehlt``/``personenkonto_falsch``, ``rundung_inkonsistent``, ``wj_fehlt``/``wj_geschlossen``, ``konto_fehlt`` (41610, bei USt-Option 1776,
     streng im Wirtschaftsjahr von D), ``va_zeitraum_verbucht`` (Voranmeldung des Zeitraums von D verbucht und Gutschrift bzw. Soll-Nachzahlung),
     ``frist_abgelaufen`` (Wohnraum-Nachzahlung nach ``frist_bis``; ``frist_ausnahme`` hebt sie auf). Warnungen: ``frist_abgelaufen_gewerbe``, ``frist_knapp``,
-    ``personenkonto_archiviert``, bei Korrekturen ``korrektur_offene_vorversion_ist`` und ``korrektur_gegenposten_offen`` (6c-4, kein Blocker). Ohne Abrechnungsdatum
+    ``personenkonto_archiviert``, bei Korrekturen ``korrektur_gegenposten_offen`` (6c-4, kein Blocker); Hindernis bei Korrekturen:
+    ``korrektur_gutschrift_offene_nachzahlung_ist`` (Ist-Methode, steuerpflichtig, Gutschrift bei noch nicht bezahlter Vorversions-Nachzahlung; S9). Ohne Abrechnungsdatum
     gilt heute.
     """
     from apps.konten.models import Personenkonto
@@ -496,6 +518,7 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
         ))
     plan.hindernisse += _hindernisse_entfallen(abrechnung, rows)
     zu_buchen = plan.zu_buchen
+    korrektur_kontext = _korrektur_kontext(abrechnung) if zu_buchen else _KorrekturKontext()
     for m in zu_buchen:
         nr = m.mieterabrechnung.mietvertrag.vertragsnummer
         plan.hindernisse += _hindernisse_mieter(m, nr)
@@ -505,7 +528,9 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
         h, w = _frist_eintraege(abrechnung, datum, m, nr, frist_ausnahme)
         plan.hindernisse += h
         plan.warnungen += w
-        plan.warnungen += _korrektur_warnungen(abrechnung, m, nr)
+        h, w = _korrektur_eintraege(abrechnung, m, nr, korrektur_kontext)
+        plan.hindernisse += h
+        plan.warnungen += w
     if zu_buchen:
         plan.hindernisse += _hindernisse_konten(objekt, datum, plan, any(m.steuerpflichtig for m in zu_buchen))
         if plan.hat_gutschrift or plan.hat_soll_nachzahlung:
@@ -798,7 +823,7 @@ def _storno_blockaden(sollstellungen: list, gutschriften: list) -> list:
     fehler = []
     for ss in sollstellungen:
         if ss.ist_betrag != 0:
-            fehler.append(_hindernis('storno_bezahlt', f'Nachzahlung {ss.opos_nr} ({ss.mietvertrag.vertragsnummer}): Es sind bereits {ss.ist_betrag} € Zahlungen/Verrechnungen '
+            fehler.append(_hindernis('storno_bezahlt', f'Nachzahlung {ss.opos_nr} ({ss.mietvertrag.vertragsnummer}): Es sind bereits {_euro(ss.ist_betrag)} Zahlungen/Verrechnungen '
                                      'zugeordnet. Zuerst die Zahlung stornieren oder die Zuordnung aufheben.', sollstellung_id=ss.pk, mietvertrag_id=ss.mietvertrag_id))
         if _hat_aktive_mahnung(ss):
             fehler.append(_hindernis('storno_gemahnt', f'Nachzahlung {ss.opos_nr} ({ss.mietvertrag.vertragsnummer}) ist gemahnt bzw. verzinst. Zuerst die Mahnung stornieren.',
@@ -807,7 +832,7 @@ def _storno_blockaden(sollstellungen: list, gutschriften: list) -> list:
         zugeordnet = MietZahlungZuordnung.objects.filter(zahlung=z, storniert_am__isnull=True).exists()
         if z.status != 'aktiv' or z.betrag_zugeordnet != 0 or zugeordnet:
             fehler.append(_hindernis('storno_verrechnet', f'Gutschrift {z.buchung.belegnr if z.buchung_id else z.pk} ({z.mietvertrag.vertragsnummer}) ist bereits verrechnet '
-                                     f'({z.betrag_zugeordnet} €) oder nicht mehr aktiv. Zuerst die Verrechnung am Mieterkonto aufheben.', zahlung_id=z.pk, mietvertrag_id=z.mietvertrag_id))
+                                     f'({_euro(z.betrag_zugeordnet)}) oder nicht mehr aktiv. Zuerst die Verrechnung am Mieterkonto aufheben.', zahlung_id=z.pk, mietvertrag_id=z.mietvertrag_id))
     return fehler
 
 

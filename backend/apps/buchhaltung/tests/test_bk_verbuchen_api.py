@@ -165,9 +165,9 @@ class VerbuchenApiTest(ApiBasis):
             r = self.verbuchen(abr)
             vorschau = self.client.get(self.url(abr, 'verbuchungsvorschau/')).data
         self.assertEqual((r.status_code, r.data['code']), (409, 'schalter_aus'))
-        self.assertIn('Stufe 6c-4', r.data['error'])
+        self.assertIn('ausdrücklichen Freigabe', r.data['error'])
         self.assertEqual((vorschau['schalter']['folgestellen_fertig'], vorschau['schalter']['frei'], vorschau['verbuchbar']), (False, False, False))
-        self.assertIn('Stufe 6c-4', vorschau['schalter']['grund'])
+        self.assertIn('ausdrücklichen Freigabe', vorschau['schalter']['grund'])
         self.assertEqual(MietSollstellung.objects.count(), 0)
 
     def test_400_fristausnahme_ohne_notwendigkeit(self):

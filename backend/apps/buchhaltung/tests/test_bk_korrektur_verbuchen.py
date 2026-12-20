@@ -185,6 +185,7 @@ class DifferenzIstMethodeTest(KorrekturBasis):
     def test_erstattung_differenz_wird_auch_bei_ist_zu_d_gebucht(self):
         v1abr = self.verbuchte_v1(methode='ist')
         self.heute.return_value = D2
+        self.zahl_ss(self.sollstellungen(self.v1)[0], D2)                           # W1: die Vorversions-Nachzahlung muss geklaert (bezahlt) sein, sonst Hindernis
         v2abr = self.verbuchte_v2(v1abr, '1350.00', '256.50', datum=D2)
         z = self.mieter(v2abr, self.v1).gutschrift
         self.assertEqual((z.betrag, z.quelle), (D('59.50'), 'bk_erstattung'))

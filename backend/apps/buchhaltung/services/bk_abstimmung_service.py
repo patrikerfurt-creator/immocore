@@ -19,6 +19,8 @@ from django.db.models import Q
 
 from apps.buchhaltung.models import Buchung, MietBKMieterabrechnung, MietZahlungZuordnung
 
+from .bk_stammdaten_service import _euro
+
 D0 = Decimal('0.00')
 STATUS_OK, STATUS_HINWEIS = 'ok', 'hinweis'
 KONTO_VORAUSZAHLUNG = '41600'
@@ -79,8 +81,8 @@ def _a_bk1(aktiv, kette: tuple) -> dict:
     bk_saldo = _saldo_41610([a.pk for a in kette])
     summe = vorauszahlung + bk_saldo + altsystem
     diff = summe - umgelegt
-    text = (f'Erlöse {KONTO_VORAUSZAHLUNG} (Vorauszahlungen im Zeitraum) {vorauszahlung} + Saldo {KONTO_BK} (BK-Buchungen der Versionskette) {bk_saldo} '
-            f'+ Altsystem-Vorauszahlungen {altsystem} = {summe}; umgelegte Mieteranteile (netto) {umgelegt}; Differenz {diff}.')
+    text = (f'Erlöse {KONTO_VORAUSZAHLUNG} (Vorauszahlungen im Zeitraum) {_euro(vorauszahlung)} + Saldo {KONTO_BK} (BK-Buchungen der Versionskette) {_euro(bk_saldo)} '
+            f'+ Altsystem-Vorauszahlungen {_euro(altsystem)} = {_euro(summe)}; umgelegte Mieteranteile (netto) {_euro(umgelegt)}; Differenz {_euro(diff)}.')
     if diff == 0:
         return _eintrag('A-BK1', titel, STATUS_OK, text, diff)
     return _eintrag('A-BK1', titel, STATUS_HINWEIS, 'Hinweis: ' + text + ' Erwartbar u. a. bei Ist-Versteuerung (nicht bezahlte Forderungen sind noch kein Erlös), '

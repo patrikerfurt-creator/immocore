@@ -97,16 +97,17 @@ class WarnungUnverrechneteGutschriftTest(KautionBkBasis):
         self._gutschrift_fuer_v2()
         k = self.kaution(self.v2)
         vor = vs.vorschau_verrechnung(k, D('100.00'), DV)
-        self.assertEqual([w for w in vor['warnungen'] if w == vs.MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=D('59.50'))],
-                         [vs.MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=D('59.50'))])
-        self.assertIn('59.50', ' '.join(vor['warnungen']))
+        self.assertEqual([w for w in vor['warnungen'] if w == vs.MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag='59,50 €')],
+                         [vs.MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag='59,50 €')])
+        self.assertIn('(59,50 €)', ' '.join(vor['warnungen']))
+        self.assertNotIn('59.50', ' '.join(vor['warnungen']))
 
     def test_warnung_ist_kein_blocker(self):
         self._gutschrift_fuer_v2()
         k = self.kaution(self.v2)
         v = self.verrechne_kaution(k, '100.00')
         self.assertEqual(v.typ, 'verrechnung')
-        self.assertIn('59.50', ' '.join(vs.vorschau_verrechnung(MietKaution.objects.get(pk=k.pk), D('10.00'), DV)['warnungen']))
+        self.assertIn('59,50 €', ' '.join(vs.vorschau_verrechnung(MietKaution.objects.get(pk=k.pk), D('10.00'), DV)['warnungen']))
 
     def test_keine_warnung_ohne_gutschrift(self):
         k = self.kaution(self.v2)
@@ -141,4 +142,5 @@ class WarnungUnverrechneteGutschriftTest(KautionBkBasis):
         ersetzt = self.sollstellungen(self.v2)
         self.assertEqual(len(ersetzt), 1)
         vor = vs.vorschau_verrechnung(k, D('50.00'), DV, sollstellungs_ids=[ersetzt[0].pk])
-        self.assertIn('59.50', ' '.join(vor['warnungen']))
+        self.assertIn('(59,50 €)', ' '.join(vor['warnungen']))
+        self.assertNotIn('59.50', ' '.join(vor['warnungen']))

@@ -4,6 +4,7 @@ from unittest import mock
 
 from apps.buchhaltung.models import Buchung, MietBKAbrechnung, MietSollstellung, MietZahlung
 from apps.buchhaltung.services import bk_abstimmung_service as abstimmung
+from apps.buchhaltung.services.bk_stammdaten_service import _euro
 from apps.buchhaltung.tests.bk_abrechnung_basis import D
 from apps.buchhaltung.tests.bk_korrektur_basis import D1, D2, KorrekturBasis
 from apps.buchhaltung.tests.bk_verbuchen_basis import V2_ALT_GS
@@ -26,15 +27,15 @@ class ABK1Test(AbstimmungBasis):
         abr = self.verbuchte_v1()
         e = self.a(abr, 'A-BK1')
         self.assertEqual((e['status'], e['betrag']), ('ok', D('0.00')), e['text'])
-        self.assertIn('380.00', e['text'])
-        self.assertIn('2686.00', e['text'])
+        self.assertIn('380,00 €', e['text'])
+        self.assertIn('2.686,00 €', e['text'])
 
     def test_erstattung_soll_ok(self):
         abr = self.szenario('1050.00', '199.50', v2_alt=V2_ALT_GS)
         self.verbuche(abr, D1)
         e = self.a(abr, 'A-BK1')
         self.assertEqual((e['status'], e['betrag']), ('ok', D('0.00')), e['text'])
-        self.assertIn('-220.00', e['text'])
+        self.assertIn('-220,00 €', e['text'])
 
     def test_ist_methode_unbezahlt_ist_nur_hinweis(self):
         abr = self.szenario(methode='ist')
@@ -94,7 +95,7 @@ class ABK1Vorauszahlung41600Test(AbstimmungBasis):
         self.assertGreater(erloes, 0)
         abr = self.verbuchte_v1()
         e = self.a(abr, 'A-BK1')
-        self.assertIn(f'(Vorauszahlungen im Zeitraum) {erloes}', e['text'])
+        self.assertIn(f'(Vorauszahlungen im Zeitraum) {_euro(erloes)}', e['text'])
         # die Vorauszahlung der Sollstellung mindert die Nachzahlung (Saldo 41610 180 statt 380): mit dem 41600-Erloes geht die Rechnung genau auf
         self.assertEqual((e['status'], e['betrag']), ('ok', D('0.00')), e['text'])
 

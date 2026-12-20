@@ -3,12 +3,15 @@ und das Vertragsende (nur Verschiebung auf/vor das Zeitraumende gesperrt). Aufru
 
 Zeitraum der Abrechnung 2027 (01.01.-31.12.2027); Verbuchen 15.01.2028.
 """
+import re
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.db.models import QuerySet
 from django.forms import modelform_factory
+from django.test import SimpleTestCase
 
 from apps.buchhaltung.models import MietBKAbrechnung
 from apps.buchhaltung.tests.bk_korrektur_basis import D2, KorrekturBasis
@@ -246,3 +249,36 @@ class ObjektSperreTest(SperreBasis):
         o = self.objekt_frisch()
         o.versteuerung = 'ist' if o.versteuerung == 'soll' else 'soll'
         o.clean()
+
+
+class SchreibwegeWachtestTest(SimpleTestCase):
+    """Review W2: Alle Schreibwege auf gesperrte Vertragsfelder (einheit, beginn, ende, status, umsatzsteuer_option, ust_satz) laufen ueber ``Mietvertrag.clean()``
+    (Serializer, Admin-ModelForm, Wizard-Anlage) - ``save()`` ruft ``clean()`` NICHT selbst auf. Dieser Waechter faellt auf, wenn jemand einen Weg am ``clean()`` vorbei
+    baut (``QuerySet.update``/``bulk_update`` auf ``Mietvertrag`` bzw. direkte Zuweisung an eine Vertrags-Instanz ausserhalb der bekannten Stellen)."""
+
+    ERLAUBT_UPDATE = {('apps/buchhaltung/services/miet_kaution_service.py', 'update(kaution=')}          # Feld ``kaution``: nicht gesperrt
+
+    @staticmethod
+    def quelldateien():
+        wurzel = Path(__file__).resolve().parents[3]
+        for pfad in (wurzel / 'apps').rglob('*.py'):
+            teile = pfad.relative_to(wurzel).parts
+            if 'tests' in teile or 'migrations' in teile or pfad.name.startswith('test_') or pfad.name in ('tests.py',):
+                continue
+            yield pfad.relative_to(wurzel).as_posix(), pfad.read_text(encoding='utf-8')
+
+    def test_kein_update_oder_bulk_update_auf_mietvertrag(self):
+        muster = re.compile(r'Mietvertrag\.objects[^\n]*\.(update|bulk_update)\(([^)\n]*)|Mietvertrag\.objects\.bulk_update')
+        funde, gesehen = [], 0
+        for pfad, text in self.quelldateien():
+            gesehen += 1
+            for treffer in muster.finditer(text):
+                if (pfad, f'{treffer.group(1)}({treffer.group(2)[:8]}') not in self.ERLAUBT_UPDATE:
+                    funde.append((pfad, treffer.group(0)))
+        self.assertGreater(gesehen, 100)                                                  # der Waechter sieht den Quelltext wirklich
+        self.assertEqual(funde, [], 'Schreibweg auf Mietvertrag am clean() vorbei: bk_verbucht_sperrfehler(vertrag) aufrufen oder hier begruendet erlauben')
+
+    def test_keine_direkte_zuweisung_an_gesperrte_felder_ausserhalb_von_serializer_admin(self):
+        muster = re.compile(r'\b(?:mietvertrag|vertrag|mv)\.(?:ende|status|einheit|einheit_id|beginn|umsatzsteuer_option|ust_satz)\s*=[^=]')
+        funde = [pfad for pfad, text in self.quelldateien() if muster.search(text)]
+        self.assertEqual(funde, [])

@@ -811,7 +811,7 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_ban
                             text_praefix: str = 'Storno', kaution_storno_bewegung=None):
     """Gegenbuchung je noch nicht gegengebuchtem Original der Zahlung (Beine vertauscht).
 
-    ``mit_kopf=False`` laesst die Kopfbuchung aus (Zuordnung aufheben). BA 098, ``storno_von`` =
+    ``mit_kopf=False`` laesst die Kopfbuchung aus (Zuordnung aufheben), bei ``quelle='bk_erstattung'`` auch deren USt-Teilbuchung. BA 098, ``storno_von`` =
     Original, ``miet_zahlung`` gesetzt (nie ``miet_sollstellung``), Steuerschluessel uebernommen,
     Datum = max(Original, heute) im offenen WJ dieses Datums, Konten strikt in diesem WJ.
     ``kopf_bank`` (nur Ruecklastschrift): Haben-Bein der Kopf-Gegenbuchung ist dieses Bank-Konto
@@ -831,7 +831,10 @@ def _gegenbuchungen_zahlung(zahlung, user, heute: date, mit_kopf: bool, kopf_ban
     kopf_gegen = None
     for orig in originale:
         ist_kopf = orig.pk == zahlung.buchung_id
-        if ist_kopf and not mit_kopf:
+        # Bei einer BK-Gutschrift gehoert die USt-Teilbuchung (parent = Kopf, BA 018) fachlich zum Kopf: Zuordnung aufheben laesst sie stehen.
+        # Nur fuer quelle 'bk_erstattung' - Ist-Teilbuchungen normaler Zahlungen tragen ebenfalls parent = Kopf und sind zu drehen.
+        zum_kopf = ist_kopf or (zahlung.quelle == 'bk_erstattung' and orig.parent_buchung_id == zahlung.buchung_id)
+        if zum_kopf and not mit_kopf:
             continue
         datum = max(orig.buchungsdatum, heute)
         wj = _offenes_wj(zahlung.objekt, datum, 'das Storno vom')
