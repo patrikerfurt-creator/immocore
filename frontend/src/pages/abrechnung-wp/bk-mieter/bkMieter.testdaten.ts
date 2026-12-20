@@ -1,5 +1,5 @@
 import type {
-  BKAbrechnung, BKAbrechnungDetail, BKMieterabrechnung, BKSchalter, BKVerbuchungsvorschau, BKVorschau,
+  BKAbrechnung, BKAbrechnungDetail, BKFristAmpelDaten, BKMieterabrechnung, BKSchalter, BKVerbuchungsvorschau, BKVersandMieter, BKVersandvorschau, BKVorschau,
 } from '../../../api/mietBkAbrechnung'
 import type {
   BKHinweis, BKKostenart, BKKostenzuordnung, BKObjektFelder, BKSchwere, BKStammdaten, BKVorbelegung,
@@ -113,5 +113,35 @@ export function vertrag(o: Partial<Mietvertrag> = {}): Mietvertrag {
     einheit_nr: '1', objekt_id: 'o1', objekt_bezeichnung: 'Haus Eins', objekt_nummer: 'H1',
     mietverhaeltnis_art: '', mietverhaeltnis_art_bestaetigt_am: null, mietverhaeltnis_art_bestaetigt_von: null,
     mietverhaeltnis_art_vorschlag: 'wohnraum', bk_umlage_modell: 'keine', bk_alle_betrkv: false, bk_kostenarten: [], ...o,
+  }
+}
+
+// --- Ausgabe, Versand, Zugang, Frist (6e-4) --------------------------------
+
+export function fristampelDaten(o: Partial<BKFristAmpelDaten> = {}): BKFristAmpelDaten {
+  return { zustand: 'gruen', code: 'frist_offen', text: 'Die Frist endet am 31.12.2027.', frist_bis: '2027-12-31', tage_bis_frist: 200, zugang_am: null, ...o }
+}
+
+/** Verbuchte Mieterabrechnung mit der Detail-Form der Ausgabe-/Versandfelder (id gesetzt). */
+export function mieterVerbucht(o: Partial<BKMieterabrechnung> = {}): BKMieterabrechnung {
+  return mieter({
+    id: 'ma1', buchungsstatus: 'nachzahlung', dokument: null, rechnungsnummer: null, schreiben: null, versandweg: '', versendet_am: null,
+    zugang_am: null, zugang_art: '', zugang_nachweis: '', zugang_erfasst_am: null, zugang_vorschlag: null, fristampel: fristampelDaten(), ...o,
+  })
+}
+
+export function versandMieter(o: Partial<BKVersandMieter> = {}): BKVersandMieter {
+  return {
+    mieterabrechnung: 'ma1', mietvertrag: 'mv1', vertragsnummer: 'MV-H1-0001', mieter_name: 'Max Mieter', empfaenger_name: 'Max Mieter',
+    ergebnis_brutto: '238.00', buchung_brutto: '238.00', dokument: true, kanal: 'brief', kanal_hinweis: '', schreiben: null, versandweg: '',
+    versendet_am: null, zugang_am: null, zugang_art: '', fristampel: fristampelDaten(), zustand: 'bereit', hindernisse: [], warnungen: [], ...o,
+  }
+}
+
+export function versandvorschau(o: Partial<BKVersandvorschau> = {}): BKVersandvorschau {
+  return {
+    abrechnung: 'ab1', status: 'verbucht', frist_bis: '2027-12-31', heute: '2027-06-01',
+    schalter: { aktiv: true, ust_aktiv: true, folgestellen_fertig: true, frei: true, grund: null }, mieter: [versandMieter()],
+    versandstand: { gesamt: 1, mit_pdf: 1, versendet: 0, zugegangen: 0 }, hindernisse: [], warnungen: [], versandbereit: true, ...o,
   }
 }

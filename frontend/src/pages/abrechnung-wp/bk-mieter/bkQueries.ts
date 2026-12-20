@@ -28,3 +28,12 @@ export const useBKVerbuchungsvorschau = (id: string, datum: string | undefined, 
     enabled: aktiv,
     staleTime: 0,
   })
+
+/** Versandvorschau (Kanal, Zustand, Hinweise, Schalterstand je Mieter); nur lesend, immer frisch. `kanal='brief'` zeigt die Vorschau mit erzwungenem Brief. */
+export const useBKVersandvorschau = (id: string, kanal: 'brief' | undefined, aktiv: boolean) =>
+  useQuery({
+    queryKey: ['miet-bk', 'versandvorschau', id, kanal ?? ''],
+    queryFn: () => mietBkAbrechnungApi.versandvorschau(id, kanal),
+    enabled: aktiv,
+    staleTime: 0,
+  })

@@ -15,6 +15,7 @@ import { BKBestaetigenDialog } from './BKDialoge'
 import { BKHinweisListe, type HinweisAktionEreignis } from './BKHinweisListe'
 import { BKKostenzuordnungDialog } from './BKKostenzuordnungDialog'
 import { BKObjektFelderKarte, BKVorbelegungKarte } from './BKStammdatenKarten'
+import { BKVermieterWarnung } from './BKVermieterWarnung'
 
 export const ZUORDNUNG_HINWEIS = 'Für eine Änderung ab einem Stichtag eine neue Zuordnung mit späterem „gültig ab“ anlegen.'
 
@@ -166,6 +167,7 @@ export function BKStammdaten({ objektId }: { objektId: string }) {
   return (
     <div className="space-y-4" data-testid="bk-stammdaten">
       <BKObjektFelderKarte objektId={objektId} felder={d.objekt} />
+      <BKVermieterWarnung objekt={objekt.data} vertraege={vertraege.data} />
       <BKHinweisListe hinweise={d.hindernisse} objektId={objektId} aufStammdatenSeite onAktion={aufVertrag} />
       <BKVorbelegungKarte objektId={objektId} vorbelegung={d.vorbelegung} />
       <Kostenzuordnungen objektId={objektId} zuordnungen={d.zuordnungen} />

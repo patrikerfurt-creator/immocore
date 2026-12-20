@@ -12,6 +12,8 @@ import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
 import { MietAutobuchungKarte } from './MietAutobuchungKarte'
+import { ObjektVermieterFelder } from './ObjektVermieterFelder'
+import { VERMIETER_FELDER, VERMIETER_FELD_LABEL, VERMIETER_HINWEIS, bereinigeVermieterFelder, vermieterWerteAus } from './objektVermieter'
 import {
   BundeslandSelect, VermieterUnternehmerEingabe, bundeslandAnzeige,
   BUNDESLAND_MAHNWESEN_HINWEIS,
@@ -925,7 +927,7 @@ export function ObjektDetail() {
       auto_pipeline_aktiv: data.auto_pipeline_aktiv ?? true,
       mailversand_aktiv: data.mailversand_aktiv ?? false,
       bundesland: data.bundesland ?? '',
-      ...(istSteuerfaehigerTyp(data.objekt_typ) ? { vermieter_unternehmer: data.vermieter_unternehmer ?? false } : {}),
+      ...(istSteuerfaehigerTyp(data.objekt_typ) ? { vermieter_unternehmer: data.vermieter_unternehmer ?? false, ...vermieterWerteAus(data) } : {}),
     })
     setEingaengeEdits(data.eingaenge ?? [])
     setEingaengeDeleted([])
@@ -1000,7 +1002,7 @@ export function ObjektDetail() {
     setIsSaving(true)
     setSaveError(null)
     try {
-      await objekteApi.update(id!, bereinigeObjektSteuerfelder(formData))
+      await objekteApi.update(id!, bereinigeObjektSteuerfelder(bereinigeVermieterFelder(formData)))
       for (const egId of eingaengeDeleted) {
         await objekteApi.deleteEingang(egId)
       }
@@ -1184,6 +1186,12 @@ export function ObjektDetail() {
                 </EditField>
               )}
 
+              <ObjektVermieterFelder
+                objektTyp={formData.objekt_typ}
+                werte={vermieterWerteAus(formData)}
+                onChange={(feld, wert) => set(feld, wert)}
+              />
+
               <EditField label="Gläubiger-ID (SEPA)">
                 <input
                   className={inputCls}
@@ -1240,6 +1248,12 @@ export function ObjektDetail() {
             {istMietobjekt && (
               <Field label="Vermieter als Unternehmer" value={data.vermieter_unternehmer ? 'Ja' : 'Nein'} />
             )}
+            {istMietobjekt && VERMIETER_FELDER.map(f => (
+              <Field key={f} label={VERMIETER_FELD_LABEL[f]}
+                value={(data[f] ?? '').trim()
+                  ? <span className="whitespace-pre-line">{data[f]}</span>
+                  : <span className="text-gray-400" title={VERMIETER_HINWEIS}>–</span>} />
+            ))}
             <Field label="Gläubiger-ID (SEPA)" value={data.glaeubiger_id || '–'} />
             <Field label="Kurzbezeichnung" value={data.kurzbezeichnung || '–'} />
           </div>

@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
-import type { BKAbrechnung, BKSchalter, BKStatus } from '../../../api/mietBkAbrechnung'
+import type { BKAbrechnung, BKFristAmpelDaten, BKSchalter, BKStatus } from '../../../api/mietBkAbrechnung'
 import { Button } from '../../../components/ui/Button'
 import { FehlerText } from '../../../components/DialogRahmen'
 import {
-  FRIST_KLASSE, SCHRITTE, HINWEIS_FRIST, HINWEIS_GESPERRT_TITEL, STATUS_KLASSE, STATUS_LABEL, bkFehlerText, fristAmpel, heuteIso, type AktionsFreigabe, type BKFehler, type Schritt,
+  FRIST_KLASSE, FRIST_ZUSTAND_KLASSE, SCHRITTE, HINWEIS_FRIST, HINWEIS_GESPERRT_TITEL, STATUS_KLASSE, STATUS_LABEL, backendAmpelGilt, bkFehlerText, fristAmpel,
+  fristAmpelAnzeige, heuteIso, type AktionsFreigabe, type BKFehler, type Schritt,
 } from './bkMieter'
 
 export const bkInputCls =
@@ -26,8 +27,15 @@ export function BKStatusBadge({ status, testid = 'bk-status' }: { status: BKStat
   )
 }
 
-/** Fristampel (N62): Farbe nach Restlaufzeit, Tooltip immer die gesetzliche Frist; bei storniert/ersetzt keine Ampel. */
-export function BKFristAmpel({ abrechnung, heute }: { abrechnung: Pick<BKAbrechnung, 'status' | 'frist_bis' | 'versendet_am'>; heute?: string }) {
+/**
+ * Fristampel am Kopf und in der Liste. Ab verbucht/versendet zeigt sie den schlechtesten Zustand, den das Backend über alle Mieterabrechnungen
+ * meldet (`fristampel`: keine/info/gruen/gelb/rot); davor, und in der Liste (dort liefert das Backend keine Ampel), die Restlaufzeit-Ampel nach
+ * Fristende (N62). Tooltip: Text des Backends bzw. die gesetzliche Frist; bei storniert/ersetzt keine Ampel.
+ */
+export function BKFristAmpel({ abrechnung, heute }: {
+  abrechnung: Pick<BKAbrechnung, 'status' | 'frist_bis' | 'versendet_am'> & { fristampel?: BKFristAmpelDaten }; heute?: string
+}) {
+  if (backendAmpelGilt(abrechnung)) return <BKFristAmpelBackend ampel={abrechnung.fristampel!} testid="bk-frist" />
   const a = fristAmpel(abrechnung, heute ?? heuteIso())
   if (a.stufe === 'keine') return <span className="text-xs text-gray-400" data-testid="bk-frist" data-stufe="keine">—</span>
   return (
@@ -37,12 +45,26 @@ export function BKFristAmpel({ abrechnung, heute }: { abrechnung: Pick<BKAbrechn
   )
 }
 
+/** Ampel nach dem Zustand des Backends (`keine/info/gruen/gelb/rot`) mit Kurztext je Code; der ausführliche Text steht im Tooltip. */
+export function BKFristAmpelBackend({ ampel, testid = 'bk-frist', mitText = false }: { ampel: BKFristAmpelDaten; testid?: string; mitText?: boolean }) {
+  const a = fristAmpelAnzeige(ampel)
+  return (
+    <span className="inline-flex flex-col gap-0.5">
+      <span className={`inline-block rounded px-2 py-0.5 text-xs ${FRIST_ZUSTAND_KLASSE[a.zustand]}`} title={`${a.text}\n${HINWEIS_FRIST}`}
+        data-testid={testid} data-zustand={a.zustand} data-code={a.code}>
+        {a.kurz}
+      </span>
+      {mitText && a.text && <span className="text-xs text-gray-500" data-testid={`${testid}-text`}>{a.text}</span>}
+    </span>
+  )
+}
+
 /** Fehler einer Aktion: Text (mit Zusatz je Code) und, falls vorhanden, die Hindernisliste des Backends. */
-export function BKFehlerAnzeige({ fehler }: { fehler: BKFehler | null | undefined }) {
+export function BKFehlerAnzeige({ fehler, kontext }: { fehler: BKFehler | null | undefined; kontext?: 'zugang' }) {
   if (!fehler) return null
   return (
     <div className="space-y-1" data-testid="bk-fehler">
-      <FehlerText text={bkFehlerText(fehler)} />
+      <FehlerText text={bkFehlerText(fehler, kontext)} />
       {fehler.hindernisse.length > 0 && (
         <ul className="list-disc pl-5 text-sm text-red-700" data-testid="bk-fehler-hindernisse">
           {fehler.hindernisse.map((h, i) => <li key={`${h.code}-${i}`}>{h.meldung}</li>)}

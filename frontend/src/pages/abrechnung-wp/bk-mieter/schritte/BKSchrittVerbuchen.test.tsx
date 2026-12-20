@@ -290,4 +290,21 @@ describe('BKSchrittVerbuchen: andere Status', () => {
     expect(verbuchenKnopf()).toBeDisabled()
     expect(verbuchenKnopf()).toHaveAttribute('title', 'Nur eine geprüfte Abrechnung kann verbucht werden.')
   })
+
+  it('Warnung vermieter_steuerangaben_fehlen: als Warnung mit Zusatztext und Link zum Objekt, blockiert das Verbuchen nicht', async () => {
+    const user = userEvent.setup()
+    api.verbuchungsvorschau.mockResolvedValue(verbuchungsvorschau({
+      mieter: [mieterZeile()], verbuchbar: true,
+      warnungen: [hinweis('vermieter_steuerangaben_fehlen', 'warnung', { meldung: 'Vertrag MV-1: Am Objekt fehlen Vermieterangaben.', fehlend: ['name'], mietvertrag_id: 'mv1' })],
+    }))
+    rendere()
+    const w = await screen.findByTestId('bk-warnungen')
+    expect(w).toHaveTextContent('Am Objekt fehlen Vermieterangaben.')
+    expect(screen.getByTestId('bk-hinweis-zusatz')).toHaveTextContent('Vermieter-Name, -Anschrift und Steuernummer oder USt-IdNr.')
+    expect(screen.getByTestId('bk-hinweis-zusatz')).toHaveTextContent('wird für steuerpflichtige BK-Abrechnungen benötigt')
+    expect(screen.getByTestId('bk-hinweis-objekt')).toHaveAttribute('href', '/objekte/o1')
+    expect(screen.queryByTestId('bk-hindernisse')).not.toBeInTheDocument()
+    await user.click(haken())
+    expect(verbuchenKnopf()).toBeEnabled()
+  })
 })

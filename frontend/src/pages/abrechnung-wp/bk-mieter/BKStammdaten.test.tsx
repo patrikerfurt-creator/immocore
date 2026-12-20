@@ -311,3 +311,41 @@ describe('BKStammdaten: Verträge und Art-Bestätigung', () => {
     expect(await screen.findByRole('dialog', { name: 'Mietvertrag bearbeiten' })).toBeInTheDocument()
   })
 })
+
+describe('BKStammdaten: Vermieter-Steuerangaben fehlen (6d-1)', () => {
+  const steuerpflichtig = () => vertrag({ umsatzsteuer_option: true, status: 'aktiv' })
+
+  it('steuerpflichtiger Vertrag, am Objekt fehlen Angaben: Warnung mit Lücken und Link zum Objekt', async () => {
+    vertraegeApi.list.mockResolvedValue([steuerpflichtig()])
+    vi.mocked(objekteApi.get).mockResolvedValue({ id: 'o1', umsatzsteuer_pflichtig: true, einheiten: [], vermieter_name: 'Haus GmbH', vermieter_anschrift: '', vermieter_steuernummer: '', vermieter_ust_idnr: '' } as never)
+    rendere()
+    const w = await screen.findByTestId('bk-vermieter-warnung')
+    expect(w).toHaveTextContent('Anschrift, Steuernummer oder USt-IdNr.')
+    expect(w).not.toHaveTextContent('Name,')
+    expect(w).toHaveTextContent('wird für steuerpflichtige BK-Abrechnungen benötigt')
+    expect(screen.getByTestId('bk-vermieter-link')).toHaveAttribute('href', '/objekte/o1')
+  })
+
+  it('Angaben vollständig oder nur steuerfreie Verträge: keine Warnung', async () => {
+    vertraegeApi.list.mockResolvedValue([steuerpflichtig()])
+    vi.mocked(objekteApi.get).mockResolvedValue({ id: 'o1', umsatzsteuer_pflichtig: true, einheiten: [], vermieter_name: 'Haus GmbH', vermieter_anschrift: 'Weg 1', vermieter_steuernummer: '12/345', vermieter_ust_idnr: '' } as never)
+    const { unmount } = rendere()
+    await screen.findByTestId('bk-vertraege')
+    await waitFor(() => expect(screen.getAllByTestId('bk-vertrag-zeile')).toHaveLength(1))
+    expect(screen.queryByTestId('bk-vermieter-warnung')).not.toBeInTheDocument()
+    unmount()
+    vertraegeApi.list.mockResolvedValue([vertrag({ umsatzsteuer_option: false })])
+    vi.mocked(objekteApi.get).mockResolvedValue({ id: 'o1', umsatzsteuer_pflichtig: false, einheiten: [] } as never)
+    rendere()
+    await waitFor(() => expect(screen.getAllByTestId('bk-vertrag-zeile')).toHaveLength(1))
+    expect(screen.queryByTestId('bk-vermieter-warnung')).not.toBeInTheDocument()
+  })
+
+  it('beendete steuerpflichtige Verträge lösen keine Warnung aus', async () => {
+    vertraegeApi.list.mockResolvedValue([vertrag({ umsatzsteuer_option: true, status: 'beendet' })])
+    vi.mocked(objekteApi.get).mockResolvedValue({ id: 'o1', umsatzsteuer_pflichtig: true, einheiten: [] } as never)
+    rendere()
+    await waitFor(() => expect(screen.getAllByTestId('bk-vertrag-zeile')).toHaveLength(1))
+    expect(screen.queryByTestId('bk-vermieter-warnung')).not.toBeInTheDocument()
+  })
+})

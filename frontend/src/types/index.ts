@@ -94,6 +94,11 @@ export interface Objekt extends Omit<ObjektList, 'eingaenge'> {
   bundesland: string
   /** Stufe 4d (nur ZH/SEV): Vermieter handelt als Unternehmer (Verzugszins-Aufschlag 9 statt 5 Pp.). */
   vermieter_unternehmer?: boolean
+  /** Stufe 6d-1 (nur ZH/SEV; bei WEG zwingend leer): Angaben des Vermieters für das Dokument der BK-Abrechnung (steuerpflichtig: § 14 Abs. 4 UStG). */
+  vermieter_name?: string
+  vermieter_anschrift?: string
+  vermieter_steuernummer?: string
+  vermieter_ust_idnr?: string
   eingaenge: Eingang[]
   bankkonten: Bankkonto[]
   einheiten: Einheit[]

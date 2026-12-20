@@ -2,7 +2,8 @@ import { apiFehler } from '../../../api/fehler'
 import type { BKHinweis, BKSchluesselArt } from '../../../api/mietBkStammdaten'
 import type {
   BKAbrechnung, BKAbrechnungDetail, BKBuchungsstatus, BKKostenposition, BKKostenpositionEingabe, BKMieterabrechnung, BKQuelle, BKSchalter,
-  BKStatus, BKVerbuchungMieter, BKVerbuchungsvorschau,
+  BKStatus, BKVerbuchungMieter, BKVerbuchungsvorschau, BKFristAmpelDaten, BKFristZustand, BKVersandSchalter, BKVersandMieter, BKVersandZustand,
+  BKVersandweg, BKZugangArt, BKZugangArtManuell, BKVersandvorschau,
 } from '../../../api/mietBkAbrechnung'
 import { heuteIso } from '../../buchhaltung/mietKaution'
 
@@ -60,8 +61,6 @@ export const BUCHUNGSSTATUS_LABEL: Record<BKBuchungsstatus, string> = {
 export const ZEILE_ART_LABEL = { erloes: 'Erlös', ust: 'Umsatzsteuer', nebenbuch: 'nur Nebenbuch' } as const
 
 export const HINWEIS_GESPERRT_TITEL = 'Verbuchen ist auf diesem System gesperrt'
-export const HINWEIS_VERSAND_6D =
-  'PDF-Erzeugung und Versand folgen mit Stufe 6d. Bis dahin bitte die Abrechnung nicht verbuchen, ohne den Zugang beim Mieter sicherzustellen.'
 export const HINWEIS_FRIST =
   'Die Abrechnung muss Wohnraum-Mietern spätestens 12 Monate nach Ende des Abrechnungszeitraums zugehen (§ 556 Abs. 3 BGB); '
   + 'danach ist eine Nachzahlung ausgeschlossen. Guthaben sind immer zu erstatten.'
@@ -173,6 +172,7 @@ const GRUPPEN_CODES: Record<Exclude<HinweisGruppe, 'sonstige'>, string[]> = {
     'status_nicht_geprueft', 'vorversion_inaktiv', 'abrechnungsdatum_ungueltig', 'ust_bei_steuerfrei', 'rundung_inkonsistent', 'wj_fehlt',
     'wj_geschlossen', 'va_zeitraum_verbucht', 'frist_abgelaufen', 'frist_abgelaufen_gewerbe', 'frist_knapp', 'bk_korrektur_vertrag_entfallen',
     'bk_korrektur_steuerstatus_geaendert', 'korrektur_gutschrift_offene_nachzahlung_ist', 'korrektur_gegenposten_offen',
+    'vermieter_steuerangaben_fehlen',
   ],
 }
 
@@ -192,7 +192,7 @@ export function gruppiereHinweise(l: BKHinweis[] | null | undefined): Record<Hin
 }
 
 export type HinweisAktion =
-  'stammdaten' | 'vertrag' | 'art_bestaetigen' | 'kosten_ermitteln' | 'verteilerschluessel' | 'extern' | 'neu_berechnen'
+  'stammdaten' | 'vertrag' | 'art_bestaetigen' | 'kosten_ermitteln' | 'verteilerschluessel' | 'extern' | 'neu_berechnen' | 'objekt'
 
 export const STAMMDATEN_PFAD = '/abrechnung-wp/bk-mieter?tab=stammdaten'
 
@@ -210,6 +210,13 @@ export const HINWEIS_AKTION: Record<string, HinweisAktion> = {
   kosten_veraltet: 'kosten_ermitteln',
   kosten_nicht_ermittelt: 'kosten_ermitteln',
   heizkosten_extern_ohne_daten: 'extern',
+  vermieter_steuerangaben_fehlen: 'objekt',
+}
+
+/** Zusatztext je Hinweis-Code (ergänzt die Meldung des Backends um den Weg zur Lösung). */
+export const HINWEIS_ZUSATZ: Record<string, string> = {
+  vermieter_steuerangaben_fehlen:
+    'Bitte am Objekt (Objekt bearbeiten, nur Zinshaus/SEV) Vermieter-Name, -Anschrift und Steuernummer oder USt-IdNr. pflegen – wird für steuerpflichtige BK-Abrechnungen benötigt.',
 }
 
 // ---------------------------------------------------------------------------
@@ -464,13 +471,21 @@ const CODE_ZUSATZ: Record<string, string> = {
   kosten_nicht_ermittelt: 'Bitte zuerst die Kosten neu ermitteln.',
   status: 'Der Stand hat sich geändert; die Seite wurde neu geladen.',
   offener_nachfolger: 'Erst den Korrekturentwurf löschen.',
+  schreiben_offen: 'Das offene Anschreiben bitte erst versenden oder in der Korrespondenz verwerfen.',
+  schreiben_fehlt: 'Bitte zuerst den Versand vorbereiten.',
+  versand_vorhanden: 'Ein bereits vermerkter Versand lässt sich nicht mehr ändern.',
 }
 
-/** Anzeigetext zum Fehler: Backend-Text plus je Code ein Zusatz (Neuberechnung, Neuladen, Sperre). */
-export function bkFehlerText(f: BKFehler): string {
+/**
+ * Anzeigetext zum Fehler: Backend-Text plus je Code ein Zusatz (Neuberechnung, Neuladen, Sperre). Bei einem 403 steht der Zusatz der
+ * Fristausnahme; im Kontext „zugang“ (Ändern eines gesetzten Zugangs) der passende Hinweis.
+ */
+export function bkFehlerText(f: BKFehler, kontext?: 'zugang'): string {
   let text = f.text
   if (f.code === 'schalter_aus' || f.code === 'ust_schalter_aus') text = `Gesperrt: ${text}`
-  const zusatz = f.status === 403 ? 'Nur ein Administrator darf diese Ausnahme erteilen.' : (f.code ? CODE_ZUSATZ[f.code] : undefined)
+  let zusatz: string | undefined
+  if (f.status === 403) zusatz = kontext === 'zugang' ? ZUGANG_403_TEXT : 'Nur ein Administrator darf diese Ausnahme erteilen.'
+  else if (f.code) zusatz = CODE_ZUSATZ[f.code]
   return zusatz && !text.includes(zusatz) ? `${text}\n${zusatz}` : text
 }
 
@@ -707,3 +722,191 @@ export function buchungBetraege(m: Pick<BKVerbuchungMieter, 'umsatzsteuer_option
 
 export const BUCHUNGSART_LABEL = { nachzahlung: 'Nachzahlung', erstattung: 'Erstattung', keine: 'nichts zu buchen' } as const
 export const METHODE_LABEL = { soll: 'Soll-Versteuerung', ist: 'Ist-Versteuerung' } as Record<string, string>
+
+// ---------------------------------------------------------------------------
+// Ausgabe, Versand, Zugang und Frist (Stufe 6e-4; Backend 6d-1 bis 6d-3)
+// ---------------------------------------------------------------------------
+
+export const VERSANDWEG_LABEL: Record<BKVersandweg, string> = {
+  email: 'E-Mail', brief: 'Brief', persoenlich: 'Persönlich übergeben', bote: 'Bote', einschreiben: 'Einschreiben', sonstig: 'Sonstiger Weg',
+}
+/** Wege für den manuellen Versandvermerk (Versand außerhalb des Systems). */
+export const VERSANDWEGE_MANUELL: BKVersandweg[] = ['email', 'brief', 'persoenlich', 'bote', 'einschreiben', 'sonstig']
+
+export const ZUGANG_ART_LABEL: Record<BKZugangArt, string> = {
+  email_vermutet: 'E-Mail (vermuteter Zugang)', brief_vermutet: 'Brief (vermuteter Zugang)', einschreiben: 'Einschreiben', bote: 'Bote',
+  persoenlich: 'Persönlich übergeben', sonstig: 'Sonstiger Nachweis',
+}
+/** Manuell erfassbare Zugangsarten; `*_vermutet` setzt nur die Übernahme des Vorschlags. */
+export const ZUGANG_ARTEN_MANUELL: BKZugangArtManuell[] = ['einschreiben', 'bote', 'persoenlich', 'sonstig']
+
+export const SCHREIBEN_STATUS_LABEL: Record<string, string> = {
+  entwurf: 'Entwurf', zur_pruefung: 'zur Prüfung', freigegeben: 'freigegeben', versendet: 'versendet', verworfen: 'verworfen',
+  versand_fehlgeschlagen: 'Versand fehlgeschlagen',
+}
+export const KANAL_LABEL: Record<string, string> = { brief: 'Brief', email: 'E-Mail', epost: 'E-Post', portal: 'Portal' }
+/** Anschreiben, die der Versand noch anstoßen kann (Spiegel von `STATUS_SCHREIBEN_ZU_VERSENDEN`). */
+const SCHREIBEN_ZU_VERSENDEN = ['zur_pruefung', 'freigegeben', 'versand_fehlgeschlagen']
+
+export const VERSAND_ZUSTAND_LABEL: Record<BKVersandZustand, string> = {
+  bereit: 'bereit', vorbereitet: 'vorbereitet', versendet: 'versendet', blockiert: 'blockiert',
+}
+
+export const HINWEIS_PDF_ENTWURF =
+  'ENTWURF: Die PDFs tragen das Wasserzeichen „ENTWURF“, bis die finalen PDFs erzeugt sind. Nur das finale PDF im DMS ist der Beleg für den Mieter.'
+export const HINWEIS_ZUGANG_BEWEIS =
+  'Den Zugang der Abrechnung beim Mieter hat der Vermieter zu beweisen (§ 556 Abs. 3 BGB). Der Vorschlag ist nur eine Vermutung aus dem '
+  + 'Versandtag (E-Mail: Versandtag, Brief: Versandtag + 4 Tage) und wird nie automatisch gesetzt. Bitte nur übernehmen, wenn kein besserer Nachweis vorliegt.'
+export const HINWEIS_VERSAND_GESPERRT_TITEL = 'PDF-Erzeugung und Versand sind auf diesem System gesperrt'
+export const HINWEIS_NACH_VERBUCHEN = 'Finale PDFs und Versand gibt es erst für eine verbuchte Abrechnung. Die Entwurfs-PDFs und die Belegliste stehen jederzeit bereit.'
+export const ZUGANG_403_TEXT = 'Ein bereits erfasster Zugang darf nur ein Administrator (Superuser) ändern, mit einer Begründung von mindestens 10 Zeichen.'
+
+/** Kurztext zu den Warn- und Hindernis-Codes der Versandvorschau. */
+export const VERSAND_HINWEIS_LABEL: Record<string, string> = {
+  anschrift_pruefen_ehemaliger_mieter: 'Anschrift prüfen (ehemaliger Mieter)',
+  zugang_vor_frist_unsicher: 'Zugang vor Fristende unsicher',
+  mailversand_inaktiv: 'E-Mail-Versand nicht freigeschaltet',
+  pdf_fehlt: 'Finales PDF fehlt',
+  vorlage_fehlt: 'Vorlage fehlt',
+  status_nicht_versandfaehig: 'Status nicht versandfähig',
+}
+export const versandHinweisLabel = (code: string): string => VERSAND_HINWEIS_LABEL[code] ?? code
+/** Die Meldungen des Backends beginnen mit „Vertrag <Nr>: “; in der Zeile des Vertrags ist das überflüssig. */
+export const ohneVertragPraefix = (meldung: string): string => meldung.replace(/^Vertrag [^:]+: /, '')
+
+// --- Fristampel des Backends (§ 556 Abs. 3 BGB) -----------------------------
+
+export const FRIST_ZUSTAND_KLASSE: Record<BKFristZustand, string> = {
+  keine: 'bg-gray-100 text-gray-500', info: 'bg-blue-100 text-blue-800', gruen: 'bg-green-100 text-green-800',
+  gelb: 'bg-yellow-100 text-yellow-800', rot: 'bg-red-100 text-red-700',
+}
+/** Kurzbezeichnung je Code der Fristampel (der ausführliche Text des Backends steht im Tooltip bzw. darunter). */
+export const FRIST_CODE_LABEL: Record<string, string> = {
+  frist_abgelaufen: 'Frist abgelaufen', frist_knapp: 'Frist knapp', frist_naht: 'Frist naht', zugang_nach_frist: 'Zugang nach Frist',
+  zugang_fristgerecht: 'Zugang fristgerecht', frist_offen: 'Frist offen', keine_ausschlussfrist: 'Gewerbe: keine Ausschlussfrist',
+  keine_nachzahlung: 'keine Nachzahlung', nicht_aktiv: 'nicht aktiv', keine_mieterabrechnung: 'keine Mieterabrechnung',
+}
+/** Anzeige der Ampel: Kurztext (bei knapper/nahender Frist mit Resttagen) und der ausführliche Text des Backends. */
+export function fristAmpelAnzeige(f: BKFristAmpelDaten): { zustand: BKFristZustand; code: string; kurz: string; text: string } {
+  let kurz = FRIST_CODE_LABEL[f.code] ?? f.text
+  if ((f.code === 'frist_knapp' || f.code === 'frist_naht') && Number.isFinite(f.tage_bis_frist)) {
+    kurz = `${kurz} (noch ${f.tage_bis_frist} ${f.tage_bis_frist === 1 ? 'Tag' : 'Tage'})`
+  }
+  return { zustand: f.zustand, code: f.code, kurz, text: f.text }
+}
+/** Das Backend liefert die Ampel nur für feste Versionen (verbucht/versendet); davor gilt die Restlaufzeit-Ampel des Clients. */
+export const backendAmpelGilt = (a: { status: BKStatus; fristampel?: BKFristAmpelDaten | null }): boolean =>
+  (a.status === 'verbucht' || a.status === 'versendet') && !!a.fristampel
+
+// --- Freigaben (Spiegel der Backend-Regeln; verbindlich entscheidet das Backend) ---
+
+const VERSANDFAEHIG: readonly BKStatus[] = ['verbucht', 'versendet']
+export const istVersandfaehig = (s: BKStatus): boolean => VERSANDFAEHIG.includes(s)
+
+/** Grund, warum PDF-Erzeugung/Versand gesperrt sind (Schalter und harte Code-Sperre), sonst null. */
+export function versandSperrgrund(schalter: BKVersandSchalter | null | undefined): string | null {
+  if (!schalter) return null
+  return schalter.frei ? null : (schalter.grund ?? 'PDF-Erzeugung und Versand sind auf diesem System gesperrt.')
+}
+
+/** „Finale PDFs erzeugen“: nur verbucht/versendet, Schalter frei, bei steuerpflichtigen Verträgen auch der USt-Schalter, und nur wenn noch PDFs fehlen. */
+export function pdfErzeugenFreigabe(
+  a: Pick<BKAbrechnungDetail, 'status' | 'mieterabrechnungen'>, schalter: BKVersandSchalter | null | undefined,
+): AktionsFreigabe {
+  if (!istVersandfaehig(a.status)) return { erlaubt: false, grund: HINWEIS_NACH_VERBUCHEN }
+  if (!schalter) return { erlaubt: false, grund: 'Schalterstand wird geladen…' }
+  const sperre = versandSperrgrund(schalter)
+  if (sperre) return { erlaubt: false, grund: sperre }
+  const offen = a.mieterabrechnungen.filter(m => !m.dokument)
+  if (offen.some(m => m.umsatzsteuer_option) && !schalter.ust_aktiv) {
+    return { erlaubt: false, grund: 'Steuerpflichtige Mieterabrechnungen: zusätzlich Freigabe MIET_BK_ABRECHNUNG_UST_AKTIV nötig.' }
+  }
+  if (offen.length === 0) return { erlaubt: false, grund: 'Alle finalen PDFs sind bereits erzeugt.' }
+  return { erlaubt: true }
+}
+
+/** IDs der Mieterabrechnungen, die der Versand gerade vorbereiten kann (Zustand „bereit“). */
+export const idsBereit = (v: BKVersandvorschau | undefined): string[] => (v?.mieter ?? []).filter(m => m.zustand === 'bereit').map(m => m.mieterabrechnung)
+/** IDs mit einem vorbereiteten Anschreiben, das noch versendet werden kann. */
+export const idsVersendbar = (v: BKVersandvorschau | undefined): string[] =>
+  (v?.mieter ?? []).filter(m => m.zustand === 'vorbereitet' && !!m.schreiben && SCHREIBEN_ZU_VERSENDEN.includes(m.schreiben.status)).map(m => m.mieterabrechnung)
+
+const GLOBALE_VERSAND_HINDERNISSE = ['status_nicht_versandfaehig', 'vorlage_fehlt']
+
+/** „Versand vorbereiten“ / „Versenden“. Gesperrt bei Schalter, globalem Hindernis (Status, Vorlage) oder wenn nichts zu tun ist. */
+export function versandFreigabe(v: BKVersandvorschau | undefined, aktion: 'vorbereiten' | 'versenden'): AktionsFreigabe {
+  if (!v) return { erlaubt: false, grund: 'Versandvorschau wird geladen…' }
+  if (!istVersandfaehig(v.status)) return { erlaubt: false, grund: HINWEIS_NACH_VERBUCHEN }
+  const sperre = versandSperrgrund(v.schalter)
+  if (sperre) return { erlaubt: false, grund: sperre }
+  const global = v.hindernisse.find(h => GLOBALE_VERSAND_HINDERNISSE.includes(h.code))
+  if (global) return { erlaubt: false, grund: global.meldung }
+  if (aktion === 'vorbereiten') {
+    return idsBereit(v).length > 0 ? { erlaubt: true } : { erlaubt: false, grund: 'Es ist keine Mieterabrechnung zum Vorbereiten bereit (finales PDF nötig).' }
+  }
+  return idsVersendbar(v).length > 0 ? { erlaubt: true } : { erlaubt: false, grund: 'Es gibt kein vorbereitetes Anschreiben zum Versenden.' }
+}
+
+/** Manueller Versandvermerk je Mieterabrechnung: nur ohne vermerkten Versand und mit finalem PDF. */
+export function versandManuellFreigabe(m: Pick<BKMieterabrechnung, 'versendet_am' | 'dokument'>, kopfStatus: BKStatus): AktionsFreigabe {
+  if (!istVersandfaehig(kopfStatus)) return { erlaubt: false, grund: HINWEIS_NACH_VERBUCHEN }
+  if (m.versendet_am) return { erlaubt: false, grund: 'Der Versand ist bereits vermerkt.' }
+  if (!m.dokument) return { erlaubt: false, grund: 'Zuerst das finale PDF erzeugen.' }
+  return { erlaubt: true }
+}
+
+export const MIN_NACHWEIS_AENDERUNG = 10
+
+/** Zugang erfassen/ändern: ein gesetzter Zugang darf nur ein Superuser ändern (verbindlich prüft das Backend: 403). */
+export function zugangFreigabe(m: Pick<BKMieterabrechnung, 'zugang_am'>, kopfStatus: BKStatus, istSuperuser: boolean): AktionsFreigabe & { aendern: boolean } {
+  const aendern = !!m.zugang_am
+  if (!istVersandfaehig(kopfStatus)) return { erlaubt: false, grund: HINWEIS_NACH_VERBUCHEN, aendern }
+  if (aendern && !istSuperuser) return { erlaubt: false, grund: 'Ein erfasster Zugang darf nur ein Administrator (Superuser) ändern.', aendern }
+  return { erlaubt: true, aendern }
+}
+
+/** Eingabeprüfung des Zugangsdialogs (Spiegel; Datumsgrenzen und Set-once prüft das Backend). `null` = in Ordnung. */
+export function zugangEingabeFehler(
+  w: { datum: string; nachweis: string }, o: { aendern: boolean; heute: string },
+): string | null {
+  if (!w.datum) return 'Bitte das Zugangsdatum angeben.'
+  if (w.datum > o.heute) return 'Das Zugangsdatum darf nicht in der Zukunft liegen.'
+  const n = w.nachweis.trim().length
+  if (o.aendern) return n >= MIN_NACHWEIS_AENDERUNG ? null : `Bitte die Änderung mit mindestens ${MIN_NACHWEIS_AENDERUNG} Zeichen begründen.`
+  return n > 0 ? null : 'Bitte einen Nachweis angeben (z. B. Einlieferungsbeleg, Empfangsbestätigung).'
+}
+
+/** Eingabeprüfung des manuellen Versandvermerks (Nachweis ist Pflicht). */
+export function versandManuellFehler(w: { datum: string; nachweis: string }, heute: string): string | null {
+  if (!w.datum) return 'Bitte das Versanddatum angeben.'
+  if (w.datum > heute) return 'Das Versanddatum darf nicht in der Zukunft liegen.'
+  return w.nachweis.trim() ? null : 'Bitte einen Nachweis angeben (z. B. Einlieferungsbeleg, Übergabeprotokoll).'
+}
+
+/** Rechnungsnummer nur bei steuerpflichtigen Verträgen (bei steuerfreien gibt es keine Rechnungsnummer). */
+export const rechnungsnummerAnzeige = (m: Pick<BKMieterabrechnung, 'umsatzsteuer_option' | 'rechnungsnummer'>): string | null =>
+  m.umsatzsteuer_option && m.rechnungsnummer ? m.rechnungsnummer : null
+
+/** Zeile der Versandtabelle: Mieterabrechnung des Details, ergänzt um die Zeile der Versandvorschau (falls geladen). */
+export interface VersandZeile { m: BKMieterabrechnung; v: BKVersandMieter | null }
+export function versandZeilen(a: Pick<BKAbrechnungDetail, 'mieterabrechnungen'>, vorschau: BKVersandvorschau | undefined): VersandZeile[] {
+  return a.mieterabrechnungen.map(m => ({ m, v: vorschau?.mieter.find(x => x.mieterabrechnung === m.id) ?? null }))
+}
+
+// --- Vermieter-Steuerangaben am Objekt (6d-1) ------------------------------
+
+export const VERMIETER_FELDER = ['vermieter_name', 'vermieter_anschrift', 'vermieter_steuernummer', 'vermieter_ust_idnr'] as const
+export type VermieterFeld = typeof VERMIETER_FELDER[number]
+export const VERMIETER_LUECKE_LABEL = { name: 'Name', anschrift: 'Anschrift', steuernummer: 'Steuernummer oder USt-IdNr.' } as const
+export type VermieterLuecke = keyof typeof VERMIETER_LUECKE_LABEL
+
+/** Spiegel von `vermieter_steuerangaben_luecken`: Name, Anschrift und Steuernummer ODER USt-IdNr. (nur Anzeige; das PDF prüft das Backend). */
+export function vermieterLuecken(o: Partial<Record<VermieterFeld, string | null>> | null | undefined): VermieterLuecke[] {
+  const leer = (v: string | null | undefined) => !(v ?? '').trim()
+  const luecken: VermieterLuecke[] = []
+  if (leer(o?.vermieter_name)) luecken.push('name')
+  if (leer(o?.vermieter_anschrift)) luecken.push('anschrift')
+  if (leer(o?.vermieter_steuernummer) && leer(o?.vermieter_ust_idnr)) luecken.push('steuernummer')
+  return luecken
+}
+export const HINWEIS_VERMIETER_STEUERANGABEN = 'wird für steuerpflichtige BK-Abrechnungen benötigt'

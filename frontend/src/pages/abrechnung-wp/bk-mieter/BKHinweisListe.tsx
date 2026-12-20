@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import type { BKHinweis } from '../../../api/mietBkStammdaten'
 import { Button } from '../../../components/ui/Button'
 import {
-  HINWEIS_AKTION, HINWEIS_GRUPPE_LABEL, STAMMDATEN_PFAD, gruppiereHinweise, nurHindernisse, nurInfos, nurWarnungen,
+  HINWEIS_AKTION, HINWEIS_GRUPPE_LABEL, HINWEIS_ZUSATZ, STAMMDATEN_PFAD, gruppiereHinweise, nurHindernisse, nurInfos, nurWarnungen,
   type HinweisAktion, type HinweisGruppe,
 } from './bkMieter'
 import { BKArtBestaetigen } from './BKArtBestaetigen'
@@ -40,6 +40,9 @@ function Aktion({ h, objektId, onAktion, aufStammdatenSeite }: { h: BKHinweis } 
   if (aktion === 'verteilerschluessel') {
     return <Link className="text-xs text-primary-600 hover:underline" to="/stammdaten/verteilerschluessel">Zu den Verteilerschlüsseln</Link>
   }
+  if (aktion === 'objekt') {
+    return <Link className="text-xs text-primary-600 hover:underline" to={`/objekte/${objektId}`} data-testid="bk-hinweis-objekt">Objekt bearbeiten</Link>
+  }
   if (aktion === 'art_bestaetigen') {
     if (!h.mietvertrag_id) return null
     return offen ? (
@@ -69,6 +72,7 @@ function Gruppe({ titel, liste, klasse, props, testid }: {
               <li key={`${h.code}-${h.konto ?? ''}-${h.mietvertrag_id ?? ''}-${i}`} className="text-sm" data-testid="bk-hinweis">
                 <span>{h.meldung}</span>
                 {h.konto && <span className="ml-1 text-xs opacity-70">(Konto {h.konto})</span>}
+                {HINWEIS_ZUSATZ[h.code] && <p className="text-xs opacity-80" data-testid="bk-hinweis-zusatz">{HINWEIS_ZUSATZ[h.code]}</p>}
                 <div><Aktion h={h} {...props} /></div>
               </li>
             ))}
