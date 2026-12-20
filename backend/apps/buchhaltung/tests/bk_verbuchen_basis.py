@@ -45,6 +45,11 @@ class VerbuchenBasis(VerbuchungsBasis):
         self.addCleanup(freigabe_6c4().stop)
         self.wj28 = Wirtschaftsjahr.objects.create(objekt=self.objekt, jahr=2028, beginn_monat=1, status='offen')
         kontenrahmen_miete_nachziehen(self.objekt)                      # neuestes offenes WJ = 2028 (der Weg, den auch der Betrieb geht)
+        # 6d-1: Vermieterangaben am Objekt (sonst warnt die Verbuchungsvorschau fuer den steuerpflichtigen Mieter: ``vermieter_steuerangaben_fehlen``); die Tests der
+        # Warnung selbst (test_bk_ausgabe) leeren sie wieder.
+        Objekt.objects.filter(pk=self.objekt.pk).update(
+            vermieter_name='Testvermieter GmbH', vermieter_anschrift='Teststr. 1\n60000 Teststadt', vermieter_steuernummer='12/345/67890')
+        self.objekt.refresh_from_db()
 
     # --- Aufbau -----------------------------------------------------------------------------------------------------------------------
 

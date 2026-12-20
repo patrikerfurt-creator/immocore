@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>{{ titel }}</title>
+<style>
+@font-face { font-family: "BK-Sans"; font-weight: normal; src: url("{{ schrift_regular }}"); }
+@font-face { font-family: "BK-Sans"; font-weight: bold;   src: url("{{ schrift_bold }}"); }
+
+@page {
+  size: A4 portrait;
+  margin: 20mm 18mm 20mm 18mm;
+  {% if entwurf %}@top-center { content: "{{ entwurf_kopf }}"; font-family: "BK-Sans", Arial, sans-serif; font-size: 9pt; font-weight: bold; color: #c80000; }{% endif %}
+  @bottom-left  { content: "{{ fusszeile }}"; font-family: "BK-Sans", Arial, sans-serif; font-size: 7.5pt; }
+  @bottom-right { content: "Seite " counter(page) " von " counter(pages); font-family: "BK-Sans", Arial, sans-serif; font-size: 7.5pt; }
+}
+html { font-family: "BK-Sans", Arial, "Liberation Sans", Helvetica, sans-serif; font-size: 9pt; color: #000; }
+body { margin: 0; }
+h1 { font-size: 15pt; margin: 0 0 1mm 0; }
+h2 { font-size: 10pt; margin: 6mm 0 2mm 0; }
+.untertitel { font-size: 10pt; font-weight: bold; margin: 0 0 4mm 0; }
+.kopf { width: 100%; border-collapse: collapse; margin: 0 0 4mm 0; }
+.kopf td { vertical-align: top; padding: 0; }
+.kopf td.rechts { width: 62mm; }
+.block p { margin: 0; }
+.klein { font-size: 8pt; color: #444; }
+.daten { border-collapse: collapse; margin: 3mm 0 4mm 0; }
+.daten td { padding: 0.5mm 6mm 0.5mm 0; vertical-align: top; }
+.daten td.l { color: #444; }
+table.tabelle { width: 100%; border-collapse: collapse; }
+table.tabelle thead { display: table-header-group; }
+table.tabelle th { text-align: left; border-bottom: 0.8pt solid #000; padding: 1.2mm 1.5mm; font-weight: bold; vertical-align: bottom; }
+table.tabelle td { padding: 1mm 1.5mm; border-bottom: 0.3pt solid #bbb; vertical-align: top; }
+table.tabelle tr { page-break-inside: avoid; }
+table.tabelle th.r, table.tabelle td.r { text-align: right; white-space: nowrap; }
+table.summe { width: 100%; border-collapse: collapse; margin-top: 4mm; }
+table.summe td, table.summe th { padding: 1mm 1.5mm; border-bottom: 0.3pt solid #bbb; }
+table.summe th { text-align: right; border-bottom: 0.8pt solid #000; }
+table.summe td.r { text-align: right; white-space: nowrap; }
+table.summe tr.ergebnis td { border-top: 0.8pt solid #000; border-bottom: none; font-weight: bold; padding-top: 2mm; }
+.absatz { margin: 0 0 2.5mm 0; }
+.zahlung { margin: 2mm 0 3mm 0; border-collapse: collapse; }
+.zahlung td { padding: 0.5mm 6mm 0.5mm 0; }
+.rot { color: #c80000; font-weight: bold; }
+.erlaeuterung { font-size: 8pt; color: #333; margin: 3mm 0 0 0; }
+.erlaeuterung p { margin: 0 0 1mm 0; }
+{% if entwurf %}
+.wasserzeichen { position: fixed; top: 105mm; left: 8mm; width: 190mm; text-align: center; font-size: 96pt; font-weight: bold;
+                 color: rgba(200, 0, 0, 0.15); transform: rotate(-35deg); transform-origin: center; }
+{% endif %}
+</style>
+</head>
+<body>
+{% if entwurf %}<div class="wasserzeichen">ENTWURF</div>{% endif %}
+
+<h1>{{ titel }}</h1>
+{% if korrektur_titel %}<p class="untertitel">{{ korrektur_titel }}</p>{% endif %}
+
+<table class="kopf">
+  <tr>
+    <td class="block">
+      {% for z in mieter %}<p>{{ z }}</p>{% endfor %}
+    </td>
+    <td class="block rechts">
+      <p class="klein">Vermieter</p>
+      <p><strong>{{ vermieter.name }}</strong></p>
+      {% for z in vermieter.anschrift %}<p>{{ z }}</p>{% endfor %}
+      {% if steuerpflichtig %}
+        {% if vermieter.steuernummer %}<p>Steuernummer: {{ vermieter.steuernummer }}</p>{% endif %}
+        {% if vermieter.ust_idnr %}<p>USt-IdNr.: {{ vermieter.ust_idnr }}</p>{% endif %}
+        {% if entwurf and vermieter.luecken %}
+          {% if 'name' in vermieter.luecken %}<p class="rot">[Name des Vermieters fehlt]</p>{% endif %}
+          {% if 'anschrift' in vermieter.luecken %}<p class="rot">[Anschrift des Vermieters fehlt]</p>{% endif %}
+          {% if 'steuernummer' in vermieter.luecken %}<p class="rot">[Steuernummer fehlt]</p>{% endif %}
+        {% endif %}
+      {% endif %}
+    </td>
+  </tr>
+</table>
+
+<table class="daten">
+  <tr><td class="l">Objekt</td><td>{{ objekt.nummer }} {{ objekt.bezeichnung }}</td></tr>
+  <tr><td class="l">Einheit</td><td>{{ objekt.einheit }}</td></tr>
+  <tr><td class="l">Mietvertrag</td><td>{{ vertragsnummer }}</td></tr>
+  <tr><td class="l">Abrechnungsdatum</td><td>{{ abrechnungsdatum }}</td></tr>
+  <tr><td class="l">{% if steuerpflichtig %}Leistungs- und Abrechnungszeitraum{% else %}Abrechnungszeitraum{% endif %}</td><td>{{ zeitraum }}</td></tr>
+  {% if nutzung_abweichend %}<tr><td class="l">Ihr Nutzungszeitraum</td><td>{{ nutzung }}</td></tr>{% endif %}
+  {% if rechnungsnummer %}<tr><td class="l">Rechnungsnummer</td><td>{{ rechnungsnummer }}</td></tr>{% endif %}
+</table>
+
+<h2>Kosten und Ihr Anteil</h2>
+<table class="tabelle">
+  <thead>
+    <tr>
+      <th>Kostenart</th>
+      <th class="r">{% if steuerpflichtig %}Gesamtkosten netto{% else %}Gesamtkosten{% endif %}</th>
+      <th>Verteilerschlüssel</th>
+      <th class="r">Einheiten gesamt</th>
+      <th class="r">Ihre Einheiten</th>
+      <th class="r">Tage</th>
+      <th class="r">{% if steuerpflichtig %}Ihr Anteil netto{% else %}Ihr Anteil{% endif %}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in positionen %}
+    <tr>
+      <td>{{ p.kostenart }}</td>
+      <td class="r">{{ p.gesamtkosten }}</td>
+      <td>{{ p.schluessel }}</td>
+      <td class="r">{{ p.wert_gesamt }}</td>
+      <td class="r">{{ p.wert_nutzer }}</td>
+      <td class="r">{{ p.tage }}</td>
+      <td class="r">{{ p.anteil }}</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="7">Auf Sie entfallen keine umlagefähigen Kosten.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% if erlaeuterungen %}
+<div class="erlaeuterung">
+  {% for e in erlaeuterungen %}<p>{{ e }}</p>{% endfor %}
+  {% if zeitanteilig_hinweis %}<p>Bei einem Ein- oder Auszug im Abrechnungszeitraum sind die Einheiten zeitanteilig nach Tagen gewichtet.</p>{% endif %}
+</div>
+{% endif %}
+
+<h2>Abrechnung</h2>
+{% if steuerpflichtig %}
+<table class="summe">
+  <tr><th style="text-align:left"></th><th>netto</th><th>Umsatzsteuer {{ ust_satz }} %</th><th>brutto</th></tr>
+  {% for s in summen %}
+  <tr{% if s.ergebnis %} class="ergebnis"{% endif %}><td>{{ s.label }}</td><td class="r">{{ s.netto }}</td><td class="r">{{ s.ust }}</td><td class="r">{{ s.brutto }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<table class="summe">
+  {% for s in summen %}
+  <tr{% if s.ergebnis %} class="ergebnis"{% endif %}><td>{{ s.label }}</td><td class="r">{{ s.betrag }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% if korrektur %}
+<h2>{{ korrektur.kopf }}</h2>
+{% if steuerpflichtig %}
+<table class="summe">
+  <tr><th style="text-align:left"></th><th>netto</th><th>Umsatzsteuer {{ ust_satz }} %</th><th>brutto</th></tr>
+  {% for z in korrektur.zeilen %}
+  <tr><td>{{ z.label }}: {{ z.text }}</td><td class="r">{{ z.netto }}</td><td class="r">{{ z.ust }}</td><td class="r">{{ z.brutto }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<table class="summe">
+  {% for z in korrektur.zeilen %}
+  <tr><td>{{ z.label }}</td><td class="r">{{ z.text }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endif %}
+
+<h2>Ergebnis</h2>
+<p class="absatz">{{ ergebnis.text }}</p>
+{% if ergebnis.zahlung %}
+  {% if ergebnis.zahlung.fehlt %}
+  <p class="rot">[Bankverbindung fehlt]</p>
+  <table class="zahlung"><tr><td class="klein">Verwendungszweck</td><td>{{ ergebnis.zahlung.zweck }}</td></tr></table>
+  {% else %}
+  <table class="zahlung">
+    <tr><td class="klein">Kontoinhaber</td><td>{{ ergebnis.zahlung.kontoinhaber }}</td></tr>
+    <tr><td class="klein">IBAN</td><td>{{ ergebnis.zahlung.iban }}</td></tr>
+    {% if ergebnis.zahlung.bic %}<tr><td class="klein">BIC</td><td>{{ ergebnis.zahlung.bic }}</td></tr>{% endif %}
+    <tr><td class="klein">Verwendungszweck</td><td>{{ ergebnis.zahlung.zweck }}</td></tr>
+  </table>
+  {% endif %}
+{% endif %}
+
+<h2>Hinweise</h2>
+{% for h in hinweise %}<p class="absatz">{{ h }}</p>{% endfor %}
+
+</body>
+</html>

@@ -24,6 +24,12 @@ POST   /bk/abrechnungen/<id>/verbuchen/            geprueft -> verbucht {vorscha
 POST   /bk/abrechnungen/<id>/korrektur/            verbucht|versendet -> neue Version als Entwurf (201, Detail der neuen Version; 409 sonst oder bei vorhandener Folgeversion; bucht nichts)
 POST   /bk/abrechnungen/<id>/stornieren/           {grund >= 10 Zeichen} storniert die GANZE Kette der neuesten festen Version (409 schalter_aus|ust_schalter_aus|status|offener_nachfolger|
                                                    storno_blockiert + Liste hindernisse bei bezahlten/gemahnten Nachzahlungen bzw. verrechneten Gutschriften)
+GET    /bk/mieterabrechnungen/<id>/pdf/            Abrechnungsdokument des Mieters als PDF (Header X-BK-PDF-Art: final = gespeichertes DMS-PDF, entwurf = Wasserzeichen; Entwurf immer, kein Schalter;
+                                                   409 Status/dokument_pruefsumme, 400 Hindernisse summe_inkonsistent|ust_bei_steuerfrei)
+GET    /bk/abrechnungen/<id>/pdf/                  Sammel-PDF aller Mieterabrechnungen der Version (nur intern, nie im DMS; Header X-BK-PDF-Art)
+GET    /bk/abrechnungen/<id>/belegliste/           Belegliste (Herkunft der Kostenpositionen) als PDF-Download; in jedem Status
+POST   /bk/abrechnungen/<id>/pdf-erzeugen/         {mieterabrechnung_ids?} finale PDFs revisionssicher im DMS ablegen (idempotent; nur verbucht|versendet; 409 schalter_aus|ust_schalter_aus|status;
+                                                   400 Hindernisse vermieter_steuerangaben_fehlen|bankkonto_fehlt|summe_inkonsistent|ust_bei_steuerfrei); Antwort = Detail der Abrechnung
 
 Fehler: 400 (Validierung; Hindernisse beim Berechnen mit ``hindernisse``-Liste), 404, 409 (aktive Abrechnung vorhanden, Abrechnung ab 'verbucht'
 gesperrt, falscher Status, veraltete Zahlen beim Pruefen; bei veralteten/nie ermittelten Kosten zusaetzlich ``code`` = kosten_veraltet|kosten_nicht_ermittelt). Berechtigung wie bei
@@ -34,6 +40,7 @@ from datetime import date
 from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError as DjVE
 from django.db.models import Prefetch
+from django.http import HttpResponse
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -45,9 +52,10 @@ from apps.objekte.models import Objekt
 from .models import MietBKAbrechnung, MietBKMieterabrechnung
 from .serializers_bk_abrechnung import (
     BKAbrechnungAnlegenSerializer, BKAbrechnungDetailSerializer, BKAbrechnungListeSerializer, BKAltsystemVorauszahlungSerializer,
-    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKStornoSerializer, BKVerbuchenSerializer,
+    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKPdfErzeugenSerializer, BKStornoSerializer, BKVerbuchenSerializer,
 )
 from .services import bk_abrechnung_service as service
+from .services import bk_ausgabe_service as ausgabe
 from .services import bk_berechnung_service as berechnung
 from .services import bk_verbuchung_service as verbuchung
 from .services import bk_vorauszahlung_service as vorauszahlung
@@ -74,9 +82,33 @@ def _abrechnungen():
     return MietBKAbrechnung.objects.select_related('objekt', 'wirtschaftsjahr').prefetch_related(
         'kostenpositionen__kostenart', 'nutzungsabschnitte__einheit', 'nutzungsabschnitte__mietvertrag__mieter', 'ersetzt_durch',
         Prefetch('mieterabrechnungen', queryset=MietBKMieterabrechnung.objects.select_related(
-            'abrechnung', 'sollstellung', 'gutschrift', 'mietvertrag__mieter', 'mietvertrag__einheit',
+            'abrechnung', 'sollstellung', 'gutschrift', 'dokument', 'mietvertrag__mieter', 'mietvertrag__einheit',
         ).prefetch_related('positionen__kostenposition')),
     )
+
+
+def _pdf_antwort(inhalt: bytes, art: str, dateiname: str) -> HttpResponse:
+    antwort = HttpResponse(inhalt, content_type='application/pdf')
+    antwort['X-BK-PDF-Art'] = art
+    antwort['Access-Control-Expose-Headers'] = 'X-BK-PDF-Art, Content-Disposition'
+    antwort['Content-Disposition'] = f'inline; filename="{dateiname}"'
+    return antwort
+
+
+class BKMieterabrechnungPdfView(APIView):
+    """GET /bk/mieterabrechnungen/<id>/pdf/ - das gespeicherte PDF (final) oder der Entwurf mit Wasserzeichen; nur lesend, ohne Schalter."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        ma = MietBKMieterabrechnung.objects.select_related('abrechnung', 'dokument').filter(pk=_miet_uuid(pk, 'id')).first()
+        if ma is None:
+            return Response({'error': 'Mieterabrechnung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            inhalt, art = ausgabe.pdf_bytes(ma)
+        except DjVE as exc:
+            return _fehler(exc)
+        name = ma.dokument.dateiname if art == 'final' else f'ENTWURF_{ausgabe._dokument_dateiname(ma)}'
+        return _pdf_antwort(inhalt, art, name)
 
 
 class ObjektBKAbrechnungenView(APIView):
@@ -238,6 +270,36 @@ class BKAbrechnungViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
             verbuchung.verbuche_abrechnung(abrechnung.pk, request.user, d['vorschau_hash'], d['abrechnungsdatum'], d['frist_ausnahme_begruendung'])
         except PermissionDenied as exc:
             return Response({'error': str(exc) or 'Keine Berechtigung.'}, status=status.HTTP_403_FORBIDDEN)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung)
+
+    @action(detail=True, methods=['get'], url_path='pdf')
+    def pdf(self, request, pk=None):
+        """Sammel-PDF aller Mieterabrechnungen der Version (nur intern, nie im DMS). Header ``X-BK-PDF-Art``: final nur, wenn alle ein gespeichertes Dokument haben."""
+        abrechnung = self.get_object()
+        try:
+            inhalt, art = ausgabe.sammel_pdf(abrechnung)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _pdf_antwort(inhalt, art, f'BK_{abrechnung.objekt.objektnummer}_{abrechnung.zeitraum_bis:%Y}_V{abrechnung.version}_{"Sammel" if art == "final" else "ENTWURF_Sammel"}.pdf')
+
+    @action(detail=True, methods=['get'], url_path='belegliste')
+    def belegliste(self, request, pk=None):
+        """Belegliste (Herkunft der Kostenpositionen) als PDF; in jedem Status, ohne Schalter, nur zum Herunterladen."""
+        abrechnung = self.get_object()
+        inhalt = ausgabe.belegliste_pdf(abrechnung)
+        return _pdf_antwort(inhalt, 'belegliste', f'BK_{abrechnung.objekt.objektnummer}_{abrechnung.zeitraum_bis:%Y}_V{abrechnung.version}_Belegliste.pdf')
+
+    @action(detail=True, methods=['post'], url_path='pdf-erzeugen')
+    def pdf_erzeugen(self, request, pk=None):
+        """Finale PDFs revisionssicher im DMS ablegen (alle Mieterabrechnungen oder ``mieterabrechnung_ids``); idempotent. 409 mit ``code`` (schalter_aus, ust_schalter_aus, status),
+        400 mit Liste ``hindernisse``. Antwort: Detail der Abrechnung (``mieterabrechnungen[].dokument``)."""
+        abrechnung = self.get_object()
+        eingabe = BKPdfErzeugenSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        try:
+            ausgabe.erzeuge_final_pdfs(abrechnung, request.user, eingabe.validated_data.get('mieterabrechnung_ids'))
         except DjVE as exc:
             return _fehler(exc)
         return _detail(abrechnung)

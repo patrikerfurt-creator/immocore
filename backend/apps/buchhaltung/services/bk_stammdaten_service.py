@@ -296,6 +296,21 @@ def _warnung(code: str, meldung: str, konto: Optional[str] = None, **extra) -> d
     return _hindernis(code, meldung, konto, art='warnung', **extra)
 
 
+def vermieter_steuerangaben_luecken(objekt: Objekt) -> list[str]:
+    """Fehlende Vermieterangaben fuer steuerpflichtige BK-Abrechnungen (§ 14 Abs. 4 UStG): Name, Anschrift und Steuernummer ODER USt-IdNr. am Objekt.
+
+    Leere Liste = vollstaendig. Namen der Luecken: 'name', 'anschrift', 'steuernummer'. Nur lesend; Verbuchungs-Warnung und Ausgabe-Hindernis (6d) nutzen sie gemeinsam.
+    """
+    luecken = []
+    if not (objekt.vermieter_name or '').strip():
+        luecken.append('name')
+    if not (objekt.vermieter_anschrift or '').strip():
+        luecken.append('anschrift')
+    if not ((objekt.vermieter_steuernummer or '').strip() or (objekt.vermieter_ust_idnr or '').strip()):
+        luecken.append('steuernummer')
+    return luecken
+
+
 STAMMDATEN_CODES = (
     'kein_wirtschaftsjahr', 'konto_ohne_zuordnung', 'kostenart_inaktiv', 'schluessel_fehlt', 'schluessel_typ_passt_nicht',
     'schluessel_werte', 'personenzahl_fehlt', 'arge_konto_ohne_extern', 'gewerbe_art_auf_betriebskostenkonto',

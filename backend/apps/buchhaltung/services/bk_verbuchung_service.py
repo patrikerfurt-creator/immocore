@@ -32,7 +32,7 @@ from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
 
 from . import miet_sollstellung_service as ss_service
 from .bk_abrechnung_service import BKAbrechnungKonflikt, BKVerbuchungGesperrt
-from .bk_stammdaten_service import ERLOESKONTO_BK, _euro, _hindernis, _warnung
+from .bk_stammdaten_service import ERLOESKONTO_BK, _euro, _hindernis, _warnung, vermieter_steuerangaben_luecken
 
 D0 = Decimal('0.00')
 STATUS_FEST_AKTIV = ('verbucht', 'versendet')              # eine gueltige, nicht ersetzte/stornierte Version
@@ -480,6 +480,20 @@ def _korrektur_eintraege(abrechnung: MietBKAbrechnung, m: MieterPlan, mv_nr: str
     return hindernisse, warnungen
 
 
+def _warnung_steuerangaben(objekt, m: MieterPlan, mv_nr: str) -> list:
+    """WARNUNG ``vermieter_steuerangaben_fehlen`` (6d-1, blockiert nicht): steuerpflichtige Mieterabrechnung mit Buchungsbetrag, aber am Objekt fehlen Vermieter-Name/-Anschrift
+    bzw. Steuernummer/USt-IdNr. - das Abrechnungsdokument (§ 14 Abs. 4 UStG) laesst sich dann spaeter nicht final erzeugen."""
+    if not m.steuerpflichtig or m.brutto == 0:
+        return []
+    luecken = vermieter_steuerangaben_luecken(objekt)
+    if not luecken:
+        return []
+    return [_warnung('vermieter_steuerangaben_fehlen',
+                     f'Vertrag {mv_nr}: Am Objekt fehlen Vermieterangaben für das steuerpflichtige Abrechnungsdokument (Name, Anschrift, Steuernummer oder USt-IdNr.). '
+                     'Die Verbuchung ist möglich; das PDF kann aber erst nach Pflege der Angaben erzeugt werden.',
+                     mietvertrag_id=m.mieterabrechnung.mietvertrag_id, fehlend=luecken)]
+
+
 def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None, *, frist_ausnahme: bool = False) -> VerbuchungsPlan:
     """Prueft ALLES, was das Verbuchen verhindert, und liefert die Buchungszeilen je Mieter - ohne etwas zu schreiben (Basis von ``verbuche_abrechnung``
     und ``verbuchungsvorschau``). Gelesen werden die gespeicherten Mieterabrechnungen (``buchung_*``); ihre Aktualitaet sichert der Vorschau-Hash.
@@ -488,7 +502,7 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
     ``personenkonto_fehlt``/``personenkonto_falsch``, ``rundung_inkonsistent``, ``wj_fehlt``/``wj_geschlossen``, ``konto_fehlt`` (41610, bei USt-Option 1776,
     streng im Wirtschaftsjahr von D), ``va_zeitraum_verbucht`` (Voranmeldung des Zeitraums von D verbucht und Gutschrift bzw. Soll-Nachzahlung),
     ``frist_abgelaufen`` (Wohnraum-Nachzahlung nach ``frist_bis``; ``frist_ausnahme`` hebt sie auf). Warnungen: ``frist_abgelaufen_gewerbe``, ``frist_knapp``,
-    ``personenkonto_archiviert``, bei Korrekturen ``korrektur_gegenposten_offen`` (6c-4, kein Blocker); Hindernis bei Korrekturen:
+    ``personenkonto_archiviert``, ``vermieter_steuerangaben_fehlen`` (6d-1: steuerpflichtiger Mieter mit Betrag, am Objekt fehlen Vermieter-Name/-Anschrift/Steuernummer bzw. USt-IdNr.; blockiert nicht), bei Korrekturen ``korrektur_gegenposten_offen`` (6c-4, kein Blocker); Hindernis bei Korrekturen:
     ``korrektur_gutschrift_offene_nachzahlung_ist`` (Ist-Methode, steuerpflichtig, Gutschrift bei noch nicht bezahlter Vorversions-Nachzahlung; S9). Ohne Abrechnungsdatum
     gilt heute.
     """
@@ -533,6 +547,7 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
         h, w = _korrektur_eintraege(abrechnung, m, nr, korrektur_kontext)
         plan.hindernisse += h
         plan.warnungen += w
+        plan.warnungen += _warnung_steuerangaben(objekt, m, nr)
     if zu_buchen:
         plan.hindernisse += _hindernisse_konten(objekt, datum, plan, any(m.steuerpflichtig for m in zu_buchen))
         if plan.hat_gutschrift or plan.hat_soll_nachzahlung:

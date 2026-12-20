@@ -148,6 +148,14 @@ def _ermittle_bankkonto(objekt, miet=False):
     return konten[0] if len(konten) == 1 else None
 
 
+def bankkonto_fuer_miete(objekt):
+    """Zahlungsverkehrskonto eines Zinshaus-/SEV-Objekts für Mieterschreiben (BK-Abrechnung 6d); ``None`` bei 0 oder >1 Treffern.
+
+    Öffentliche Hülle um ``_ermittle_bankkonto(objekt, miet=True)`` - dieselbe Regel wie im Miet-Mahnschreiben.
+    """
+    return _ermittle_bankkonto(objekt, miet=True)
+
+
 def _bankname_aus_iban(iban: str) -> str:
     """Bankname über schwifty (wie ``config.urls.iban_check``); leer wenn unbekannt."""
     try:

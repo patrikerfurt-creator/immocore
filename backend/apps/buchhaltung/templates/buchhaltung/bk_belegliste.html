@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>{{ titel }}</title>
+<style>
+@font-face { font-family: "BK-Sans"; font-weight: normal; src: url("{{ schrift_regular }}"); }
+@font-face { font-family: "BK-Sans"; font-weight: bold;   src: url("{{ schrift_bold }}"); }
+@page {
+  size: A4 landscape;
+  margin: 16mm 14mm 18mm 14mm;
+  @bottom-left  { content: "{{ titel }}"; font-family: "BK-Sans", Arial, sans-serif; font-size: 7.5pt; }
+  @bottom-right { content: "Seite " counter(page) " von " counter(pages); font-family: "BK-Sans", Arial, sans-serif; font-size: 7.5pt; }
+}
+html { font-family: "BK-Sans", Arial, "Liberation Sans", Helvetica, sans-serif; font-size: 8.5pt; color: #000; }
+body { margin: 0; }
+h1 { font-size: 14pt; margin: 0 0 2mm 0; }
+h2 { font-size: 10pt; margin: 6mm 0 1mm 0; }
+.klein { font-size: 8pt; color: #444; margin: 0 0 2mm 0; }
+table { width: 100%; border-collapse: collapse; }
+thead { display: table-header-group; }
+th { text-align: left; border-bottom: 0.8pt solid #000; padding: 1mm 1.5mm; }
+td { padding: 0.8mm 1.5mm; border-bottom: 0.3pt solid #bbb; vertical-align: top; }
+tr { page-break-inside: avoid; }
+.r { text-align: right; white-space: nowrap; }
+.gruppe { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1>{{ titel }}</h1>
+<p class="klein">Objekt {{ objekt }} · Version {{ version }} · Stand der Abrechnung: {{ status }}</p>
+
+{% for g in gruppen %}
+<div class="gruppe">
+<h2>{{ g.kostenart }} – {{ g.bezeichnung }}</h2>
+<p class="klein">{{ g.quelle }} · Betrag der Position {{ g.betrag }}{% if g.begruendung %} · Begründung: {{ g.begruendung }}{% endif %}</p>
+{% if g.belege %}
+<table>
+  <thead><tr><th style="width: 24mm">Belegdatum</th><th style="width: 32mm">Belegnummer</th><th>Kreditor</th><th style="width: 50mm">Rechnungsnummer</th><th class="r" style="width: 30mm">Betrag</th></tr></thead>
+  <tbody>
+  {% for b in g.belege %}
+    <tr><td>{{ b.datum }}</td><td>{{ b.belegnr }}</td><td>{{ b.kreditor }}</td><td>{{ b.rechnungsnr }}</td><td class="r">{{ b.betrag }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="klein">Keine einzelnen Belege hinterlegt.</p>
+{% endif %}
+</div>
+{% empty %}
+<p>Die Abrechnung hat keine Kostenpositionen.</p>
+{% endfor %}
+</body>
+</html>

@@ -13,6 +13,7 @@ from .models import (
 )
 from .services import bk_abrechnung_service as service
 from .services import bk_abstimmung_service as abstimmung
+from .services import bk_ausgabe_service as ausgabe
 from .services import bk_berechnung_service as berechnung
 
 
@@ -88,6 +89,8 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
     sollstellung = serializers.SerializerMethodField()
     gutschrift = serializers.SerializerMethodField()
     buchungsstatus = serializers.CharField(read_only=True)
+    dokument = serializers.SerializerMethodField()
+    rechnungsnummer = serializers.SerializerMethodField()
 
     class Meta:
         model = MietBKMieterabrechnung
@@ -96,9 +99,18 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
             'ust_satz', 'buchungsmethode', 'mietverhaeltnis_art', 'kosten_netto', 'kosten_ust', 'kosten_brutto', 'vz_soll_netto', 'vz_soll_ust',
             'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
             'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust', 'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto',
-            'richtung', 'sollstellung', 'gutschrift', 'buchungsstatus', 'positionen',
+            'richtung', 'sollstellung', 'gutschrift', 'buchungsstatus', 'positionen', 'dokument', 'rechnungsnummer',
         ]
         read_only_fields = fields
+
+    def get_dokument(self, obj):
+        """Das finale Abrechnungs-PDF im DMS (6d-1, nur lesend): ``{id, dateiname, sha256}`` oder None, solange es nicht erzeugt wurde."""
+        d = obj.dokument if obj.dokument_id is not None else None
+        return None if d is None else {'id': d.pk, 'dateiname': d.dateiname, 'sha256': d.sha256}
+
+    def get_rechnungsnummer(self, obj):
+        """``BK<Jahr>-<Vertragsnummer>-V<Version>`` - nur bei steuerpflichtigen Mieterabrechnungen, sonst None."""
+        return ausgabe.rechnungsnummer(obj)
 
     def get_sollstellung(self, obj):
         ss = obj.sollstellung if obj.sollstellung_id is not None else None
@@ -199,3 +211,8 @@ class BKVerbuchenSerializer(serializers.Serializer):
 class BKStornoSerializer(serializers.Serializer):
     """Storno der Abrechnung (ganze Versionskette): Pflichtgrund mit mindestens 10 Zeichen (nach dem Trimmen). Alle Fachregeln prueft der Service."""
     grund = serializers.CharField(min_length=10, max_length=2000)
+
+
+class BKPdfErzeugenSerializer(serializers.Serializer):
+    """Finale PDFs erzeugen: optional nur fuer die genannten Mieterabrechnungen (Default: alle der Abrechnung). Alle Fachregeln prueft der Service."""
+    mieterabrechnung_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=False)

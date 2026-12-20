@@ -116,6 +116,26 @@ class Objekt(models.Model):
     bk_leerstand_personen    = models.PositiveSmallIntegerField(
         default=1, verbose_name='BK-Abrechnung: Personen je leerstehender Einheit (Personenschlüssel)',
     )
+    # Betriebskostenabrechnung Mieter (Phase 6d-1): Angaben des Vermieters fuer das Abrechnungsdokument (§ 14 Abs. 4 UStG bei steuerpflichtigen
+    # Mieterabrechnungen). Nur ZH/SEV; bei WEG zwingend leer (``clean``). Leer = Eigentuemer/Objekt ohne eigene Angabe.
+    VERMIETER_FELDER = ('vermieter_name', 'vermieter_anschrift', 'vermieter_steuernummer', 'vermieter_ust_idnr')
+    vermieter_name           = models.CharField(
+        max_length=200, blank=True, default='',
+        verbose_name='Vermieter: Name (leistender Unternehmer)',
+        help_text='Nur ZH/SEV. Erscheint im Dokument der Betriebskostenabrechnung.',
+    )
+    vermieter_anschrift      = models.TextField(
+        blank=True, default='', verbose_name='Vermieter: Anschrift (mehrzeilig)',
+        help_text='Nur ZH/SEV. Vollständige Anschrift des leistenden Unternehmers.',
+    )
+    vermieter_steuernummer   = models.CharField(
+        max_length=30, blank=True, default='', verbose_name='Vermieter: Steuernummer',
+        help_text='Nur ZH/SEV. Pflicht (oder USt-IdNr.) für steuerpflichtige Betriebskostenabrechnungen.',
+    )
+    vermieter_ust_idnr       = models.CharField(
+        max_length=20, blank=True, default='', verbose_name='Vermieter: USt-IdNr.',
+        help_text='Nur ZH/SEV. Alternativ zur Steuernummer.',
+    )
     # String-Referenzen statt Import, um einen zyklischen Import zwischen
     # apps.objekte und apps.handwerker/apps.rechnungen zu vermeiden.
     handwerker = models.ManyToManyField(
@@ -181,6 +201,14 @@ class Objekt(models.Model):
                     'Die Betriebskostenabrechnung für Mieter gilt nur für Zinshaus- und Sondereigentumsobjekte (ZH/SEV). '
                     'Bei einer WEG bleibt dieser Wert auf dem Standard.'
                 )
+
+        if self.objekt_typ == 'WEG':
+            for feld in self.VERMIETER_FELDER:
+                if (getattr(self, feld) or '').strip():
+                    fehler[feld] = (
+                        'Die Vermieterangaben für die Betriebskostenabrechnung gelten nur für Zinshaus- und Sondereigentumsobjekte (ZH/SEV). '
+                        'Bei einer WEG bleibt dieses Feld leer.'
+                    )
 
         if self.objekt_typ == 'WEG' and self.miet_autobuchung_modus != 'aus':
             fehler['objekt_typ'] = (

@@ -28,7 +28,7 @@ from .views_miet_autobuchung import (
     MietAutobuchungEntscheidViewSet, MietAutobuchungLaufViewSet, ObjektMietAutobuchungLaufView, ObjektMietAutobuchungView,
 )
 from .views_bk_stammdaten import BKKostenartViewSet, BKKostenzuordnungViewSet, ObjektBKStammdatenView, ObjektBKVorbelegungView
-from .views_bk_abrechnung import BKAbrechnungViewSet, ObjektBKAbrechnungenView
+from .views_bk_abrechnung import BKAbrechnungViewSet, BKMieterabrechnungPdfView, ObjektBKAbrechnungenView
 from .views_miet_kaution import MietKautionViewSet
 from .views_miet_guthaben_auszahlung import MietGuthabenAuszahlungViewSet
 from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
@@ -100,6 +100,8 @@ urlpatterns = router.urls + [
     path('objekte/<str:pk>/bk-stammdaten/uebernehme-vorbelegung/', ObjektBKVorbelegungView.as_view(), name='objekt-bk-vorbelegung'),
     # Betriebskostenabrechnung Mieter (Phase 6b-1): Abrechnungen je Objekt anlegen/auflisten
     path('objekte/<str:pk>/bk-abrechnungen/', ObjektBKAbrechnungenView.as_view(), name='objekt-bk-abrechnungen'),
+    # Betriebskostenabrechnung Mieter (Phase 6d-1): Abrechnungsdokument je Mieter als PDF (final aus dem DMS oder Entwurf)
+    path('bk/mieterabrechnungen/<str:pk>/pdf/', BKMieterabrechnungPdfView.as_view(), name='bk-mieterabrechnung-pdf'),
     # Nested: /objekte/{objekt_pk}/wkz-vorlagen/ und /objekte/{objekt_pk}/wkz-forecast/
     path(
         'objekte/<str:objekt_pk>/wkz-vorlagen/',
