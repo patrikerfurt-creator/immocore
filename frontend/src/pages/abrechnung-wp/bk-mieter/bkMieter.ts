@@ -2,7 +2,7 @@ import { apiFehler } from '../../../api/fehler'
 import type { BKHinweis, BKSchluesselArt } from '../../../api/mietBkStammdaten'
 import type {
   BKAbrechnung, BKAbrechnungDetail, BKBuchungsstatus, BKKostenposition, BKKostenpositionEingabe, BKMieterabrechnung, BKQuelle, BKSchalter,
-  BKStatus, BKVerbuchungsvorschau,
+  BKStatus, BKVerbuchungMieter, BKVerbuchungsvorschau,
 } from '../../../api/mietBkAbrechnung'
 import { heuteIso } from '../../buchhaltung/mietKaution'
 
@@ -256,6 +256,7 @@ export function bkAktionen(a: Pick<BKAbrechnung, 'status' | 'ersetzt_durch'>): R
 // ---------------------------------------------------------------------------
 
 export const AUSNAHME_MIN_ZEICHEN = 10
+export const TEXT_AUSNAHME_NUR_ADMIN = 'Abrechnungsfrist abgelaufen; eine Ausnahme darf nur ein Administrator erteilen.'
 
 export interface VerbuchenFreigabe { erlaubt: boolean; grund?: string; ausnahmeNoetig: boolean; ausnahmeMoeglich: boolean }
 
@@ -272,7 +273,7 @@ export function verbuchenFreigabe(
   if (vv.veraltet) return sperre('Die Zahlen sind veraltet: bitte Prüfung zurücknehmen und neu berechnen.')
   if (!vv.schalter.frei) return sperre(vv.schalter.grund ?? HINWEIS_GESPERRT_TITEL)
   if (ausnahmeNoetig) {
-    if (!opt.istSuperuser) return sperre('Abrechnungsfrist abgelaufen; eine Ausnahme darf nur ein Administrator erteilen.')
+    if (!opt.istSuperuser) return sperre(TEXT_AUSNAHME_NUR_ADMIN)
     if (opt.ausnahmeText.trim().length < AUSNAHME_MIN_ZEICHEN) {
       return sperre(`Bitte die Ausnahme mit mindestens ${AUSNAHME_MIN_ZEICHEN} Zeichen begründen.`)
     }
@@ -647,3 +648,62 @@ export function betragFeld(v: string | number | null | undefined): string {
   const n = Number(v ?? 0)
   return n === 0 ? '' : n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false })
 }
+
+// ---------------------------------------------------------------------------
+// Stufe 6e-3: Verbuchen, Korrektur, Storno
+// ---------------------------------------------------------------------------
+
+/** Verständliche Texte zu den Sperrcodes des Stornos (409 `storno_blockiert`, Liste `hindernisse`). */
+export const STORNO_SPERRE_TEXT: Record<string, string> = {
+  storno_bezahlt: 'Die Nachzahlung ist bereits ganz oder teilweise bezahlt bzw. verrechnet.',
+  storno_gemahnt: 'Zur Nachzahlung gibt es eine Mahnung oder Verzugszinsen. Zuerst die Mahnung stornieren.',
+  storno_verrechnet: 'Die Gutschrift ist bereits verrechnet.',
+  storno_ausgezahlt: 'Aus dieser Gutschrift wurde bereits ausgezahlt.',
+}
+
+export const HINWEIS_STORNO_KETTE =
+  'Storniert wird die ganze Versionskette (V1…V{n}). Möglich nur, solange keine Nachzahlung bezahlt oder gemahnt und keine Gutschrift '
+  + 'verrechnet oder ausgezahlt ist. Gegenbuchungen zum Datum des Originals, frühestens heute.'
+export const stornoKettenText = (n: number): string => HINWEIS_STORNO_KETTE.replace('V{n}', `V${n}`)
+
+export const HINWEIS_VERBUCHT_UNVERAENDERLICH =
+  'Die Buchungen sind unveränderlich. Korrekturen nur über eine neue Version, ein Storno nur für die ganze Abrechnung (alle Versionen).'
+
+export const BESTAETIGUNG_VERBUCHEN =
+  'Ich habe die Buchungszeilen geprüft. Die Buchungen sind danach unveränderlich; Korrekturen nur über eine neue Version oder Storno der ganzen Abrechnung.'
+
+/** Tag nach/vor einem ISO-Datum (reine Datumsrechnung, UTC). */
+export function plusTage(iso: string, n: number): string {
+  return new Date((utcTage(iso) + n) * TAG_MS).toISOString().slice(0, 10)
+}
+
+/** Grenzen des Abrechnungsdatums (N66): frühestens der Tag nach dem Zeitraumende, spätestens heute. */
+export function abrechnungsdatumGrenzen(zeitraumBis: string, heute: string): { min: string; max: string } {
+  return { min: plusTage(zeitraumBis, 1), max: heute }
+}
+
+/** Hinweistext, wenn das gewählte Datum außerhalb der Grenzen liegt (verbindlich entscheidet das Backend über ein Hindernis). */
+export function abrechnungsdatumHinweis(datum: string, g: { min: string; max: string }): string | null {
+  if (!datum) return 'Bitte ein Abrechnungsdatum wählen.'
+  if (g.min > g.max) return `Der Abrechnungszeitraum ist noch nicht abgeschlossen: Das Abrechnungsdatum muss nach dem Zeitraumende (frühestens ${bkDatum(g.min)}) liegen.`
+  if (datum < g.min) return `Das Abrechnungsdatum muss nach dem Zeitraumende liegen (frühestens ${bkDatum(g.min)}).`
+  if (datum > g.max) return 'Das Abrechnungsdatum darf nicht in der Zukunft liegen.'
+  return null
+}
+
+/** Steuerkennzeichen einer Buchungszeile: steuerfrei nie mit USt-Angabe (N71), sonst der Satz. */
+export function steuerText(steuerpflichtig: boolean, satz: string | null | undefined, buchung: boolean): string {
+  if (!buchung) return '—'
+  return steuerpflichtig ? ustSatzText(satz) : 'steuerfrei'
+}
+
+/** Betrag der Mieter-Buchung: steuerfrei nur Brutto (Semantik 6b), steuerpflichtig netto/USt/brutto. */
+export function buchungBetraege(m: Pick<BKVerbuchungMieter, 'umsatzsteuer_option' | 'netto' | 'ust' | 'brutto'>):
+  { steuerpflichtig: true; netto: string; ust: string; brutto: string } | { steuerpflichtig: false; betrag: string } {
+  return m.umsatzsteuer_option
+    ? { steuerpflichtig: true, netto: m.netto, ust: m.ust, brutto: m.brutto }
+    : { steuerpflichtig: false, betrag: m.brutto }
+}
+
+export const BUCHUNGSART_LABEL = { nachzahlung: 'Nachzahlung', erstattung: 'Erstattung', keine: 'nichts zu buchen' } as const
+export const METHODE_LABEL = { soll: 'Soll-Versteuerung', ist: 'Ist-Versteuerung' } as Record<string, string>

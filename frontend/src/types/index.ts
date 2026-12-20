@@ -428,10 +428,10 @@ export interface KontoauszugPosition {
   zahlung_id?: string
   guthaben?: number | null
   betrag_zugeordnet?: number | null
-  /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung und ggf. der Lastschriftlauf. */
-  quelle?: 'manuell' | 'ebanking' | 'lastschrift'
+  /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung ('bk_erstattung' = Gutschrift aus der BK-Abrechnung) und ggf. der Lastschriftlauf. */
+  quelle?: 'manuell' | 'ebanking' | 'lastschrift' | 'bk_erstattung'
   lastschrift_lauf_id?: string | null
-  /** Nur Sollstellungszeilen von Mieterkonten: 'miete' | 'saldovortrag' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr'. */
+  /** Nur Sollstellungszeilen von Mieterkonten: 'miete' | 'saldovortrag' | 'mahngebuehr' | 'verzugszinsen' | 'ruecklastschriftgebuehr' | 'bk_abrechnung'. */
   sollstellungs_typ?: string
 }
 

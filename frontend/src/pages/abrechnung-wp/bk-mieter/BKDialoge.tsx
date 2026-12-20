@@ -1,16 +1,19 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '../../../components/ui/Button'
 import { DialogRahmen, FehlerText } from '../../../components/DialogRahmen'
 import {
-  mietBkAbrechnungApi, type BKKostenposition, type BKKostenpositionEingabe, type BKMieterabrechnung, type BKQuelle,
+  mietBkAbrechnungApi, type BKAbrechnung, type BKAbrechnungDetail, type BKKostenposition, type BKKostenpositionEingabe, type BKMieterabrechnung, type BKQuelle,
 } from '../../../api/mietBkAbrechnung'
 import type { BKKostenart, BKSchluesselArt } from '../../../api/mietBkStammdaten'
 import {
-  MIN_BEGRUENDUNG, QUELLE_LABEL, SCHLUESSEL_ARTEN, SCHLUESSEL_LABEL, baueAltsystemVz, baueExterneVerteilung, baueKostenposition, betragFeld, bkEuro,
+  MIN_BEGRUENDUNG, QUELLE_LABEL, STORNO_SPERRE_TEXT, stornoKettenText, SCHLUESSEL_ARTEN, SCHLUESSEL_LABEL, baueAltsystemVz, baueExterneVerteilung, baueKostenposition, betragFeld, bkEuro,
   bkFehler, bkFehlerText, externeVerteilungSumme, gespeicherteExterneVerteilung, istSteuerpflichtig, positionBruttoAnzeige,
   type ExterneVerteilungZeile, type PositionWerte,
 } from './bkMieter'
 import { BKFehlerAnzeige, bkInputCls, bkLabelCls, bkTh, bkThR } from './BKBausteine'
+import { invalidiereNachBuchung } from './bkNachBuchung'
 import { useBKAktion } from './useBKAktion'
 
 interface BestaetigenProps {
@@ -362,5 +365,104 @@ export function BKZuruecksetzenDialog({ abrechnungId, onClose, onZurueckgesetzt 
       onBestaetigen={async () => { await aktion.ausfuehrenAsync(); onZurueckgesetzt?.() }}
       onClose={onClose}
     />
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Stufe 6e-3: Korrekturversion und Storno
+// ---------------------------------------------------------------------------
+
+interface KorrekturProps {
+  abrechnung: Pick<BKAbrechnung, 'id' | 'version'>
+  onClose: () => void
+  /** Die neue Version (Entwurf) wurde angelegt (201); die Seite navigiert dorthin. */
+  onAngelegt: (neueId: string) => void
+}
+
+/** Korrekturversion anlegen: neuer Entwurf V{n+1}; es wird nichts gebucht. Die API nimmt keinen Grund an (N75), daher kein Grundfeld. */
+export function BKKorrekturDialog({ abrechnung, onClose, onAngelegt }: KorrekturProps) {
+  const qc = useQueryClient()
+  const n = abrechnung.version
+  const aktion = useBKAktion(abrechnung.id, () => mietBkAbrechnungApi.korrektur(abrechnung.id), {
+    onErfolg: r => {
+      const neu = r as BKAbrechnungDetail | undefined
+      if (neu?.id) {
+        qc.setQueryData(['miet-bk', 'detail', neu.id], neu)
+        onAngelegt(neu.id)
+      }
+      onClose()
+    },
+  })
+  return (
+    <DialogRahmen titel="Korrekturversion anlegen" onClose={onClose}
+      footer={(
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={aktion.laeuft}>Abbrechen</Button>
+          <Button onClick={() => aktion.ausfuehren()} disabled={aktion.laeuft} data-testid="bk-korrektur-anlegen">
+            {aktion.laeuft ? 'Lege an…' : 'Korrekturversion anlegen'}
+          </Button>
+        </>
+      )}>
+      <p className="text-sm text-gray-700" data-testid="bk-korrektur-text">
+        Es wird eine neue Version V{n + 1} als Entwurf angelegt (Kostenpositionen und Altsystem-Vorauszahlungen werden übernommen). Es wird nichts gebucht.
+        Beim späteren Verbuchen wird nur die Differenz gebucht und V{n} ersetzt.
+      </p>
+      <BKFehlerAnzeige fehler={aktion.fehler} />
+    </DialogRahmen>
+  )
+}
+
+interface StornoProps {
+  abrechnung: Pick<BKAbrechnung, 'id' | 'version' | 'ersetzt_durch'>
+  onClose: () => void
+  onStorniert?: () => void
+}
+
+/** Storno der GANZEN Versionskette. Pflichtgrund ab 10 Zeichen; bei Sperren (409 `storno_blockiert`) steht je Sperre ein verständlicher Text. */
+export function BKStornoDialog({ abrechnung, onClose, onStorniert }: StornoProps) {
+  const qc = useQueryClient()
+  const [grund, setGrund] = useState('')
+  const aktion = useBKAktion(abrechnung.id, (g: string) => mietBkAbrechnungApi.stornieren(abrechnung.id, g), {
+    onErfolg: () => { invalidiereNachBuchung(qc); onStorniert?.(); onClose() },
+  })
+  const grundOk = grund.trim().length >= MIN_BEGRUENDUNG
+  const f = aktion.fehler
+  const nachfolgerId = f?.code === 'offener_nachfolger' ? abrechnung.ersetzt_durch : null
+  return (
+    <DialogRahmen titel="Abrechnung stornieren" onClose={onClose}
+      footer={(
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={aktion.laeuft}>Abbrechen</Button>
+          <Button variant="danger" onClick={() => aktion.ausfuehren(grund.trim())} disabled={aktion.laeuft || !grundOk} data-testid="bk-storno-bestaetigen">
+            {aktion.laeuft ? 'Storniere…' : 'Stornieren'}
+          </Button>
+        </>
+      )}>
+      <p className="text-sm text-gray-700" data-testid="bk-storno-text">{stornoKettenText(abrechnung.version)}</p>
+      <div>
+        <label htmlFor="bk-storno-grund" className={bkLabelCls}>Grund (Pflicht)</label>
+        <textarea id="bk-storno-grund" className={bkInputCls} rows={3} value={grund} onChange={e => setGrund(e.target.value)} />
+        <Zaehler text={grund} />
+      </div>
+      {f && (
+        <div className="space-y-1" data-testid="bk-storno-fehler">
+          <FehlerText text={bkFehlerText(f)} />
+          {f.code === 'storno_blockiert' && f.hindernisse.length > 0 && (
+            <ul className="list-disc pl-5 text-sm text-red-700 space-y-1" data-testid="bk-storno-sperren">
+              {f.hindernisse.map((h, i) => (
+                <li key={`${h.code}-${i}`} data-code={h.code}>
+                  <span className="font-medium">{STORNO_SPERRE_TEXT[h.code] ?? 'Das Storno ist gesperrt.'}</span> {h.meldung}
+                </li>
+              ))}
+            </ul>
+          )}
+          {nachfolgerId && (
+            <Link className="text-sm text-primary-600 hover:underline" to={`/abrechnung-wp/bk-mieter/${nachfolgerId}`} onClick={onClose} data-testid="bk-storno-nachfolger">
+              Zum offenen Korrekturentwurf
+            </Link>
+          )}
+        </div>
+      )}
+    </DialogRahmen>
   )
 }

@@ -9,7 +9,7 @@ import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { ManuelleSollstellungDialog } from './ManuelleSollstellungDialog'
-import { NebenforderungBadge } from './NebenforderungBadge'
+import { BKErstattungBadge, NebenforderungBadge } from './NebenforderungBadge'
 import { MieterMahnhistorie } from './MieterMahnhistorie'
 import { SaldovortragAktion, SaldovortragBox, useSaldovortraegeVertrag } from './MietSaldovortrag'
 import { MietKautionKarte } from './MietKautionKarte'
@@ -19,7 +19,7 @@ import {
   type ZahlungAktion,
 } from './MietZahlungDialoge'
 import {
-  MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto,
+  MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto, zahlungStornoSperre,
   type DebitorenartFilter, type MieterUstFilter,
 } from './mieterkonto'
 import type { PersonenkontoSaldo, KontoauszugPosition, SEPAMandat } from '../../types'
@@ -601,6 +601,7 @@ export function KontoauszugView({
                     {pos.zahlung_id && (
                       <span className="ml-2 no-underline inline-flex items-center gap-1">
                         <Badge value={pos.status ?? 'aktiv'} label={ZAHLUNG_STATUS_LABEL[pos.status ?? 'aktiv'] ?? pos.status ?? ''} />
+                        {mieterkonto && <BKErstattungBadge quelle={pos.quelle} />}
                         {!pos.storniert && (pos.guthaben ?? 0) > 0 && (
                           <span
                             className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700"
@@ -671,13 +672,25 @@ export function KontoauszugView({
                       )}
                       {pos.zahlung_id && !pos.storniert && (
                         <span className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            className="text-xs text-red-600 hover:underline"
-                            onClick={() => setZahlungsDialog({ art: 'stornieren', pos })}
-                          >
-                            Stornieren
-                          </button>
+                          {zahlungStornoSperre(pos.quelle) ? (
+                            <button
+                              type="button"
+                              className="text-xs text-gray-400 cursor-not-allowed"
+                              disabled
+                              title={zahlungStornoSperre(pos.quelle) ?? undefined}
+                              data-testid="storno-gesperrt-bk"
+                            >
+                              Stornieren
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="text-xs text-red-600 hover:underline"
+                              onClick={() => setZahlungsDialog({ art: 'stornieren', pos })}
+                            >
+                              Stornieren
+                            </button>
+                          )}
                           {(pos.betrag_zugeordnet ?? 0) > 0 && (
                             <button
                               type="button"

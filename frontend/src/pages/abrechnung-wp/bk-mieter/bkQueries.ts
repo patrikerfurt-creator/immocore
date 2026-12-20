@@ -19,3 +19,12 @@ export const useBKVorschau = (id: string, aktiv: boolean) =>
 
 export const useBKWirtschaftsjahre = (objektId: string) =>
   useQuery({ queryKey: ['wirtschaftsjahre', objektId], queryFn: () => wirtschaftsjahreApi.list({ objekt: objektId }) })
+
+/** Verbuchungsvorschau (Buchungszeilen, Hindernisse, Schalterstand); immer frisch laden. Das Datum gehört zum Schlüssel (N66). */
+export const useBKVerbuchungsvorschau = (id: string, datum: string | undefined, aktiv: boolean) =>
+  useQuery({
+    queryKey: ['miet-bk', 'verbuchungsvorschau', id, datum ?? ''],
+    queryFn: () => mietBkAbrechnungApi.verbuchungsvorschau(id, datum),
+    enabled: aktiv,
+    staleTime: 0,
+  })

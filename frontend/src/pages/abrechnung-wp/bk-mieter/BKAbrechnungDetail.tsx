@@ -5,29 +5,32 @@ import { apiFehler } from '../../../api/fehler'
 import { mietBkAbrechnungApi, type BKAbrechnungDetail as BKAbrechnungDaten, type BKStatus } from '../../../api/mietBkAbrechnung'
 import { FehlerText } from '../../../components/DialogRahmen'
 import {
-  HINWEIS_ABLEITUNG_VERWORFEN, SCHRITTE, bkAktionen, bkDatum, kette, schrittStatus, startSchritt, zeitraumText, type Schritt,
+  HINWEIS_ABLEITUNG_VERWORFEN, SCHRITTE, bkAktionen, bkDatum, kette, schrittStatus, startSchritt, stornoFreigabe, zeitraumText, type Schritt,
 } from './bkMieter'
 import {
   BKAktionsButton, BKFehlerAnzeige, BKFristAmpel, BKStatusBadge, invalidiereBK,
 } from './BKBausteine'
-import { BKBestaetigenDialog, BKZuruecksetzenDialog } from './BKDialoge'
+import { BKAbstimmungBox } from './BKAbstimmungBox'
+import { BKBestaetigenDialog, BKKorrekturDialog, BKStornoDialog, BKZuruecksetzenDialog } from './BKDialoge'
 import { BKHinweisListe, type HinweisAktionEreignis } from './BKHinweisListe'
+import { BKKettePanel } from './BKKettePanel'
 import { BKSchrittleiste } from './BKSchrittleiste'
 import { BKVertragDialogLader } from './BKVertragDialogLader'
-import { useBKListe } from './bkQueries'
+import { useBKListe, useBKVerbuchungsvorschau } from './bkQueries'
 import { useBKAktion } from './useBKAktion'
 import { BKSchrittExtern } from './schritte/BKSchrittExtern'
 import { BKSchrittKosten } from './schritte/BKSchrittKosten'
 import { BKSchrittNutzer } from './schritte/BKSchrittNutzer'
 import { BKSchrittPruefen } from './schritte/BKSchrittPruefen'
-import { BKSchrittSpaeter } from './schritte/BKSchrittSpaeter'
+import { BKSchrittVerbuchen } from './schritte/BKSchrittVerbuchen'
+import { BKSchrittVersand } from './schritte/BKSchrittVersand'
 import { BKSchrittVorschau } from './schritte/BKSchrittVorschau'
 import { BKSchrittZeitraum } from './schritte/BKSchrittZeitraum'
 
 const LISTEN_PFAD = '/abrechnung-wp/bk-mieter'
 const SCHRITT_IDS = SCHRITTE.map(s => s.id) as readonly string[]
 
-/** Detailseite einer BK-Abrechnung (Mieter): Kopf, Hinweise, Schrittleiste und der gewählte Schritt (Stufe 6e-2: Schritte 1 bis 6). */
+/** Detailseite einer BK-Abrechnung (Mieter): Kopf, Hinweise, Schrittleiste und der gewählte Schritt (Schritte 1 bis 8, Korrektur und Storno ab Stufe 6e-3). */
 export function BKAbrechnungDetail() {
   const { id = '' } = useParams<{ id: string }>()
   const detail = useQuery({ queryKey: ['miet-bk', 'detail', id], queryFn: () => mietBkAbrechnungApi.detail(id), enabled: !!id })
@@ -54,12 +57,23 @@ function DetailInhalt({ abrechnung: a }: { abrechnung: BKAbrechnungDaten }) {
   const [verworfen, setVerworfen] = useState(false)
   const [loeschen, setLoeschen] = useState(false)
   const [zurueck, setZurueck] = useState(false)
+  const [korrektur, setKorrektur] = useState(false)
+  const [storno, setStorno] = useState(false)
+  const [verbuchtMeldung, setVerbuchtMeldung] = useState(false)
   const [vertragId, setVertragId] = useState<string | null>(null)
   const [aktionFehlerText, setAktionFehlerText] = useState<string | null>(null)
 
   const liste = useBKListe(a.objekt)
   const versionen = kette(liste.data ?? [], a.id)
   const aktionen = bkAktionen(a)
+  // Storno braucht den Schalterstand: bei einer verbuchten Abrechnung lädt die Seite die Verbuchungsvorschau (nur lesend).
+  const verbucht = a.status === 'verbucht' || a.status === 'versendet'
+  const schalterQ = useBKVerbuchungsvorschau(a.id, undefined, verbucht)
+  const stornoF = !verbucht
+    ? aktionen.stornieren
+    : schalterQ.isError && !schalterQ.data
+      ? { erlaubt: false, grund: 'Der Schalterstand konnte nicht geladen werden.' }
+      : stornoFreigabe(a, schalterQ.data?.schalter)
   const status = schrittStatus(a)
   const ermitteln = useBKAktion(a.id, () => mietBkAbrechnungApi.ermittleKosten(a.id), { onErfolg: () => aenderung(a.status) })
   const berechnen = useBKAktion(a.id, () => mietBkAbrechnungApi.berechne(a.id))
@@ -126,6 +140,8 @@ function DetailInhalt({ abrechnung: a }: { abrechnung: BKAbrechnungDaten }) {
       <div className="flex flex-wrap items-center gap-4" data-testid="bk-kopfaktionen">
         <BKAktionsButton freigabe={aktionen.loeschen} variant="danger" testid="bk-loeschen" onClick={() => setLoeschen(true)}>Löschen</BKAktionsButton>
         <BKAktionsButton freigabe={aktionen.zuruecksetzen} testid="bk-zuruecksetzen" onClick={() => setZurueck(true)}>Auf Entwurf zurücksetzen</BKAktionsButton>
+        <BKAktionsButton freigabe={aktionen.korrektur} testid="bk-korrektur" onClick={() => setKorrektur(true)}>Korrekturversion anlegen</BKAktionsButton>
+        <BKAktionsButton freigabe={stornoF} variant="danger" testid="bk-stornieren" onClick={() => setStorno(true)}>Stornieren</BKAktionsButton>
       </div>
       {aktionFehlerText && <FehlerText text={aktionFehlerText} />}
       <BKFehlerAnzeige fehler={ermitteln.fehler} />
@@ -138,11 +154,21 @@ function DetailInhalt({ abrechnung: a }: { abrechnung: BKAbrechnungDaten }) {
         </div>
       )}
 
+      {verbuchtMeldung && (
+        <div className="rounded border border-green-300 bg-green-50 px-3 py-2 text-sm text-green-900 flex items-start justify-between gap-3" data-testid="bk-verbucht-meldung">
+          <span>Verbucht.</span>
+          <button type="button" className="text-xs text-green-800 hover:underline" onClick={() => setVerbuchtMeldung(false)}>Schließen</button>
+        </div>
+      )}
+
       <BKHinweisListe hinweise={a.hindernisse} objektId={a.objekt} abrechnungId={a.id} eingeklapptStart onAktion={hinweisAktion} />
 
       <BKSchrittleiste aktiv={aktiv} onWaehle={waehle} status={status} />
 
-      <SchrittInhalt aktiv={aktiv} abrechnung={a} onWaehle={waehle} onAenderung={aenderung} onVertrag={setVertragId} />
+      <SchrittInhalt aktiv={aktiv} abrechnung={a} onWaehle={waehle} onAenderung={aenderung} onVertrag={setVertragId} onVerbucht={() => setVerbuchtMeldung(true)} />
+
+      <BKKettePanel kette={versionen} aktuelleId={a.id} />
+      <BKAbstimmungBox eintraege={a.abstimmung} />
 
       {loeschen && (
         <BKBestaetigenDialog
@@ -159,6 +185,8 @@ function DetailInhalt({ abrechnung: a }: { abrechnung: BKAbrechnungDaten }) {
         />
       )}
       {zurueck && <BKZuruecksetzenDialog abrechnungId={a.id} onClose={() => setZurueck(false)} onZurueckgesetzt={() => { setVerworfen(false); waehle('vorschau') }} />}
+      {korrektur && <BKKorrekturDialog abrechnung={a} onClose={() => setKorrektur(false)} onAngelegt={neueId => navigate(`${LISTEN_PFAD}/${neueId}`)} />}
+      {storno && <BKStornoDialog abrechnung={a} onClose={() => setStorno(false)} />}
       {vertragId && (
         <BKVertragDialogLader mietvertragId={vertragId} objektId={a.objekt} onClose={() => { setVertragId(null); invalidiereBK(qc) }} />
       )}
@@ -166,8 +194,9 @@ function DetailInhalt({ abrechnung: a }: { abrechnung: BKAbrechnungDaten }) {
   )
 }
 
-function SchrittInhalt({ aktiv, abrechnung, onWaehle, onAenderung, onVertrag }: {
+function SchrittInhalt({ aktiv, abrechnung, onWaehle, onAenderung, onVertrag, onVerbucht }: {
   aktiv: Schritt; abrechnung: BKAbrechnungDaten; onWaehle: (s: Schritt) => void; onAenderung: (s: BKStatus) => void; onVertrag: (id: string) => void
+  onVerbucht: () => void
 }) {
   const props = { abrechnung, objektId: abrechnung.objekt, onWaehle, onAenderung, onVertrag }
   switch (aktiv) {
@@ -177,7 +206,7 @@ function SchrittInhalt({ aktiv, abrechnung, onWaehle, onAenderung, onVertrag }: 
     case 'nutzer': return <BKSchrittNutzer {...props} />
     case 'vorschau': return <BKSchrittVorschau {...props} />
     case 'pruefen': return <BKSchrittPruefen {...props} />
-    case 'verbuchen': return <BKSchrittSpaeter titel="Verbuchen" />
-    case 'versand': return <BKSchrittSpaeter titel="Versand" />
+    case 'verbuchen': return <BKSchrittVerbuchen {...props} onVerbucht={onVerbucht} />
+    case 'versand': return <BKSchrittVersand {...props} />
   }
 }

@@ -2,16 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { mietBkAbrechnungApi } from '../../../api/mietBkAbrechnung'
 import {
-  BKAltsystemVzDialog, BKExterneVerteilungDialog, BKKostenpositionDialog, BKZuruecksetzenDialog, type ExternerVertrag,
+  BKAltsystemVzDialog, BKExterneVerteilungDialog, BKKorrekturDialog, BKKostenpositionDialog, BKStornoDialog, BKZuruecksetzenDialog, type ExternerVertrag,
 } from './BKDialoge'
-import { kostenartenListe, mieter } from './bkMieter.testdaten'
+import { detail, kostenartenListe, mieter } from './bkMieter.testdaten'
 import type { BKKostenposition } from '../../../api/mietBkAbrechnung'
 
 vi.mock('../../../api/mietBkAbrechnung', () => ({
   mietBkAbrechnungApi: {
-    positionAnlegen: vi.fn(), externeVerteilung: vi.fn(), altsystemVorauszahlung: vi.fn(), zuruecksetzen: vi.fn(),
+    positionAnlegen: vi.fn(), externeVerteilung: vi.fn(), altsystemVorauszahlung: vi.fn(), zuruecksetzen: vi.fn(), korrektur: vi.fn(), stornieren: vi.fn(),
   },
 }))
 const api = vi.mocked(mietBkAbrechnungApi)
@@ -205,5 +206,106 @@ describe('BKZuruecksetzenDialog', () => {
     rendere(<BKZuruecksetzenDialog abrechnungId="ab1" onClose={vi.fn()} />)
     await user.click(screen.getByTestId('bk-bestaetigen'))
     expect(await screen.findByRole('alert')).toHaveTextContent('Nur berechnet oder geprüft.')
+  })
+})
+
+describe('BKKorrekturDialog', () => {
+  it('nennt V{n+1}, legt erst nach Bestätigung an und meldet die neue Version (201)', async () => {
+    const user = userEvent.setup()
+    const onAngelegt = vi.fn()
+    const onClose = vi.fn()
+    api.korrektur.mockResolvedValue(detail({ id: 'ab9', version: 3 }))
+    rendere(<BKKorrekturDialog abrechnung={{ id: 'ab2', version: 2 }} onClose={onClose} onAngelegt={onAngelegt} />)
+    expect(screen.getByTestId('bk-korrektur-text')).toHaveTextContent('neue Version V3 als Entwurf')
+    expect(screen.getByTestId('bk-korrektur-text')).toHaveTextContent('V2 ersetzt')
+    expect(screen.queryByLabelText(/Grund/)).not.toBeInTheDocument()   // N75: die API nimmt keinen Grund an
+    expect(api.korrektur).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('bk-korrektur-anlegen'))
+    await waitFor(() => expect(api.korrektur).toHaveBeenCalledWith('ab2'))
+    await waitFor(() => expect(onAngelegt).toHaveBeenCalledWith('ab9'))
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('409 (z. B. Folgeversion vorhanden) zeigt den Backend-Text, der Dialog bleibt offen', async () => {
+    const user = userEvent.setup()
+    const onAngelegt = vi.fn()
+    api.korrektur.mockRejectedValue({ response: { status: 409, data: { error: 'Es gibt bereits eine Folgeversion.' } } })
+    rendere(<BKKorrekturDialog abrechnung={{ id: 'ab2', version: 2 }} onClose={vi.fn()} onAngelegt={onAngelegt} />)
+    await user.click(screen.getByTestId('bk-korrektur-anlegen'))
+    expect(await screen.findByTestId('bk-fehler')).toHaveTextContent('Es gibt bereits eine Folgeversion.')
+    expect(onAngelegt).not.toHaveBeenCalled()
+  })
+})
+
+describe('BKStornoDialog', () => {
+  const abr: { id: string; version: number; ersetzt_durch: string | null } = { id: 'ab2', version: 2, ersetzt_durch: null }
+  const rendereStorno = (o: Partial<typeof abr> = {}, onClose = vi.fn()) =>
+    rendere(<MemoryRouter><BKStornoDialog abrechnung={{ ...abr, ...o }} onClose={onClose} /></MemoryRouter>)
+
+  it('Grund unter 10 Zeichen: deaktiviert; ab 10 Zeichen ruft es stornieren mit dem getrimmten Grund', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    api.stornieren.mockResolvedValue(detail({ status: 'storniert' }))
+    rendereStorno({}, onClose)
+    expect(screen.getByTestId('bk-storno-text')).toHaveTextContent('ganze Versionskette (V1…V2)')
+    const knopf = screen.getByTestId('bk-storno-bestaetigen')
+    expect(knopf).toBeDisabled()
+    await user.type(screen.getByLabelText('Grund (Pflicht)'), '  kurz')
+    expect(knopf).toBeDisabled()
+    await user.type(screen.getByLabelText('Grund (Pflicht)'), 'er Grund  ')
+    expect(knopf).toBeEnabled()
+    await user.click(knopf)
+    await waitFor(() => expect(api.stornieren).toHaveBeenCalledWith('ab2', 'kurzer Grund'))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('409 storno_blockiert zeigt je Sperrcode einen verständlichen Text samt Meldung des Backends', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    api.stornieren.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          error: 'Das Storno ist nicht möglich.', code: 'storno_blockiert',
+          hindernisse: [
+            { code: 'storno_bezahlt', schwere: 'hindernis', konto: null, meldung: 'Nachzahlung OP-1: bereits 100,00 € gezahlt.' },
+            { code: 'storno_gemahnt', schwere: 'hindernis', konto: null, meldung: 'Nachzahlung OP-2 ist gemahnt.' },
+            { code: 'storno_verrechnet', schwere: 'hindernis', konto: null, meldung: 'Gutschrift BU-3 ist verrechnet.' },
+            { code: 'storno_ausgezahlt', schwere: 'hindernis', konto: null, meldung: 'Gutschrift BU-4: 50,00 € ausgezahlt.' },
+          ],
+        },
+      },
+    })
+    rendereStorno({}, onClose)
+    await user.type(screen.getByLabelText('Grund (Pflicht)'), 'Falsche Verteilung')
+    await user.click(screen.getByTestId('bk-storno-bestaetigen'))
+    const liste = await screen.findByTestId('bk-storno-sperren')
+    const punkte = within(liste).getAllByRole('listitem')
+    expect(punkte).toHaveLength(4)
+    expect(punkte[0]).toHaveTextContent('bereits ganz oder teilweise bezahlt')
+    expect(punkte[0]).toHaveTextContent('Nachzahlung OP-1: bereits 100,00 € gezahlt.')
+    expect(punkte[1]).toHaveTextContent('Mahnung')
+    expect(punkte[2]).toHaveTextContent('Die Gutschrift ist bereits verrechnet.')
+    expect(punkte[3]).toHaveTextContent('Aus dieser Gutschrift wurde bereits ausgezahlt.')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('409 offener_nachfolger zeigt den Link auf den Korrekturentwurf', async () => {
+    const user = userEvent.setup()
+    api.stornieren.mockRejectedValue({ response: { status: 409, data: { error: 'Es gibt einen offenen Korrekturentwurf.', code: 'offener_nachfolger' } } })
+    rendereStorno({ ersetzt_durch: 'ab3' })
+    await user.type(screen.getByLabelText('Grund (Pflicht)'), 'Falsche Verteilung')
+    await user.click(screen.getByTestId('bk-storno-bestaetigen'))
+    expect(await screen.findByTestId('bk-storno-nachfolger')).toHaveAttribute('href', '/abrechnung-wp/bk-mieter/ab3')
+    expect(screen.getByTestId('bk-storno-fehler')).toHaveTextContent('Erst den Korrekturentwurf löschen.')
+  })
+
+  it('409 schalter_aus: Text mit Präfix „Gesperrt:“', async () => {
+    const user = userEvent.setup()
+    api.stornieren.mockRejectedValue({ response: { status: 409, data: { error: 'Stornieren ist nicht freigeschaltet.', code: 'schalter_aus' } } })
+    rendereStorno()
+    await user.type(screen.getByLabelText('Grund (Pflicht)'), 'Falsche Verteilung')
+    await user.click(screen.getByTestId('bk-storno-bestaetigen'))
+    expect(await screen.findByTestId('bk-storno-fehler')).toHaveTextContent('Gesperrt: Stornieren ist nicht freigeschaltet.')
   })
 })

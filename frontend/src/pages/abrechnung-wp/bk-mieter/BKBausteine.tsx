@@ -18,9 +18,9 @@ export function invalidiereBK(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: ['miet-bk'] })
 }
 
-export function BKStatusBadge({ status }: { status: BKStatus }) {
+export function BKStatusBadge({ status, testid = 'bk-status' }: { status: BKStatus; testid?: string }) {
   return (
-    <span className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${STATUS_KLASSE[status]}`} data-testid="bk-status">
+    <span className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${STATUS_KLASSE[status]}`} data-testid={testid}>
       {STATUS_LABEL[status]}
     </span>
   )

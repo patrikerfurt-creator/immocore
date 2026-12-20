@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { MIETERKONTO_HINWEIS, SAVO_MIETER_HINWEIS, filtereDebitoren, istMieterkonto } from './mieterkonto'
+import {
+  BK_STORNO_NUR_UEBER_ABRECHNUNG, MIETERKONTO_HINWEIS, SAVO_MIETER_HINWEIS, filtereDebitoren, istMieterkonto, zahlungQuelleLabel, zahlungStornoSperre,
+} from './mieterkonto'
 import type { PersonenkontoSaldo } from '../../types'
 
 function zeile(id: string, extra: Partial<PersonenkontoSaldo> = {}): PersonenkontoSaldo {
@@ -63,5 +65,22 @@ describe('filtereDebitoren', () => {
 
   it('USt-Filter wirkt nicht auf Eigentümer', () => {
     expect(filtereDebitoren(ALLE, 'eigentuemer', 'steuerpflichtig')).toEqual([EIG])
+  })
+})
+
+describe('zahlungQuelleLabel / zahlungStornoSperre (BK-Abrechnung, N70)', () => {
+  it('bk_erstattung heißt „BK-Erstattung (Gutschrift)“; andere Quellen haben Klartext, unbekannte bleiben stehen', () => {
+    expect(zahlungQuelleLabel('bk_erstattung')).toBe('BK-Erstattung (Gutschrift)')
+    expect(zahlungQuelleLabel('manuell')).toBe('Manuell')
+    expect(zahlungQuelleLabel('lastschrift')).toBe('Lastschrift')
+    expect(zahlungQuelleLabel('neu')).toBe('neu')
+    expect(zahlungQuelleLabel(undefined)).toBe('')
+  })
+
+  it('nur die BK-Gutschrift hat eine Storno-Sperre', () => {
+    expect(zahlungStornoSperre('bk_erstattung')).toBe(BK_STORNO_NUR_UEBER_ABRECHNUNG)
+    expect(BK_STORNO_NUR_UEBER_ABRECHNUNG).toContain('ganze Abrechnung stornieren')
+    expect(zahlungStornoSperre('manuell')).toBeNull()
+    expect(zahlungStornoSperre(undefined)).toBeNull()
   })
 })

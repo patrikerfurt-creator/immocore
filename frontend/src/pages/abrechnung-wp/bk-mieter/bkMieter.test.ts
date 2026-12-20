@@ -5,6 +5,7 @@ import {
   schrittStatus, standardWirtschaftsjahr, startSchritt, stornoFreigabe, ustSatzText, verbuchenFreigabe, vzAnzeige, zeitraumAusMonaten,
   zeitraumText, wirtschaftsjahrEnde, baueAltsystemVz, baueKostenposition, betragFeld, externeVerteilungSumme, gespeicherteExterneVerteilung,
   hatAbweichung, istExternePosition, positionAbweichung, positionBruttoAnzeige, ueberlappendeAbrechnung, vermieterGruende,
+  STORNO_SPERRE_TEXT, abrechnungsdatumGrenzen, abrechnungsdatumHinweis, buchungBetraege, plusTage, steuerText, stornoKettenText,
 } from './bkMieter'
 import { abrechnung, detail, hinweis, mieter, schalter, verbuchungsvorschau } from './bkMieter.testdaten'
 import type { BKStatus } from '../../../api/mietBkAbrechnung'
@@ -402,5 +403,49 @@ describe('Stufe 6e-2: Liste und Dialoge (rein)', () => {
     expect(betragFeld('0.00')).toBe('')
     expect(betragFeld('1234.5')).toBe('1234,50')
     expect(betragFeld(null)).toBe('')
+  })
+})
+
+describe('Stufe 6e-3: Abrechnungsdatum, Steuertexte, Storno', () => {
+  it('plusTage rechnet rein über das Datum (Monats-/Jahreswechsel, Schaltjahr)', () => {
+    expect(plusTage('2026-12-31', 1)).toBe('2027-01-01')
+    expect(plusTage('2028-02-28', 1)).toBe('2028-02-29')
+    expect(plusTage('2027-02-28', 1)).toBe('2027-03-01')
+    expect(plusTage('2027-03-01', -1)).toBe('2027-02-28')
+  })
+
+  it('abrechnungsdatumGrenzen: frühestens Zeitraumende + 1, spätestens heute; Hinweis außerhalb', () => {
+    const g = abrechnungsdatumGrenzen('2026-12-31', '2027-03-15')
+    expect(g).toEqual({ min: '2027-01-01', max: '2027-03-15' })
+    expect(abrechnungsdatumHinweis('2027-03-15', g)).toBeNull()
+    expect(abrechnungsdatumHinweis('2027-01-01', g)).toBeNull()
+    expect(abrechnungsdatumHinweis('2026-12-31', g)).toContain('nach dem Zeitraumende')
+    expect(abrechnungsdatumHinweis('2027-03-16', g)).toContain('nicht in der Zukunft')
+    expect(abrechnungsdatumHinweis('', g)).toContain('Bitte ein Abrechnungsdatum')
+  })
+
+  it('abrechnungsdatumHinweis: Zeitraum noch nicht abgeschlossen (min > max)', () => {
+    const g = abrechnungsdatumGrenzen('2027-12-31', '2027-03-15')
+    expect(abrechnungsdatumHinweis('2027-03-15', g)).toContain('noch nicht abgeschlossen')
+  })
+
+  it('steuerText und buchungBetraege: steuerfrei nie mit USt-Angabe', () => {
+    expect(steuerText(false, null, true)).toBe('steuerfrei')
+    expect(steuerText(true, '19.00', true)).toBe('19 %')
+    expect(steuerText(true, '19.00', false)).toBe('—')
+    expect(buchungBetraege({ umsatzsteuer_option: false, netto: '238.00', ust: '0.00', brutto: '238.00' })).toEqual({ steuerpflichtig: false, betrag: '238.00' })
+    expect(buchungBetraege({ umsatzsteuer_option: true, netto: '200.00', ust: '38.00', brutto: '238.00' }))
+      .toEqual({ steuerpflichtig: true, netto: '200.00', ust: '38.00', brutto: '238.00' })
+  })
+
+  it('Sperrcodes des Stornos haben Klartext, auch storno_ausgezahlt', () => {
+    for (const c of ['storno_bezahlt', 'storno_gemahnt', 'storno_verrechnet', 'storno_ausgezahlt']) expect(STORNO_SPERRE_TEXT[c]).toBeTruthy()
+    expect(STORNO_SPERRE_TEXT.storno_ausgezahlt).toBe('Aus dieser Gutschrift wurde bereits ausgezahlt.')
+    expect(stornoKettenText(3)).toContain('V1…V3')
+  })
+
+  it('stornoFreigabe: verbucht ohne Folgeversion und frei = erlaubt; USt-Schalter prüft nur das Backend', () => {
+    expect(stornoFreigabe({ status: 'verbucht', ersetzt_durch: null }, schalter({ ust_aktiv: false })).erlaubt).toBe(true)
+    expect(stornoFreigabe({ status: 'versendet', ersetzt_durch: 'x' }, schalter()).grund).toBe('Erst den offenen Korrekturentwurf löschen.')
   })
 })

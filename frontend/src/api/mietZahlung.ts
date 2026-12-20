@@ -9,7 +9,8 @@ import type { Buchungsmethode } from './mietSollstellung'
  * lesbar machen über `apiFehler` aus ./fehler.
  */
 
-export type MietZahlungQuelle = 'manuell' | 'ebanking' | 'lastschrift'
+/** 'bk_erstattung' = Gutschrift aus der Betriebskostenabrechnung (nicht manuell stornierbar, nur über das Storno der Abrechnung). */
+export type MietZahlungQuelle = 'manuell' | 'ebanking' | 'lastschrift' | 'bk_erstattung'
 export type MietZahlungStatus = 'aktiv' | 'storniert' | 'zurueckgegeben'
 
 export interface MietZahlungZuordnung {

@@ -11,7 +11,7 @@ const istDetail = (r: unknown, id: string): r is BKAbrechnungDaten =>
  * danach wird `['miet-bk']` neu geladen. Bei einem Konflikt (409) lädt die Seite ebenfalls neu, damit der Stand stimmt.
  */
 export function useBKAktion<V = void>(
-  abrechnungId: string, aktion: (v: V) => Promise<unknown>, opt: { onErfolg?: (ergebnis: unknown, v: V) => void } = {},
+  abrechnungId: string, aktion: (v: V) => Promise<unknown>, opt: { onErfolg?: (ergebnis: unknown, v: V) => void; onFehler?: (f: BKFehler) => void } = {},
 ) {
   const qc = useQueryClient()
   const m = useMutation({
@@ -22,7 +22,9 @@ export function useBKAktion<V = void>(
       opt.onErfolg?.(r, v)
     },
     onError: e => {
-      if (bkFehler(e).status === 409) invalidiereBK(qc)
+      const f = bkFehler(e)
+      if (f.status === 409) invalidiereBK(qc)
+      opt.onFehler?.(f)
     },
   })
   const fehler: BKFehler | null = m.isError ? bkFehler(m.error) : null

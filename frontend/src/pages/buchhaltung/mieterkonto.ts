@@ -8,6 +8,22 @@ export const MIETERKONTO_HINWEIS =
 export const SAVO_MIETER_HINWEIS =
   'Dieser Saldovortrag gilt für Eigentümerkonten. Den Saldovortrag für Mieter (Altbestand offener Mieten, steuerfreie Verträge) übernehmen Sie am Mieterkonto: Debitoren, Mieterkonto öffnen, „Saldovortrag“.'
 
+/** Klartext der Herkunft (`quelle`) einer Mietzahlung im Mieterkonto; unbekannte Quellen bleiben unverändert. */
+export const ZAHLUNG_QUELLE_LABEL: Record<string, string> = {
+  manuell: 'Manuell',
+  ebanking: 'E-Banking',
+  lastschrift: 'Lastschrift',
+  bk_erstattung: 'BK-Erstattung (Gutschrift)',
+}
+export const zahlungQuelleLabel = (quelle: string | null | undefined): string => (quelle ? (ZAHLUNG_QUELLE_LABEL[quelle] ?? quelle) : '')
+
+/** Storno-Sperre im Mieterkonto (N70): BK-Nachzahlung und BK-Gutschrift storniert nur die ganze BK-Abrechnung (das Backend lehnt sonst mit 400 ab). */
+export const BK_STORNO_NUR_UEBER_ABRECHNUNG = 'Storno nur über die Betriebskostenabrechnung (ganze Abrechnung stornieren)'
+
+/** Grund, warum die Zahlungszeile nicht einzeln storniert werden kann; sonst null. Verrechnen und „Zuordnung aufheben“ bleiben erlaubt. */
+export const zahlungStornoSperre = (quelle: string | null | undefined): string | null =>
+  quelle === 'bk_erstattung' ? BK_STORNO_NUR_UEBER_ABRECHNUNG : null
+
 export type DebitorenartFilter = 'alle' | 'eigentuemer' | 'mieter'
 export type MieterUstFilter = 'alle' | 'steuerfrei' | 'steuerpflichtig'
 

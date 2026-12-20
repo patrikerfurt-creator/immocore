@@ -14,12 +14,14 @@ vi.mock('../../../api/mietBkAbrechnung', () => ({
   mietBkAbrechnungApi: {
     detail: vi.fn(), liste: vi.fn(), vorschau: vi.fn(), ermittleKosten: vi.fn(), ermittleAbschnitte: vi.fn(), positionAnlegen: vi.fn(),
     positionLoeschen: vi.fn(), externeVerteilung: vi.fn(), altsystemVorauszahlung: vi.fn(), berechne: vi.fn(), pruefen: vi.fn(),
-    pruefungZuruecknehmen: vi.fn(), zuruecksetzen: vi.fn(), loeschen: vi.fn(), verbuchungsvorschau: vi.fn(),
+    pruefungZuruecknehmen: vi.fn(), zuruecksetzen: vi.fn(), loeschen: vi.fn(), verbuchungsvorschau: vi.fn(), verbuchen: vi.fn(), korrektur: vi.fn(),
+    stornieren: vi.fn(),
   },
 }))
 vi.mock('../../../api/mietBkStammdaten', () => ({ mietBkStammdatenApi: { stammdaten: vi.fn(), kostenarten: vi.fn() } }))
 vi.mock('../../../api/wirtschaftsjahre', () => ({ wirtschaftsjahreApi: { list: vi.fn() } }))
 vi.mock('../../../api/mietvertraege', () => ({ mietvertraegeApi: { get: vi.fn(), update: vi.fn(), list: vi.fn() } }))
+vi.mock('../../../api/me', () => ({ useIstSuperuser: () => false }))
 vi.mock('./BKVertragDialogLader', () => ({
   BKVertragDialogLader: ({ mietvertragId }: { mietvertragId: string }) => <div data-testid="vertrag-dialog">{mietvertragId}</div>,
 }))
@@ -76,15 +78,15 @@ describe('BKAbrechnungDetail: Start-Schritt und Kopf', () => {
     expect(await screen.findByTestId(erwartet)).toBeInTheDocument()
   })
 
-  it('geprüft: Schritt „Verbuchen“ (Platzhalter); verbucht: „Versand“', async () => {
+  it('geprüft: Schritt „Verbuchen“; verbucht: „Versand“', async () => {
     api.detail.mockResolvedValue(detail({ status: 'geprueft' }))
     const { unmount } = rendere()
-    await screen.findByTestId('bk-schritt-spaeter')
+    await screen.findByTestId('bk-schritt-verbuchen')
     expect(aktiverSchritt()).toHaveTextContent('Verbuchen')
     unmount()
     api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
     rendere()
-    await screen.findByTestId('bk-schritt-spaeter')
+    await screen.findByTestId('bk-schritt-versand')
     expect(aktiverSchritt()).toHaveTextContent('Versand')
   })
 
@@ -458,5 +460,111 @@ describe('BKAbrechnungDetail: Kopfaktionen', () => {
     api.detail.mockRejectedValue({ response: { status: 404, data: { detail: 'Nicht gefunden.' } } })
     rendere()
     expect(await screen.findByRole('alert')).toHaveTextContent('Nicht gefunden.')
+  })
+})
+
+describe('BKAbrechnungDetail: Kette, Abstimmung, Korrektur und Storno (6e-3)', () => {
+  const verbuchtV2 = () => detail({ id: 'ab2', version: 2, ersetzt: 'ab1', status: 'verbucht', abrechnungsdatum: '2027-03-01' })
+  const kette = () => [
+    abrechnung({ status: 'ersetzt', ersetzt_durch: 'ab2' }),
+    abrechnung({ id: 'ab2', version: 2, ersetzt: 'ab1', status: 'verbucht', abrechnungsdatum: '2027-03-01' }),
+  ]
+
+  it('Kettenpanel: V1 ersetzt und V2 verbucht, die geöffnete Version ist markiert', async () => {
+    api.detail.mockResolvedValue(verbuchtV2())
+    api.liste.mockResolvedValue(kette())
+    rendere('/abrechnung-wp/bk-mieter/ab2')
+    const eintraege = await screen.findAllByTestId('bk-kette-eintrag')
+    expect(eintraege).toHaveLength(2)
+    expect(eintraege[0]).toHaveTextContent('V1')
+    expect(eintraege[0]).toHaveTextContent('Ersetzt')
+    expect(eintraege[0]).toHaveAttribute('data-aktuell', 'nein')
+    expect(within(eintraege[0]).getByRole('link', { name: 'Öffnen' })).toHaveAttribute('href', '/abrechnung-wp/bk-mieter/ab1')
+    expect(eintraege[1]).toHaveTextContent('Verbucht')
+    expect(eintraege[1]).toHaveAttribute('data-aktuell', 'ja')
+  })
+
+  it('Abstimmungsbox: A-BK1 ok grün, A-BK2 Hinweis amber; ohne Einträge keine Box', async () => {
+    api.detail.mockResolvedValue(detail({
+      status: 'verbucht',
+      abstimmung: [
+        { kennung: 'A-BK1', titel: 'Erlöse gegen Umlage', status: 'ok', text: 'Stimmt überein.', betrag: null },
+        { kennung: 'A-BK2', titel: 'Kostenbasis', status: 'hinweis', text: 'Buchungen haben sich geändert.', betrag: '12.50' },
+      ],
+    }))
+    const { unmount } = rendere()
+    const e = await screen.findAllByTestId('bk-abstimmung-eintrag')
+    expect(screen.getByTestId('bk-abstimmung')).toHaveTextContent('Abstimmung (nur Hinweise)')
+    expect(e[0]).toHaveAttribute('data-status', 'ok')
+    expect(e[1]).toHaveAttribute('data-status', 'hinweis')
+    expect(e[1]).toHaveTextContent('12,50')
+    unmount()
+    api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
+    rendere()
+    await screen.findByTestId('bk-kette')
+    expect(screen.queryByTestId('bk-abstimmung')).not.toBeInTheDocument()
+  })
+
+  it('verbucht: „Korrekturversion anlegen“ legt die neue Version an und navigiert zu ihr (201)', async () => {
+    const user = userEvent.setup()
+    api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
+    api.korrektur.mockResolvedValue(detail({ id: 'ab9', version: 2, ersetzt: 'ab1', status: 'entwurf' }))
+    rendere()
+    await user.click(await screen.findByTestId('bk-korrektur'))
+    expect(api.korrektur).not.toHaveBeenCalled()
+    expect(within(screen.getByRole('dialog')).getByTestId('bk-korrektur-text')).toHaveTextContent('V2')
+    await user.click(screen.getByTestId('bk-korrektur-anlegen'))
+    await waitFor(() => expect(api.korrektur).toHaveBeenCalledWith('ab1'))
+    await waitFor(() => expect(screen.getByTestId('ort')).toHaveTextContent('/abrechnung-wp/bk-mieter/ab9'))
+  })
+
+  it('Korrektur ist bei vorhandener Folgeversion und im Entwurf deaktiviert (mit Grund)', async () => {
+    api.detail.mockResolvedValue(detail({ status: 'verbucht', ersetzt_durch: 'ab2' }))
+    const { unmount } = rendere()
+    const k = await screen.findByTestId('bk-korrektur')
+    expect(k).toBeDisabled()
+    expect(k).toHaveAttribute('title', 'Es gibt bereits eine Folgeversion.')
+    unmount()
+    api.detail.mockResolvedValue(detail())
+    rendere()
+    expect(await screen.findByTestId('bk-korrektur')).toBeDisabled()
+    expect(screen.getByTestId('bk-stornieren')).toBeDisabled()
+  })
+
+  it('Storno: erst der Schalterstand der Verbuchungsvorschau gibt den Button frei; Grund Pflicht, dann ruft es die API', async () => {
+    const user = userEvent.setup()
+    api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
+    api.stornieren.mockResolvedValue(detail({ status: 'storniert' }))
+    rendere()
+    const knopf = await screen.findByTestId('bk-stornieren')
+    await waitFor(() => expect(knopf).toBeEnabled())
+    await user.click(knopf)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByTestId('bk-storno-text')).toHaveTextContent('ganze Versionskette (V1…V1)')
+    const bestaetigen = within(dialog).getByTestId('bk-storno-bestaetigen')
+    expect(bestaetigen).toBeDisabled()
+    await user.type(within(dialog).getByLabelText('Grund (Pflicht)'), 'Falsche Verteilung der Heizkosten')
+    await user.click(bestaetigen)
+    await waitFor(() => expect(api.stornieren).toHaveBeenCalledWith('ab1', 'Falsche Verteilung der Heizkosten'))
+  })
+
+  it('Storno ist gesperrt, solange das Backend das Verbuchen sperrt (folgestellen_fertig false); der Grund steht am Button', async () => {
+    api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
+    api.verbuchungsvorschau.mockResolvedValue(verbuchungsvorschau({
+      status: 'verbucht', schalter: { aktiv: true, ust_aktiv: true, folgestellen_fertig: false, ust_noetig: false, frei: false, grund: 'Technisch gesperrt (Folgestellen).' },
+    }))
+    rendere()
+    const knopf = await screen.findByTestId('bk-stornieren')
+    await waitFor(() => expect(knopf).toHaveAttribute('title', 'Technisch gesperrt (Folgestellen).'))
+    expect(knopf).toBeDisabled()
+  })
+
+  it('Storno solange der Schalterstand lädt: deaktiviert mit „Schalterstand wird geladen…“', async () => {
+    api.detail.mockResolvedValue(detail({ status: 'verbucht' }))
+    api.verbuchungsvorschau.mockReturnValue(new Promise(() => undefined))
+    rendere()
+    const knopf = await screen.findByTestId('bk-stornieren')
+    expect(knopf).toBeDisabled()
+    expect(knopf).toHaveAttribute('title', 'Schalterstand wird geladen…')
   })
 })
