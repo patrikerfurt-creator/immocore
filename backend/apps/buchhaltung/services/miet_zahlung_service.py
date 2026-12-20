@@ -69,6 +69,10 @@ MSG_BK_GUTSCHRIFT_NUR_UEBER_ABRECHNUNG = (
     'Die Gutschrift gehört zu einer Betriebskostenabrechnung und kann nur über den Storno der Betriebskostenabrechnung storniert werden '
     '(zuvor kann das Guthaben verrechnet werden).'
 )
+MSG_ZAHLUNG_AUSGEZAHLT = (
+    'Aus dieser Zahlung wurde Guthaben an den Mieter ausgezahlt. Zuerst die Guthaben-Auszahlung am Mieterkonto stornieren, '
+    'dann kann die Zahlung storniert werden.'
+)
 MSG_ZAHLUNG_NUR_UEBER_KAUTION = (
     'Diese Zahlung gehört zu einer Mietkaution (Verrechnung/Einbehalt bzw. Aufteilung einer Überweisung in Kaution und Miete) und '
     'kann nur über die Mietkaution storniert bzw. geändert werden (Bewegung stornieren).'
@@ -971,6 +975,8 @@ def storniere_miet_zahlung(zahlung, grund: str, user, *, kaution_storno_bewegung
     z, ku = _sperre_zahlung(zahlung)
     if z.status != 'aktiv':
         raise ValidationError('Nur aktive Mietzahlungen können storniert werden.')
+    if z.betrag_ausgezahlt > 0:      # GA-1: gilt auch fuer bk_erlaubt (Storno der Abrechnung prueft vorab 'storno_ausgezahlt'); Cache steht unter der Zahlungssperre
+        raise ValidationError(MSG_ZAHLUNG_AUSGEZAHLT)
     if z.quelle == 'bk_erstattung' and not bk_erlaubt:
         raise ValidationError(MSG_BK_GUTSCHRIFT_NUR_UEBER_ABRECHNUNG)
     if kaution_storno_bewegung is None and _gehoert_zur_kaution(z):
@@ -1236,7 +1242,7 @@ def storniere_ruecklastschriftgebuehr(sollstellung, grund: str, user):
 
 @transaction.atomic
 def verrechne_guthaben(zahlung, user, verrechnungsdatum: Optional[date] = None, sollstellungs_ids=None):
-    """Verrechnet das Guthaben (``betrag - betrag_zugeordnet``) einer aktiven Zahlung auf offene Sollstellungen.
+    """Verrechnet das Guthaben (``MietZahlung.guthaben`` = ``betrag - betrag_zugeordnet - betrag_ausgezahlt``) einer aktiven Zahlung auf offene Sollstellungen.
 
     Gleiche Tilgungs- und Rechenregel wie bei der Erfassung (faellig bezogen auf das
     Verrechnungsdatum). Zuordnungen tragen ``verrechnet_am``. Methode 'soll': keine Hauptbuchung.
@@ -1250,7 +1256,7 @@ def verrechne_guthaben(zahlung, user, verrechnungsdatum: Optional[date] = None, 
         raise ValidationError('Nur aktive Mietzahlungen können verrechnet werden.')
     if z.quelle == 'kaution':
         raise ValidationError(MSG_ZAHLUNG_NUR_UEBER_KAUTION)
-    guthaben = z.betrag - z.betrag_zugeordnet
+    guthaben = z.guthaben      # GA-1: bereits ausgezahltes Guthaben ist nicht mehr verrechenbar
     if guthaben <= 0:
         raise ValidationError('Die Zahlung hat kein Guthaben.')
     verrechnungsdatum = _datum(verrechnungsdatum, 'verrechnungsdatum') if verrechnungsdatum else _heute()

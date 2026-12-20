@@ -942,7 +942,7 @@ class MietZahlungSerializer(serializers.ModelSerializer):
         model = MietZahlung
         fields = [
             'id', 'objekt_id', 'personenkonto_id', 'mietvertrag_id', 'vertragsnummer', 'mieter_name',
-            'belegnr', 'zahlungsdatum', 'betrag', 'betrag_zugeordnet', 'guthaben', 'quelle', 'status',
+            'belegnr', 'zahlungsdatum', 'betrag', 'betrag_zugeordnet', 'betrag_ausgezahlt', 'guthaben', 'quelle', 'status',
             'kontoumsatz_id', 'idempotenz_schluessel', 'lastschrift_lauf_id',
             'storniert_am', 'storniert_grund', 'storniert_von_name', 'erstellt_am', 'zuordnungen',
         ]

@@ -30,6 +30,7 @@ from .views_miet_autobuchung import (
 from .views_bk_stammdaten import BKKostenartViewSet, BKKostenzuordnungViewSet, ObjektBKStammdatenView, ObjektBKVorbelegungView
 from .views_bk_abrechnung import BKAbrechnungViewSet, ObjektBKAbrechnungenView
 from .views_miet_kaution import MietKautionViewSet
+from .views_miet_guthaben_auszahlung import MietGuthabenAuszahlungViewSet
 from .views_vorsteuer_ausgleich import VorsteuerAusgleichViewSet
 from .views_vorsteuer_schluessel import VorsteuerSchluesselViewSet
 from .views_wkz import (
@@ -70,6 +71,7 @@ router.register(r'miet-sollstellungen',     MietSollstellungViewSet,           b
 router.register(r'miet-saldovortraege',     MietSaldovortragViewSet,           basename='miet-saldovortraege')
 router.register(r'miet-zahlungen',          MietZahlungViewSet,                basename='miet-zahlungen')
 router.register(r'miet-kautionen',          MietKautionViewSet,                basename='miet-kautionen')
+router.register(r'miet-guthaben-auszahlungen', MietGuthabenAuszahlungViewSet,  basename='miet-guthaben-auszahlungen')
 router.register(r'miet-autobuchung/entscheide', MietAutobuchungEntscheidViewSet, basename='miet-autobuchung-entscheide')
 router.register(r'miet-autobuchung/laeufe',     MietAutobuchungLaufViewSet,      basename='miet-autobuchung-laeufe')
 router.register(r'bk/kostenarten',          BKKostenartViewSet,                basename='bk-kostenarten')

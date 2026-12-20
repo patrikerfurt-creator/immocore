@@ -284,6 +284,13 @@ MIET_AUTOBUCHUNG_REGEL_VERSION = os.environ.get('MIET_AUTOBUCHUNG_REGEL_VERSION'
 MIET_BK_ABRECHNUNG_AKTIV = _env_bool('MIET_BK_ABRECHNUNG_AKTIV')
 MIET_BK_ABRECHNUNG_UST_AKTIV = _env_bool('MIET_BK_ABRECHNUNG_UST_AKTIV')
 
+# Guthaben-Auszahlung an Mieter ZH/SEV (Stufe GA): Vorschau, Liste und Kandidaten sind IMMER erlaubt; nur das ERFASSEN und STORNIEREN einer Auszahlung haengt an
+# MIET_GUTHABEN_AUSZAHLUNG_AKTIV (Default AUS) UND an der harten Code-Konstante ``miet_guthaben_auszahlung_service._GUTHABEN_AUSZAHLUNG_FREIGEGEBEN``
+# (ueber Umgebungsvariablen nicht aenderbar). Guthaben aus Zahlungen auf Vertraegen mit USt-Option (ausser BK-Gutschriften) zusaetzlich nur bei
+# MIET_GUTHABEN_AUSZAHLUNG_UST_AKTIV (Steuerberater-Frage SB-A, Default AUS). Nur per Umgebungsvariable schaltbar, je Instanz separat.
+MIET_GUTHABEN_AUSZAHLUNG_AKTIV = _env_bool('MIET_GUTHABEN_AUSZAHLUNG_AKTIV')
+MIET_GUTHABEN_AUSZAHLUNG_UST_AKTIV = _env_bool('MIET_GUTHABEN_AUSZAHLUNG_UST_AKTIV')
+
 # Vorsteuer-Aufteilung ZH/SEV (§ 15 Abs. 4 UStG, Stufe 5c): Solange False, darf je Objekt/Jahr nur eine Vorsteuer-Quote
 # von 0,00 % festgestellt werden (= bisheriges Verhalten 'kein Abzug auf Gemeinkosten'); jede Quote > 0 wird abgelehnt.
 # Die reine Vorschau/Berechnung bleibt immer erlaubt. Gleiche Konvention wie MIET_MAHNWESEN_AKTIV:

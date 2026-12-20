@@ -115,4 +115,5 @@ class BKCommandUndKatalogTest(TestCase):
 
     def test_buchungstext_klartext(self):
         self.assertEqual((ba_text('017'), ba_text('018')), ('BK-Nachzahlung', 'BK-Erstattung'))
-        self.assertEqual(ba_text('019'), 'BA 019')
+        self.assertEqual(ba_text('019'), 'Guthaben-Auszahlung')          # seit GA-1 belegt (BA 019 'GH-AUS')
+        self.assertEqual(ba_text('999'), 'BA 999')                    # unbekannte Nr.: Rueckfall statt KeyError

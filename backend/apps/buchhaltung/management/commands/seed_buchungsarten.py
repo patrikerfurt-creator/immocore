@@ -10,7 +10,9 @@ from apps.buchhaltung.models import Buchungsart
 KAUTION_BA = {'048': 'KAUT-EIN', '049': 'KAUT-ZINS', '057': 'KAUT-RZ', '058': 'KAUT-VERR', '059': 'KAUT-EB'}
 # Betriebskostenabrechnung Mieter (Stufe 6c-1): ebenso geschuetzt (Konflikt = Abbruch, gleiches Kuerzel = unveraendert)
 BK_BA = {'017': 'BK-NZ', '018': 'BK-GS'}
-GESCHUETZTE_BA = {**KAUTION_BA, **BK_BA}
+# Guthaben-Auszahlung an Mieter (Stufe GA-1): ebenso geschuetzt
+GUTHABEN_BA = {'019': 'GH-AUS'}
+GESCHUETZTE_BA = {**KAUTION_BA, **BK_BA, **GUTHABEN_BA}
 
 BA_KATALOG = [
     # nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage, umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp
@@ -28,6 +30,8 @@ BA_KATALOG = [
     # Betriebskostenabrechnung Mieter (Stufe 6c-1): Systembuchungsarten, nur durch den Service erzeugbar
     ('017', 'BK-NZ',  'Nachzahlung BK-Abrechnung Mieter (ZH/SEV)',   'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('018', 'BK-GS',  'Erstattung BK-Abrechnung Mieter (ZH/SEV)',    'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
+    # Guthaben-Auszahlung an Mieter (Stufe GA-1): Systembuchungsart, nur durch den Service erzeugbar (Soll Personenkonto / Haben Bank)
+    ('019', 'GH-AUS', 'Auszahlung Mieterguthaben (ZH/SEV)',          'nein', False, False, 'gesperrt', False, False, True,  '', '',      None),
     ('020', 'EING-P', 'Eingang Personenkonto (Zahlung)',             'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
     ('021', 'AUSG-P', 'Ausgang Personenkonto (Erstattung)',          'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
     ('022', 'UMB-P',  'Umbuchung Personenkonto',                     'nein', False, False, 'gesperrt', False, False, False, '', '',      'personenkonto'),
@@ -101,7 +105,7 @@ class Command(BaseCommand):
         created = 0
         skipped = 0
 
-        # Mietkaution (Stufe 4f-8a) und BK-Abrechnung (6c-1): nichts Fremdes ueberschreiben — vorab pruefen, bei Konflikt Abbruch ohne Schreiben
+        # Mietkaution (4f-8a), BK-Abrechnung (6c-1), Guthaben-Auszahlung (GA-1): nichts Fremdes ueberschreiben — vorab pruefen, bei Konflikt Abbruch ohne Schreiben
         for nr, kuerzel in GESCHUETZTE_BA.items():
             vorhanden = Buchungsart.objects.filter(nr=nr).first()
             if vorhanden is not None and vorhanden.kuerzel != kuerzel:
@@ -114,7 +118,7 @@ class Command(BaseCommand):
             (nr, kuerzel, bezeichnung, einzelabr, gesamt, ruecklage,
              umlage, beleg, beschluss, system, soll_pat, haben_pat, buchungstyp) = row
 
-            # Kautions-/BK-BA mit exakt unserem Kuerzel bleiben unveraendert (idempotent, kein Ueberschreiben)
+            # Kautions-/BK-/Guthaben-BA mit exakt unserem Kuerzel bleiben unveraendert (idempotent, kein Ueberschreiben)
             if nr in GESCHUETZTE_BA and Buchungsart.objects.filter(nr=nr, kuerzel=kuerzel).exists():
                 skipped += 1
                 continue

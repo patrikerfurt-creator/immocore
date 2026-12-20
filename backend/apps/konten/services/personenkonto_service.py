@@ -330,6 +330,7 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
             'zahlung_id': str(z.id),
             'guthaben': float(z.guthaben),
             'betrag_zugeordnet': float(z.betrag_zugeordnet),
+            'betrag_ausgezahlt': float(z.betrag_ausgezahlt),
             'quelle': z.quelle,
             'lastschrift_lauf_id': str(z.lastschrift_lauf_id) if z.lastschrift_lauf_id else None,
         })

@@ -111,7 +111,7 @@ class MietZahlungZuordnungInline(admin.TabularInline):
 @admin.register(MietZahlung)
 class MietZahlungAdmin(_NurLesenAdmin):
     list_display = [
-        'zahlungsdatum', 'objekt', 'mietvertrag', 'betrag', 'betrag_zugeordnet',
+        'zahlungsdatum', 'objekt', 'mietvertrag', 'betrag', 'betrag_zugeordnet', 'betrag_ausgezahlt',
         'quelle', 'status', 'erstellt_am',
     ]
     list_filter = ['status', 'quelle', 'objekt']

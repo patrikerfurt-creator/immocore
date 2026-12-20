@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Length
-from django.db.models.lookups import GreaterThanOrEqual
+from django.db.models.lookups import GreaterThanOrEqual, LessThan
 from apps.objekte.models import Objekt, Einheit, Bankkonto
 from apps.konten.models import Konto, Personenkonto, Unterkonto
 
@@ -2351,6 +2351,10 @@ class MietZahlung(models.Model):
         max_digits=12, decimal_places=2, default=0,
         help_text='Cache: Summe der aktiven Zuordnungen. Rest = Guthaben.',
     )
+    betrag_ausgezahlt = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        help_text='Cache: Summe der Teile aktiver Guthaben-Auszahlungen an den Mieter (Stufe GA). Guthaben = betrag - zugeordnet - ausgezahlt.',
+    )
     status        = models.CharField(max_length=15, choices=STATUS_CHOICES, default='aktiv')
     storniert_am  = models.DateTimeField(null=True, blank=True)
     storniert_von = models.ForeignKey(
@@ -2366,10 +2370,10 @@ class MietZahlung(models.Model):
 
     @property
     def guthaben(self):
-        """Nicht zugeordneter Rest; nur bei aktiver Zahlung, sonst 0."""
+        """Nicht zugeordneter und nicht ausgezahlter Rest; nur bei aktiver Zahlung, sonst 0."""
         if self.status != 'aktiv':
             return Decimal('0.00')
-        return self.betrag - self.betrag_zugeordnet
+        return self.betrag - self.betrag_zugeordnet - self.betrag_ausgezahlt
 
     class Meta:
         verbose_name        = 'Mietzahlung'
@@ -2380,9 +2384,19 @@ class MietZahlung(models.Model):
                 condition=Q(betrag__gt=0),
                 name='ck_miet_zahlung_betrag_positiv',
             ),
+            # GA-1 (Migration 0092): loest ``ck_miet_zahlung_zugeordnet_grenzen`` ab; zugeordnet + ausgezahlt darf den Betrag nie uebersteigen
+            # (DB-Netz gegen Doppelverwendung des Guthabens durch Verrechnung und Auszahlung).
             models.CheckConstraint(
-                condition=Q(betrag_zugeordnet__gte=0) & Q(betrag_zugeordnet__lte=models.F('betrag')),
-                name='ck_miet_zahlung_zugeordnet_grenzen',
+                condition=(
+                    Q(betrag_zugeordnet__gte=0) & Q(betrag_ausgezahlt__gte=0)
+                    & Q(betrag_zugeordnet__lte=models.F('betrag') - models.F('betrag_ausgezahlt'))
+                ),
+                name='ck_miet_zahlung_zuo_ausz_grenzen',
+            ),
+            # Kautions-Verrechnungen sind nie auszahlbar (das Geld liegt auf 1650, nicht auf dem Mieterkonto).
+            models.CheckConstraint(
+                condition=~Q(quelle='kaution') | Q(betrag_ausgezahlt=0),
+                name='ck_miet_zahlung_kaution_nie_ausgezahlt',
             ),
             models.UniqueConstraint(
                 fields=['lastschrift_lauf', 'mietvertrag'],
@@ -3689,6 +3703,113 @@ class MietKautionBewegung(models.Model):
 
     def __str__(self):
         return f"Kaution {self.typ} {self.datum} | {self.betrag} €"
+
+
+# ---------------------------------------------------------------------------
+# Guthaben-Auszahlung an Mieter ZH/SEV (Stufe GA): dokumentiert eine bereits ausgefuehrte Ueberweisung (kein pain.001).
+# Buchung: Soll Personenkonto / Haben Bank (BA 019 'GH-AUS'); die Fachlogik liegt in ``services/miet_guthaben_auszahlung_service``.
+# ---------------------------------------------------------------------------
+
+class MietGuthabenAuszahlung(models.Model):
+    """Auszahlung von Mieterguthaben (nicht zugeordneter Rest aktiver Mietzahlungen) an den Mieter. Aktiv = ``status='aktiv'``.
+
+    Beleg: ausgehender Kontoumsatz ODER (ohne Kontoumsatz) eine Pflichtbegruendung. Die Quellzahlungen stehen in ``teile``;
+    ``MietZahlung.betrag_ausgezahlt`` ist der Cache der Teile aktiver Auszahlungen. Storno: Gegenbuchung (BA 098) + Teile zurueck.
+    """
+    STATUS_CHOICES = [
+        ('aktiv',     'Aktiv'),
+        ('storniert', 'Storniert'),
+    ]
+
+    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt        = models.ForeignKey(Objekt, on_delete=models.PROTECT, related_name='miet_guthaben_auszahlungen')
+    personenkonto = models.ForeignKey(Personenkonto, on_delete=models.PROTECT, related_name='miet_guthaben_auszahlungen')
+    mietvertrag   = models.ForeignKey('personen.Mietvertrag', on_delete=models.PROTECT, related_name='miet_guthaben_auszahlungen')
+    betrag        = models.DecimalField(max_digits=12, decimal_places=2)
+    datum         = models.DateField()
+    # FK statt OneToOne: nach dem Storno (ohne Ruecklauf) faellt der Umsatz auf offen zurueck und darf erneut gebucht werden, die Verknuepfung
+    # bleibt als Nachweis stehen; Eindeutigkeit nur unter AKTIVEN Auszahlungen (``uniq_miet_gh_ausz_ku_aktiv``).
+    kontoumsatz   = models.ForeignKey(
+        Kontoumsatz, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_guthaben_auszahlungen',
+    )
+    ohne_kontoumsatz_grund = models.TextField(blank=True, help_text='Pflicht (>= 10 Zeichen) ohne Kontoumsatz.')
+    empfaenger_iban = models.CharField(max_length=34, blank=True)
+    empfaenger_name = models.CharField(max_length=140, blank=True)
+    verwendungszweck = models.CharField(max_length=140, blank=True)
+    abweichender_empfaenger_begruendung = models.TextField(
+        blank=True, help_text='Pflicht (>= 10 Zeichen), wenn die IBAN des Kontoumsatzes nicht zum Mieter gehoert.',
+    )
+    trotz_offener_posten = models.BooleanField(default=False, help_text='Bestaetigung: ausgezahlt trotz faelliger offener Posten.')
+    buchung       = models.OneToOneField(Buchung, on_delete=models.PROTECT, related_name='+')
+    status        = models.CharField(max_length=10, choices=STATUS_CHOICES, default='aktiv')
+    storniert_am  = models.DateTimeField(null=True, blank=True)
+    storniert_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    storno_grund  = models.TextField(blank=True)
+    storno_buchung = models.ForeignKey(Buchung, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    ruecklauf_kontoumsatz = models.OneToOneField(
+        Kontoumsatz, on_delete=models.PROTECT, null=True, blank=True, related_name='miet_guthaben_ruecklauf',
+        help_text='Eingang, mit dem eine zurueckgelaufene Ueberweisung beim Storno gegengebucht wurde.',
+    )
+    idempotenz_schluessel = models.UUIDField(null=True, blank=True, unique=True)
+    erstellt_am   = models.DateTimeField(auto_now_add=True)
+    erstellt_von  = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+
+    class Meta:
+        verbose_name        = 'Guthaben-Auszahlung (Mieter)'
+        verbose_name_plural = 'Guthaben-Auszahlungen (Mieter)'
+        ordering            = ['-datum', '-erstellt_am']
+        constraints = [
+            models.CheckConstraint(condition=Q(betrag__gt=0), name='ck_miet_gh_ausz_betrag_positiv'),
+            # Beleg: genau einer von beiden (Kontoumsatz ODER Begruendung >= 10 Zeichen).
+            models.CheckConstraint(
+                condition=(
+                    (Q(kontoumsatz__isnull=False) & Q(LessThan(Length('ohne_kontoumsatz_grund'), 10)))
+                    | (Q(kontoumsatz__isnull=True) & Q(GreaterThanOrEqual(Length('ohne_kontoumsatz_grund'), 10)))
+                ),
+                name='ck_miet_gh_ausz_beleg',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    (Q(status='aktiv') & Q(storniert_am__isnull=True) & Q(storno_buchung__isnull=True))
+                    | (Q(status='storniert') & Q(storniert_am__isnull=False) & Q(storno_buchung__isnull=False))
+                ),
+                name='ck_miet_gh_ausz_storno_status',
+            ),
+            models.CheckConstraint(
+                condition=Q(ruecklauf_kontoumsatz__isnull=True) | Q(status='storniert'),
+                name='ck_miet_gh_ausz_ruecklauf_storno',
+            ),
+            models.UniqueConstraint(
+                fields=['kontoumsatz'], condition=Q(kontoumsatz__isnull=False, status='aktiv'),
+                name='uniq_miet_gh_ausz_ku_aktiv',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['personenkonto', 'datum'], name='idx_miet_gh_ausz_pk_datum'),
+        ]
+
+    def __str__(self):
+        return f"Guthaben-Auszahlung {self.datum} | {self.betrag} € [{self.status}]"
+
+
+class MietGuthabenAuszahlungTeil(models.Model):
+    """Anteil einer Guthaben-Auszahlung je Quellzahlung (FIFO). Die Teile aktiver Auszahlungen speisen ``MietZahlung.betrag_ausgezahlt``."""
+    id         = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    auszahlung = models.ForeignKey(MietGuthabenAuszahlung, on_delete=models.PROTECT, related_name='teile')
+    zahlung    = models.ForeignKey(MietZahlung, on_delete=models.PROTECT, related_name='auszahlungsteile')
+    betrag     = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        verbose_name        = 'Guthaben-Auszahlung Teil'
+        verbose_name_plural = 'Guthaben-Auszahlung Teile'
+        ordering            = ['auszahlung_id', 'id']
+        constraints = [
+            models.CheckConstraint(condition=Q(betrag__gt=0), name='ck_miet_gh_ausz_teil_positiv'),
+            models.UniqueConstraint(fields=['auszahlung', 'zahlung'], name='uniq_miet_gh_ausz_teil'),
+        ]
+
+    def __str__(self):
+        return f"Auszahlungsteil {self.betrag} € → {self.zahlung_id}"
 
 
 # ---------------------------------------------------------------------------

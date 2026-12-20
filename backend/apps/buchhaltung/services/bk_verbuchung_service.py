@@ -447,7 +447,9 @@ def _korrektur_kontext(abrechnung: MietBKAbrechnung) -> _KorrekturKontext:
     ss_zu_vertrag = {ss: vid for vid, ss, _gs in zeilen if ss is not None}
     gs_zu_vertrag = {gs: vid for vid, _ss, gs in zeilen if gs is not None}
     offene_ss = MietSollstellung.objects.filter(pk__in=list(ss_zu_vertrag), storniert_am__isnull=True, ist_betrag__lt=models.F('summe_brutto')).values_list('pk', flat=True)
-    offene_gs = MietZahlung.objects.filter(pk__in=list(gs_zu_vertrag), status='aktiv', betrag_zugeordnet__lt=models.F('betrag')).values_list('pk', flat=True)
+    offene_gs = MietZahlung.objects.filter(
+        pk__in=list(gs_zu_vertrag), status='aktiv', betrag__gt=models.F('betrag_zugeordnet') + models.F('betrag_ausgezahlt'),   # GA-1: Guthaben > 0 (verrechnet oder ausgezahlt zaehlt als erledigt)
+    ).values_list('pk', flat=True)
     return _KorrekturKontext(offene_ss=frozenset(ss_zu_vertrag[pk] for pk in offene_ss), offene_gs=frozenset(gs_zu_vertrag[pk] for pk in offene_gs))
 
 
@@ -817,7 +819,7 @@ def _hat_aktive_mahnung(ss) -> bool:
 
 
 def _storno_blockaden(sollstellungen: list, gutschriften: list) -> list:
-    """Alles, was den Storno verhindert (Hindernisse, nichts geschrieben): bezahlte/teilbezahlte/gemahnte Nachzahlungen, verrechnete oder nicht mehr aktive Gutschriften."""
+    """Alles, was den Storno verhindert (Hindernisse, nichts geschrieben): bezahlte/teilbezahlte/gemahnte Nachzahlungen, verrechnete, ausgezahlte oder nicht mehr aktive Gutschriften."""
     from apps.buchhaltung.models import MietZahlungZuordnung
 
     fehler = []
@@ -833,6 +835,9 @@ def _storno_blockaden(sollstellungen: list, gutschriften: list) -> list:
         if z.status != 'aktiv' or z.betrag_zugeordnet != 0 or zugeordnet:
             fehler.append(_hindernis('storno_verrechnet', f'Gutschrift {z.buchung.belegnr if z.buchung_id else z.pk} ({z.mietvertrag.vertragsnummer}) ist bereits verrechnet '
                                      f'({_euro(z.betrag_zugeordnet)}) oder nicht mehr aktiv. Zuerst die Verrechnung am Mieterkonto aufheben.', zahlung_id=z.pk, mietvertrag_id=z.mietvertrag_id))
+        if z.betrag_ausgezahlt > 0:
+            fehler.append(_hindernis('storno_ausgezahlt', f'Gutschrift {z.buchung.belegnr if z.buchung_id else z.pk} ({z.mietvertrag.vertragsnummer}): Es wurden bereits {_euro(z.betrag_ausgezahlt)} '
+                                     'an den Mieter ausgezahlt. Zuerst die Guthaben-Auszahlung am Mieterkonto stornieren.', zahlung_id=z.pk, mietvertrag_id=z.mietvertrag_id))
     return fehler
 
 
@@ -843,7 +848,7 @@ def storniere_abrechnung(abrechnung, user, grund: str) -> MietBKAbrechnung:
     Nur die NEUESTE feste Version (verbucht/versendet) und nur ohne offenen Korrekturentwurf (sonst ``BKOffenerNachfolger``, 409: erst den Entwurf loeschen).
     ``grund`` mindestens 10 Zeichen (``ValidationError``, 400). Schalter wie beim Verbuchen (``BKVerbuchungGesperrt`` 'schalter_aus' inkl. Folgestellen-Sperre; 'ust_schalter_aus',
     wenn eine aktive USt-Sollstellung/-Gutschrift storniert werden muesste). Vorab, vor dem ersten Schreiben: jede nicht stornierte Sollstellung braucht ``ist_betrag == 0`` und
-    keine aktive Mahnung/Verzinsung, jede Gutschrift Status 'aktiv' und ``betrag_zugeordnet == 0`` - sonst ``BKStornoBlockiert`` (409, Liste ``hindernisse``), nichts geaendert.
+    keine aktive Mahnung/Verzinsung, jede Gutschrift Status 'aktiv', ``betrag_zugeordnet == 0`` und ``betrag_ausgezahlt == 0`` (Code ``storno_ausgezahlt``) - sonst ``BKStornoBlockiert`` (409, Liste ``hindernisse``), nichts geaendert.
     Dann je Beleg ``storniere_miet_sollstellung``/``storniere_miet_zahlung`` mit ``bk_erlaubt=True`` (Gegenbuchungen BA 098 mit gleichen Steuerschluesseln/Saetzen, Datum
     max(Original, heute), Konten streng im Wirtschaftsjahr des Stornodatums; ein fehlendes Konto/geschlossenes Jahr bricht ALLES ab). Zuletzt wird die neueste Version
     'storniert' (``storniert_von/_am``, ``storno_grund``); die Vorversionen bleiben 'ersetzt'. Danach kann fuer den Zeitraum mit ``lege_abrechnung_an`` neu abgerechnet werden.

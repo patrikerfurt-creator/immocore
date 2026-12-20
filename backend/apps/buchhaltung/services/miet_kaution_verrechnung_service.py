@@ -162,8 +162,8 @@ def _bk_gutschrift_warnung(kaution, zuordnung) -> list:
     if not any(ss.typ == 'bk_abrechnung' for ss, _v in zuordnung):
         return []
     offen = MietZahlung.objects.filter(
-        mietvertrag_id=kaution.mietvertrag_id, quelle='bk_erstattung', status='aktiv', betrag_zugeordnet__lt=F('betrag'),
-    ).aggregate(s=Sum(F('betrag') - F('betrag_zugeordnet')))['s']
+        mietvertrag_id=kaution.mietvertrag_id, quelle='bk_erstattung', status='aktiv', betrag__gt=F('betrag_zugeordnet') + F('betrag_ausgezahlt'),
+    ).aggregate(s=Sum(F('betrag') - F('betrag_zugeordnet') - F('betrag_ausgezahlt')))['s']      # GA-1: Guthaben = betrag - zugeordnet - ausgezahlt
     return [MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=_euro(offen))] if offen else []
 
 

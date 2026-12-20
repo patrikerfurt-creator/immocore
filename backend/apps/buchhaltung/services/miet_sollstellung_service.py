@@ -69,6 +69,8 @@ _BA_TEXT = {
     '023': 'Mahngebühr', '024': 'Verzugszinsen', '941': 'Rücklastschriftgebühr',
     # Betriebskostenabrechnung Mieter (Stufe 6c-1).
     '017': 'BK-Nachzahlung', '018': 'BK-Erstattung',
+    # Guthaben-Auszahlung an Mieter (Stufe GA-1).
+    '019': 'Guthaben-Auszahlung',
 }
 
 
