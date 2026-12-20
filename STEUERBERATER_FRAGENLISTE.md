@@ -327,6 +327,36 @@ Diese Fragen gehören **nicht** zum Steuerberater. Alle rechtlichen Aussagen sin
 **Q62 · Korrekturabrechnung**
 *Default im System:* Differenz im Zeitraum der Korrektur (wie Q4).
 
+**S8 · USt-Entstehung der Soll-Nachzahlung im Voranmeldungszeitraum** – § 13 Abs. 1 Nr. 1a UStG (soweit bekannt)
+*Bedarf:* Entsteht die USt der BK-Nachzahlung im Zeitraum des Abrechnungsdatums D (System) oder im Leistungszeitraum (Berichtigung)? (Vertiefung zu Q51.)
+*Default im System:* Zeitraum von D. In der Voranmeldung als offene Frage ausgewiesen.
+
+**S9 · Erstattung bei Ist-Versteuerung** – § 17 UStG (soweit bekannt) (Vertiefung zu Q52)
+*Bedarf:* Wird die USt der BK-Erstattung bei Ist-Versteuerung schon zu D gemindert oder erst bei Auszahlung/Verrechnung? Hat eine Korrektur-Gutschrift bei offener Vorversions-Nachzahlung Auswirkungen?
+*Default im System:* Minderung zu D. Hindernis, wenn bei Ist-Versteuerung eine Korrektur-Gutschrift mit offener Nachzahlung der Vorversion entstünde. Sperrt den USt-Schalter.
+
+**S10 · Darstellung der steuerpflichtigen Mieterabrechnung (K2)**
+*Bedarf:* Genügt Tabelle netto/USt/brutto mit Rundungsausgleichszeile, oder ist eine Endrechnung nach § 14 Abs. 5 S. 2 UStG (Absetzen der Vorauszahlungen samt Steuer) in dieser Form zwingend?
+*Default im System:* Tabelle mit Rundungsausgleich. Sperrt den USt-Schalter.
+
+**S11 · Rechnungsnummer** – § 14 Abs. 4 Nr. 4 UStG (soweit bekannt)
+*Default im System:* `BK{Jahr}-{Vertragsnr}-{lfd. Abrechnungsnr.}-V{Version}`, eindeutig auch nach Storno.
+
+**S12 · Leistender Unternehmer und Steuernummer** bei ZH (GbR/Gesellschaft) und SEV (Eigentümer).
+*Default im System:* Angaben je Objekt (`vermieter_name/_anschrift/_steuernummer/_ust_idnr`), nur für steuerpflichtige PDFs Pflicht.
+
+**S13 · Erstattung als Berichtigungsbeleg** – § 17 UStG, § 31 Abs. 5 UStDV (soweit bekannt)
+*Bedarf:* Genügt die Abrechnung bei einer Erstattung, oder ist ein eigener Beleg nötig? (Das Wort „Gutschrift“ wird nie als Dokumentbezeichnung verwendet.)
+
+**S14 · Leistungszeitpunkt/-zeitraum** der BK-Abrechnung: Nutzungszeitraum des Mieters oder Abrechnungszeitraum?
+*Default im System:* Abrechnungszeitraum; abweichender Nutzungszeitraum wird zusätzlich genannt.
+
+**S15 · Auszahlung von Überzahlungen auf steuerpflichtigen Verträgen (Guthaben-Auszahlung)** – § 13 Abs. 1 Nr. 1a S. 4, § 17 Abs. 2 Nr. 2 UStG (soweit bekannt)
+*Bedarf:* War das Guthaben eine Anzahlung mit USt-Entstehung bei Vereinnahmung (J2)? Ist bei Rückzahlung zu berichtigen?
+*Default im System:* Keine USt-Buchung bei der Auszahlung; Auszahlung solcher Überzahlungen nur mit Schalter `MIET_GUTHABEN_AUSZAHLUNG_UST_AKTIV`.
+
+**S16 · Ausbuchung verjährter Mieterguthaben** (Ertrag? USt?) – nicht gebaut.
+
 ## Teil H – Rechtsanwalt (Betriebskostenabrechnung Mieter)
 
 **RA9 · Abrechnungsfrist** – § 556 Abs. 3 BGB (soweit bekannt)
@@ -372,3 +402,22 @@ Diese Fragen gehören **nicht** zum Steuerberater. Alle rechtlichen Aussagen sin
 **RA19 · Mieterwechsel ohne Zwischenablesung**
 *Bedarf:* Abrechnung an den Vormieter.
 *Default im System:* Hindernis, keine Gradtagszahlen.
+
+**RA20 · Zugangsnachweis der BK-Abrechnung** (E-Mail, einfacher Brief): Ist ein pauschaler Zugangsvorschlag (E-Mail = Versandtag, Brief = +4 Tage; bei Versand spät am Fristtag evtl. Folgetag) vertretbar?
+*Default im System:* Zugang wird nie automatisch gesetzt, nur auf Klick/mit Nachweis. Sperrt den Abrechnungs-Schalter.
+
+**RA21 · Fälligkeit „N Tage nach Zugang“** als Prüffrist im Dokument (statt festem Datum).
+
+**RA22 · Offene Vorauszahlungen nach Abrechnungsreife** beim Soll-Ansatz (Bezug RA11).
+
+**RA23 · Mindestangaben/Belegeinsicht**: Genügen Schlüsselerläuterung und Belegliste? Ort der Einsicht (§ 259 BGB).
+
+**RA24 · Textvarianten für Gewerbe**; **RA25 · Datenschutz der Belegliste**; **RA26 · Zustellung an ehemalige Mieter ohne bekannte Anschrift**; **RA27 · Einwendungsfrist-Hinweis** (§ 556 Abs. 3 S. 5 BGB) Pflicht oder freiwillig.
+*Alle festen PDF-/Vorlagentexte sind Platzhalter bis zur Anwaltsfreigabe.*
+
+**RA28 · Guthaben-Auszahlung: Aufrechnung und Fälligkeit** (§§ 387 ff. BGB): Darf vor Auszahlung mit eigenen Forderungen aufgerechnet bzw. gegen künftige Mieten verrechnet werden? Wann ist das Guthaben fällig?
+*Default im System:* Auszahlung nur nach Bestätigung bei offenen Posten, keine automatische Verrechnung.
+
+**RA29 · Verjährung/Altguthaben** (§§ 195, 199 BGB); **RA30 · Pfändung, Insolvenz des Mieters, Abtretung**; **RA31 · mehrere Mieter** (§ 428 BGB), Erben, ehemaliger Mieter ohne Kontoverbindung (Hinterlegung); **RA32 · Nachweis der Kontoverbindung** (schriftliche Angabe, Datenschutz).
+
+**RA33 · Auszahlung vom Kautionskonto**: Darf Mietguthaben überhaupt aus Treuhand-/Kautionsgeld gezahlt werden? *Default im System:* nein (§ 551 Abs. 3 BGB, Trennung).
