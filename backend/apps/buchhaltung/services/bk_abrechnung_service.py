@@ -21,7 +21,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import (
@@ -78,12 +78,26 @@ def pruefe_bk_aenderbar(abrechnung_oder_id) -> None:
 
 # Mieterabrechnung (6c-1): ab Kopfstatus verbucht/versendet duerfen nur Dokument und Versand-Angaben gesetzt werden (6d); storniert/ersetzt: nichts.
 MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT = frozenset({'dokument', 'versandweg', 'versendet_am', 'zugang_am'})
+# Set-once (6d-2): Dokument, Versandweg und Versanddatum duerfen nur von LEER auf einen Wert gehen (einmal erzeugt/versendet, nie ueberschrieben oder geleert). ``zugang_am`` ist
+# davon ausgenommen (Korrektur nur durch einen Superuser, Stufe 6d-3).
+MIETERABRECHNUNG_SET_ONCE = ('dokument', 'versandweg', 'versendet_am')
 
 
 def _unerlaubte_mieterabrechnung_felder(kopf_status: str, geaendert: set) -> set:
     if kopf_status in _UEBERGAENGE:                    # verbucht/versendet
         return set(geaendert) - MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT
     return set(geaendert)                              # storniert/ersetzt: endgueltig
+
+
+def _set_once_verletzt(geaendert: set, bereits_gesetzt) -> set:
+    """Die Set-once-Felder unter ``geaendert``, die schon einen Wert haben (``bereits_gesetzt(feld)`` -> bool)."""
+    return {f for f in MIETERABRECHNUNG_SET_ONCE if f in geaendert and bereits_gesetzt(f)}
+
+
+def _meldung_set_once(felder: set, sammel: bool = False) -> str:
+    art = 'Sammel-Update unzulässig' if sammel else 'geändert'
+    return (f'Dokument und Versandangaben der Mieterabrechnung werden nur einmal gesetzt und sind danach unveränderlich ({art}: {", ".join(sorted(felder))}). '
+            'Eine Korrektur erfolgt als neue Version.')
 
 
 def _meldung_mieterabrechnung_unveraenderlich(kopf_status: str, felder: set, sammel: bool = False) -> str:
@@ -116,6 +130,16 @@ def pruefe_bk_mieterabrechnung_aenderung(mieterabrechnung: MietBKMieterabrechnun
     unerlaubt = _unerlaubte_mieterabrechnung_felder(kopf_status, geaendert)
     if unerlaubt:
         raise BKAbrechnungKonflikt(_meldung_mieterabrechnung_unveraenderlich(kopf_status, unerlaubt))
+    verletzt = _set_once_verletzt(geaendert, lambda f: getattr(gespeichert, f + '_id' if f == 'dokument' else f) not in (None, ''))
+    if verletzt:
+        raise BKAbrechnungKonflikt(_meldung_set_once(verletzt))
+
+
+def _hat_gesetzte_zeilen(queryset, feld: str) -> bool:
+    """Gibt es in einer festen (verbucht/versendet) Abrechnung des ``queryset`` eine Zeile, deren Set-once-Feld schon einen Wert hat?"""
+    gesetzt = (models.Q(dokument__isnull=False) if feld == 'dokument'
+               else models.Q(versendet_am__isnull=False) if feld == 'versendet_am' else ~models.Q(versandweg=''))
+    return queryset.filter(abrechnung__status__in=STATUS_FEST).filter(gesetzt).exists()
 
 
 def pruefe_bk_mieterabrechnung_update(queryset, felder: dict) -> None:
@@ -126,6 +150,9 @@ def pruefe_bk_mieterabrechnung_update(queryset, felder: dict) -> None:
         unerlaubt = _unerlaubte_mieterabrechnung_felder(kopf_status, geaendert)
         if unerlaubt:
             raise BKAbrechnungKonflikt(_meldung_mieterabrechnung_unveraenderlich(kopf_status, unerlaubt, sammel=True))
+        verletzt = {f for f in MIETERABRECHNUNG_SET_ONCE if f in geaendert and _hat_gesetzte_zeilen(queryset, f)}
+        if verletzt:
+            raise BKAbrechnungKonflikt(_meldung_set_once(verletzt, sammel=True))
 
 
 def _pruefe_bearbeitbar(abrechnung: MietBKAbrechnung) -> None:

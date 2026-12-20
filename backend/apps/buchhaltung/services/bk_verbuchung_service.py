@@ -712,6 +712,20 @@ def _schreibe_buchungen(plan: VerbuchungsPlan, user) -> None:
             ma.save(update_fields=['gutschrift'])
 
 
+def _plane_schreiben_behandlung(abrechnung_ids, user) -> None:
+    """6d-2: Anschreiben (Korrespondenz) der stornierten/ersetzten Abrechnung(en) NACH dem Commit behandeln: offene verwerfen, versendete/freigegebene -> Frontoffice-Aufgabe.
+
+    Bewusst ``transaction.on_commit`` und nicht in der Transaktion: der Versand-Pfad sperrt erst das Schreiben und dann das Objekt, Storno/Verbuchen sperren das Objekt zuerst -
+    ein Verwerfen in dieser Transaktion koennte mit einem laufenden Versand verklemmen (Deadlock). ``behandle_storno`` wirft nie."""
+    ids = list(abrechnung_ids)
+
+    def _nach_commit():
+        from apps.korrespondenz.services import bk_anbindung_service
+        bk_anbindung_service.behandle_storno(ids, user)
+
+    transaction.on_commit(_nach_commit)
+
+
 @transaction.atomic
 def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatum: Optional[date] = None, frist_ausnahme_begruendung: str = '') -> MietBKAbrechnung:
     """Verbucht eine GEPRUEFTE Abrechnung: je Mieter mit Nachzahlung eine Sollstellung (typ 'bk_abrechnung'), mit Erstattung eine Gutschrift
@@ -784,6 +798,7 @@ def verbuche_abrechnung(abrechnung_id, user, vorschau_hash: str, abrechnungsdatu
         # danach die neue Version auf 'verbucht'; beides in dieser Transaktion.
         vorversion.status = 'ersetzt'
         vorversion.save(update_fields=['status'])
+        _plane_schreiben_behandlung([vorversion.pk], user)                       # 6d-2: offene Anschreiben der Vorversion verwerfen (nach dem Commit)
     hinweise = list(berechnung._json(alle + plan.warnungen))
     jetzt = timezone.now()
     abrechnung.status = 'verbucht'
@@ -919,6 +934,7 @@ def storniere_abrechnung(abrechnung, user, grund: str) -> MietBKAbrechnung:
     abrechnung.status = 'storniert'
     abrechnung.storniert_von, abrechnung.storniert_am, abrechnung.storno_grund = user, timezone.now(), grund
     abrechnung.save(update_fields=['status', 'storniert_von', 'storniert_am', 'storno_grund'])
+    _plane_schreiben_behandlung([a.pk for a in kette], user)                    # 6d-2: Anschreiben der ganzen Kette (nach dem Commit)
     return abrechnung
 
 

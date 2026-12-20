@@ -40,6 +40,7 @@ class _Refs:
     versammlung: object = None
     sonderumlage: object = None
     mahnung: object = None
+    bk: object = None                     # MietBKMieterabrechnung (Anlass bk_abrechnung_mieter, 6d-2)
     wechsel: object = None
     vorgang: object = None
     eingabewerte: dict = None
@@ -106,6 +107,8 @@ def _ermittle_personenkonto(r: _Refs):
     """Personenkonto des Empfängers im Objekt; ``None`` wenn nicht eindeutig."""
     if r.mahnung is not None:
         return r.mahnung.personenkonto
+    if r.bk is not None:                  # Mieterabrechnung: das Mieterkonto des Vertrags (kann fehlen -> None)
+        return r.bk.personenkonto
     if r.ev is not None:
         # Reverse-OneToOne: RelatedObjectDoesNotExist ist zugleich AttributeError.
         return getattr(r.ev, 'personenkonto', None)
@@ -249,7 +252,7 @@ def _gruppe_verwaltung(r: _Refs) -> dict:
 
 
 def _gruppe_bank(r: _Refs) -> dict:
-    konto = _ermittle_bankkonto(r.objekt, miet=_ist_miet_mahnung(r.mahnung))
+    konto = _ermittle_bankkonto(r.objekt, miet=_ist_miet_mahnung(r.mahnung) or r.bk is not None)
     if konto is None:
         return {}
     return {
@@ -534,6 +537,37 @@ def _gruppe_mahnung(r: _Refs) -> dict:
     }
 
 
+def _gruppe_bk(r: _Refs) -> dict:
+    """Gruppe ``bk`` (BK-Abrechnung Mieter, 6d-2): nur Eckdaten aus der GESPEICHERTEN Mieterabrechnung, nie Live-Werte des Vertrags.
+
+    Bewusst KEINE Umsatzsteuer-Werte: das Anschreiben weist nie Steuer aus (auch nicht bei steuerpflichtigen Mietern). ``betrag`` ist der
+    Betrag ohne Vorzeichen: bei Version 1 das Ergebnis, bei einer Korrektur die zu buchende Differenz (``buchung_brutto``).
+    """
+    ma = r.bk
+    if ma is None:
+        return {}
+    abrechnung = ma.abrechnung
+    korrektur = abrechnung.version > 1
+    differenz = ma.buchung_brutto if korrektur else ma.ergebnis_brutto
+    werte = {
+        'zeitraum_von': abrechnung.zeitraum_von,
+        'zeitraum_bis': abrechnung.zeitraum_bis,
+        'abrechnungsdatum': abrechnung.abrechnungsdatum,
+        'vertragsnummer': ma.mietvertrag.vertragsnummer,
+        'version': abrechnung.version,
+        'ist_korrektur': korrektur,
+        'ist_nachzahlung': differenz > 0,
+        'ist_guthaben': differenz < 0,
+        'ist_ausgeglichen': differenz == 0,
+        'betrag': abs(differenz),
+        'faellig_tage': abrechnung.objekt.bk_faelligkeit_tage,
+    }
+    if korrektur:
+        from apps.buchhaltung.services.bk_ausgabe_service import _erste_version  # lazy: Buchhaltung importiert die Korrespondenz
+        werte['vorher_abrechnungsdatum'] = _erste_version(abrechnung).abrechnungsdatum
+    return werte
+
+
 def _gruppe_vorgang(r: _Refs) -> dict:
     v = r.vorgang
     if v is None:
@@ -559,6 +593,7 @@ _GRUPPEN = {
     'hausgeld': _gruppe_hausgeld,
     'wechsel': _gruppe_wechsel,
     'mahnung': _gruppe_mahnung,
+    'bk': _gruppe_bk,
     'vorgang': _gruppe_vorgang,
     'eingabe': _gruppe_eingabe,
 }
@@ -574,8 +609,8 @@ def _nur_dokumentierte(gruppe: str, werte: dict) -> dict:
 
 def baue_kontext(
     anlass: str, *, person, objekt=None, einheit=None, eigentumsverhaeltnis=None,
-    mahnung=None, eigentuemerwechsel=None, vorgang=None, versammlung=None, sonderumlage=None, eingabewerte=None,
-    parameter=None, unterzeichner=None, briefbogen=None, schreiben_nummer='',
+    mahnung=None, eigentuemerwechsel=None, vorgang=None, versammlung=None, sonderumlage=None, bk_mieterabrechnung=None,
+    eingabewerte=None, parameter=None, unterzeichner=None, briefbogen=None, schreiben_nummer='',
     ihr_zeichen='', ihr_schreiben_vom=None, heute=None,
 ) -> dict:
     """Baut das Kontext-Dict ``{gruppe: {name: wert}}`` für einen Anlass.
@@ -584,6 +619,7 @@ def baue_kontext(
     ``parameter`` = ``VorlagenVersion.parameter`` (z. B. ``{"frist_tage": 14}``).
     ``versammlung`` = ``Eigentuemerversammlung`` (Anlass ``etv_einladung``, Spec 9.4).
     ``sonderumlage`` = ``Sonderumlage`` (Anlass ``sonderumlage``); der Betrag kommt vom Anteil des Empfänger-EV.
+    ``bk_mieterabrechnung`` = ``MietBKMieterabrechnung`` (Anlass ``bk_abrechnung_mieter``, Gruppe ``bk``; Personenkonto und Bankkonto des Mieterobjekts).
     ``person=None`` ist nur für die neutrale EV-Einladung (ohne Empfänger) vorgesehen;
     die personenbezogenen Gruppen fehlen dann.
     Werte, die sich nicht ermitteln lassen, fehlen (siehe Modul-Docstring).
@@ -594,7 +630,7 @@ def baue_kontext(
     refs = _Refs(
         anlass=anlass, person=person, objekt=objekt, einheit=einheit, ev=ev,
         mahnung=mahnung, wechsel=eigentuemerwechsel, vorgang=vorgang, versammlung=versammlung,
-        sonderumlage=sonderumlage,
+        sonderumlage=sonderumlage, bk=bk_mieterabrechnung,
         eingabewerte=eingabewerte, parameter=parameter, unterzeichner=unterzeichner,
         briefbogen=briefbogen, schreiben_nummer=schreiben_nummer,
         ihr_zeichen=ihr_zeichen, ihr_schreiben_vom=ihr_schreiben_vom,

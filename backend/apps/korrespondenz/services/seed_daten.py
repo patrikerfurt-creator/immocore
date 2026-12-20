@@ -351,3 +351,70 @@ MIET_VORLAGEN = (
     MIET_MAHNUNG_STUFE_1,
     MIET_MAHNUNG_LETZTE,
 )
+
+
+# --- BK-Abrechnung Mieter (Stufe 6d-2; Anschreiben zur Betriebskostenabrechnung) --------------------------------------
+#
+# NICHT in ``VORLAGEN``: nur auf ausdrückliche Anweisung (``seed_korrespondenz --bk-vorlagen``). Entwurf (Version 1); Prüfung und Freigabe durch Patrik/[RA] stehen aus,
+# ohne freigegebene Version liefert ``versand-vorbereiten`` 400 "Vorlage fehlt". Das Anschreiben weist NIE Steuer aus (keine USt-Platzhalter, auch nicht bei steuerpflichtigen
+# Mietern; die BK-Abrechnung selbst hängt als PDF an) und nennt das Guthaben nie "Gutschrift". Zahlungsfrist relativ zum Zugang (kein festes Datum). Kanal: E-Mail nur mit
+# Zustimmung des Mieters (``kanal_service``), sonst Brief.
+
+_BK_EINLEITUNG = (
+    'anbei erhalten Sie die Abrechnung der Betriebskosten für den Zeitraum {{ bk.zeitraum_von | datum }} bis {{ bk.zeitraum_bis | datum }} '
+    'zu Ihrem Mietverhältnis {{ bk.vertragsnummer }} ({{ objekt.bezeichnung }}, {{ objekt.anschrift }}).'
+)
+_BK_KORREKTUR = (
+    'Diese Abrechnung ist eine Korrektur (Version {{ bk.version }}) unserer Abrechnung vom {{ bk.vorher_abrechnungsdatum | datum }}. '
+    'Sie ersetzt die frühere Abrechnung.'
+)
+_BK_NACHZAHLUNG = (
+    'Die Abrechnung ergibt eine Nachzahlung von <strong>{{ bk.betrag | euro }}</strong>. Bitte überweisen Sie den Betrag innerhalb von '
+    '{{ bk.faellig_tage }} Tagen nach Zugang dieser Abrechnung auf das folgende Konto: IBAN {{ bank.iban | iban }}, '
+    'Verwendungszweck: Betriebskostenabrechnung Vertrag {{ bk.vertragsnummer }}.'
+)
+_BK_NACHZAHLUNG_KORREKTUR = (
+    'Gegenüber unserer bisherigen Abrechnung ergibt sich eine zusätzliche Nachzahlung von <strong>{{ bk.betrag | euro }}</strong>. '
+    'Bitte überweisen Sie den Betrag innerhalb von {{ bk.faellig_tage }} Tagen nach Zugang dieser Abrechnung auf das folgende Konto: '
+    'IBAN {{ bank.iban | iban }}, Verwendungszweck: Betriebskostenabrechnung Vertrag {{ bk.vertragsnummer }}.'
+)
+_BK_GUTHABEN = (
+    'Die Abrechnung ergibt ein Guthaben von <strong>{{ bk.betrag | euro }}</strong> zu Ihren Gunsten. Wir haben es Ihrem Mieterkonto gutgeschrieben. '
+    'Über Auszahlung oder Verrechnung informieren wir Sie gesondert.'
+)
+_BK_GUTHABEN_KORREKTUR = (
+    'Gegenüber unserer bisherigen Abrechnung ergibt sich ein weiteres Guthaben von <strong>{{ bk.betrag | euro }}</strong> zu Ihren Gunsten. '
+    'Wir haben es Ihrem Mieterkonto gutgeschrieben. Über Auszahlung oder Verrechnung informieren wir Sie gesondert.'
+)
+_BK_AUSGEGLICHEN = 'Die Abrechnung ist ausgeglichen: Es ergibt sich weder eine Nachzahlung noch ein Guthaben.'
+_BK_ABSCHLUSS = (
+    'Die Einzelheiten der Berechnung entnehmen Sie bitte der Anlage. Die Belege zu den Betriebskosten können Sie nach Terminvereinbarung bei uns einsehen.'
+)
+
+BK_ABRECHNUNG_MIETER = dict(
+    code='bk_abrechnung_mieter',
+    bezeichnung='Anschreiben Betriebskostenabrechnung Mieter',
+    anlass='bk_abrechnung_mieter',
+    kanal_standard='email',
+    einzeln_bearbeitbar=True,
+    betreff='Betriebskostenabrechnung {{ bk.zeitraum_von | datum }} – {{ bk.zeitraum_bis | datum }} – Mietvertrag {{ bk.vertragsnummer }}',
+    email_begleittext='anbei erhalten Sie die Betriebskostenabrechnung als PDF.',
+    eingabefelder=[],
+    pflicht_platzhalter=['bk.betrag'],
+    parameter={},
+    inhalt=[
+        {'typ': 'text', 'inhalt': _BK_EINLEITUNG},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_korrektur', 'inhalt': _BK_KORREKTUR},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_nachzahlung and not bk.ist_korrektur', 'inhalt': _BK_NACHZAHLUNG},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_nachzahlung and bk.ist_korrektur', 'inhalt': _BK_NACHZAHLUNG_KORREKTUR},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_guthaben and not bk.ist_korrektur', 'inhalt': _BK_GUTHABEN},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_guthaben and bk.ist_korrektur', 'inhalt': _BK_GUTHABEN_KORREKTUR},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_ausgeglichen', 'inhalt': _BK_AUSGEGLICHEN},
+        {'typ': 'text', 'inhalt': _BK_ABSCHLUSS},
+        {'typ': 'text', 'inhalt': _RUECKFRAGEN},
+    ],
+)
+
+BK_VORLAGEN = (
+    BK_ABRECHNUNG_MIETER,
+)

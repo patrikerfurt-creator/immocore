@@ -30,6 +30,12 @@ GET    /bk/abrechnungen/<id>/pdf/                  Sammel-PDF aller Mieterabrech
 GET    /bk/abrechnungen/<id>/belegliste/           Belegliste (Herkunft der Kostenpositionen) als PDF-Download; in jedem Status
 POST   /bk/abrechnungen/<id>/pdf-erzeugen/         {mieterabrechnung_ids?} finale PDFs revisionssicher im DMS ablegen (idempotent; nur verbucht|versendet; 409 schalter_aus|ust_schalter_aus|status;
                                                    400 Hindernisse vermieter_steuerangaben_fehlen|bankkonto_fehlt|summe_inkonsistent|ust_bei_steuerfrei); Antwort = Detail der Abrechnung
+GET    /bk/abrechnungen/<id>/versandvorschau/      Versandvorschau (6d-2, nur lesend, immer erlaubt): je Mieter Kanal, Zustand bereit|vorbereitet|versendet|blockiert, Hindernisse (pdf_fehlt, vorlage_fehlt,
+                                                   status_nicht_versandfaehig), Warnungen (anschrift_pruefen_ehemaliger_mieter, mailversand_inaktiv, zugang_vor_frist_unsicher), Schalterstand (?kanal=brief)
+POST   /bk/abrechnungen/<id>/versand-vorbereiten/  {mieterabrechnung_ids?, kanal?='brief'} Anschreiben je Mieter anlegen und rendern (Status zur_pruefung); Antwort = Detail der Abrechnung
+                                                   (400 Hindernisse pdf_fehlt|Vorlage fehlt|Schreiben nicht erzeugbar, 409 schalter_aus|status|schreiben_offen)
+POST   /bk/abrechnungen/<id>/versenden/            {mieterabrechnung_ids?, kanal?='brief'} Anschreiben freigeben und Versand anstossen (202, Detail der Abrechnung; Mail per Celery, Brief ueber den Druckstapel;
+                                                   409 schalter_aus|status|schreiben_fehlt); versandweg/versendet_am setzt erst das tatsaechlich versendete Schreiben
 
 Fehler: 400 (Validierung; Hindernisse beim Berechnen mit ``hindernisse``-Liste), 404, 409 (aktive Abrechnung vorhanden, Abrechnung ab 'verbucht'
 gesperrt, falscher Status, veraltete Zahlen beim Pruefen; bei veralteten/nie ermittelten Kosten zusaetzlich ``code`` = kosten_veraltet|kosten_nicht_ermittelt). Berechtigung wie bei
@@ -53,11 +59,13 @@ from .models import MietBKAbrechnung, MietBKMieterabrechnung
 from .serializers_bk_abrechnung import (
     BKAbrechnungAnlegenSerializer, BKAbrechnungDetailSerializer, BKAbrechnungListeSerializer, BKAltsystemVorauszahlungSerializer,
     BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKPdfErzeugenSerializer, BKStornoSerializer, BKVerbuchenSerializer,
+    BKVersandSerializer,
 )
 from .services import bk_abrechnung_service as service
 from .services import bk_ausgabe_service as ausgabe
 from .services import bk_berechnung_service as berechnung
 from .services import bk_verbuchung_service as verbuchung
+from .services import bk_versand_service as versand
 from .services import bk_vorauszahlung_service as vorauszahlung
 from .views import _miet_fehlertext, _miet_uuid
 
@@ -83,7 +91,7 @@ def _abrechnungen():
         'kostenpositionen__kostenart', 'nutzungsabschnitte__einheit', 'nutzungsabschnitte__mietvertrag__mieter', 'ersetzt_durch',
         Prefetch('mieterabrechnungen', queryset=MietBKMieterabrechnung.objects.select_related(
             'abrechnung', 'sollstellung', 'gutschrift', 'dokument', 'mietvertrag__mieter', 'mietvertrag__einheit',
-        ).prefetch_related('positionen__kostenposition')),
+        ).prefetch_related('positionen__kostenposition', 'korrespondenz_schreiben')),
     )
 
 
@@ -303,6 +311,41 @@ class BKAbrechnungViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         except DjVE as exc:
             return _fehler(exc)
         return _detail(abrechnung)
+
+    @action(detail=True, methods=['get'], url_path='versandvorschau')
+    def versandvorschau(self, request, pk=None):
+        """Versandvorschau (nur lesend, in jedem Status und unabhaengig von den Schaltern). Query ``kanal`` (nur 'brief')."""
+        abrechnung = self.get_object()
+        try:
+            return Response(versand.versandvorschau(abrechnung, request.query_params.get('kanal') or None))
+        except DjVE as exc:
+            return _fehler(exc)
+
+    @action(detail=True, methods=['post'], url_path='versand-vorbereiten')
+    def versand_vorbereiten(self, request, pk=None):
+        """Legt je Mieterabrechnung das Anschreiben an (zur_pruefung). 400 mit Liste ``hindernisse``/Meldung, 409 mit ``code`` (schalter_aus, status, schreiben_offen)."""
+        abrechnung = self.get_object()
+        eingabe = BKVersandSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        d = eingabe.validated_data
+        try:
+            versand.bereite_versand_vor(abrechnung.pk, request.user, ids=d.get('mieterabrechnung_ids'), kanal=d.get('kanal'))
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung)
+
+    @action(detail=True, methods=['post'], url_path='versenden')
+    def versenden(self, request, pk=None):
+        """Gibt die vorbereiteten Anschreiben frei und stoesst den Versand an (202). 409 mit ``code`` (schalter_aus, status, schreiben_fehlt)."""
+        abrechnung = self.get_object()
+        eingabe = BKVersandSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        d = eingabe.validated_data
+        try:
+            versand.versende(abrechnung.pk, request.user, ids=d.get('mieterabrechnung_ids'), kanal=d.get('kanal'))
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung, status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=['post'], url_path='korrektur')
     def korrektur(self, request, pk=None):

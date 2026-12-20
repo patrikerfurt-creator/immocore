@@ -91,6 +91,7 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
     buchungsstatus = serializers.CharField(read_only=True)
     dokument = serializers.SerializerMethodField()
     rechnungsnummer = serializers.SerializerMethodField()
+    schreiben = serializers.SerializerMethodField()
 
     class Meta:
         model = MietBKMieterabrechnung
@@ -100,6 +101,7 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
             'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
             'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust', 'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto',
             'richtung', 'sollstellung', 'gutschrift', 'buchungsstatus', 'positionen', 'dokument', 'rechnungsnummer',
+            'versandweg', 'versendet_am', 'schreiben',
         ]
         read_only_fields = fields
 
@@ -107,6 +109,12 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
         """Das finale Abrechnungs-PDF im DMS (6d-1, nur lesend): ``{id, dateiname, sha256}`` oder None, solange es nicht erzeugt wurde."""
         d = obj.dokument if obj.dokument_id is not None else None
         return None if d is None else {'id': d.pk, 'dateiname': d.dateiname, 'sha256': d.sha256}
+
+    def get_schreiben(self, obj):
+        """Das juengste nicht verworfene Anschreiben (6d-2, nur lesend): ``{id, nummer, status, kanal}`` oder None."""
+        liste = [s for s in obj.korrespondenz_schreiben.all() if s.status != 'verworfen']
+        s = max(liste, key=lambda x: (x.erstellt_am, str(x.pk)), default=None)
+        return None if s is None else {'id': s.pk, 'nummer': s.nummer, 'status': s.status, 'kanal': s.kanal}
 
     def get_rechnungsnummer(self, obj):
         """``BK<Jahr>-<Vertragsnummer>-V<Version>`` - nur bei steuerpflichtigen Mieterabrechnungen, sonst None."""
@@ -136,12 +144,18 @@ class BKAbrechnungDetailSerializer(BKAbrechnungListeSerializer):
     warnungen = serializers.SerializerMethodField()
     berechenbar = serializers.SerializerMethodField()
     abstimmung = serializers.SerializerMethodField()
+    versandstand = serializers.SerializerMethodField()
 
     class Meta(BKAbrechnungListeSerializer.Meta):
         fields = BKAbrechnungListeSerializer.Meta.fields + [
-            'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise', 'abstimmung',
+            'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise', 'abstimmung', 'versandstand',
         ]
         read_only_fields = fields
+
+    def get_versandstand(self, obj):
+        """Zaehler ``{gesamt, mit_pdf, versendet}`` der Mieterabrechnungen dieser Version (6d-2)."""
+        zeilen = list(obj.mieterabrechnungen.all())
+        return {'gesamt': len(zeilen), 'mit_pdf': sum(1 for z in zeilen if z.dokument_id is not None), 'versendet': sum(1 for z in zeilen if z.versendet_am is not None)}
 
     def get_abstimmung(self, obj):
         """Abstimmung A-BK1/A-BK2 (nur Hinweise; leer, solange die Abrechnung nicht die aktive verbuchte Version ist)."""
@@ -216,3 +230,10 @@ class BKStornoSerializer(serializers.Serializer):
 class BKPdfErzeugenSerializer(serializers.Serializer):
     """Finale PDFs erzeugen: optional nur fuer die genannten Mieterabrechnungen (Default: alle der Abrechnung). Alle Fachregeln prueft der Service."""
     mieterabrechnung_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=False)
+
+
+class BKVersandSerializer(serializers.Serializer):
+    """Versand vorbereiten/versenden: optional nur fuer die genannten Mieterabrechnungen (Default: alle passenden) und optional ``kanal='brief'`` (E-Mail -> Brief erzwingen).
+    Alle Fachregeln prueft der Service."""
+    mieterabrechnung_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=False)
+    kanal = serializers.ChoiceField(choices=['brief'], required=False, allow_null=True)

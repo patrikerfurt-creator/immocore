@@ -24,6 +24,7 @@ ANLAESSE = (
     'eigentuemer_allgemein',
     'vorgang_antwort',
     'sonderumlage',
+    'bk_abrechnung_mieter',
 )
 
 _ALLE = ('empfaenger', 'objekt', 'einheit', 'schreiben', 'verwaltung', 'bank')
@@ -39,6 +40,8 @@ GRUPPEN_JE_ANLASS = {
     'eigentuemer_allgemein':      _ALLE + ('ev', 'eingabe'),
     'vorgang_antwort':            _ALLE + ('vorgang', 'eingabe'),
     'sonderumlage':               _ALLE + ('ev', 'sonderumlage', 'eingabe'),
+    # BK-Abrechnung Mieter (6d-2): Empfaenger ist ein Mieter - keine Eigentuemer-Gruppe 'ev'.
+    'bk_abrechnung_mieter':       _ALLE + ('bk', 'eingabe'),
 }
 
 
@@ -131,6 +134,19 @@ PLATZHALTER = (
     _p('mahnung', 'frist', 'Zahlungsfrist (Mahnlauf-Datum + Frist der Stufe, nächster Werktag)', 'datum', '2026-10-13'),
     _p('mahnung', 'zinssatz', 'Verzugszinssatz (Basiszinssatz + 5 Prozentpunkte)', 'text', '8,62 %'),
     _p('mahnung', 'basiszinssatz', 'Basiszinssatz', 'text', '3,62 %'),
+    # --- bk (nur Anlass bk_abrechnung_mieter; BEWUSST ohne Umsatzsteuer-Platzhalter: das Anschreiben weist nie Steuer aus, § 14c UStG) ---
+    _p('bk', 'zeitraum_von', 'Beginn des Abrechnungszeitraums', 'datum', '2027-01-01'),
+    _p('bk', 'zeitraum_bis', 'Ende des Abrechnungszeitraums', 'datum', '2027-12-31'),
+    _p('bk', 'abrechnungsdatum', 'Abrechnungsdatum dieser Version', 'datum', '2028-01-15'),
+    _p('bk', 'vertragsnummer', 'Mietvertragsnummer', 'text', 'MV-0001'),
+    _p('bk', 'version', 'Version der Abrechnung (1 = erste Abrechnung, ab 2 Korrektur)', 'zahl', 1),
+    _p('bk', 'ist_korrektur', 'Korrekturabrechnung (Version ab 2)', 'bool', False),
+    _p('bk', 'ist_nachzahlung', 'Ergebnis ist eine Nachzahlung (bei Korrektur: die Differenz)', 'bool', True),
+    _p('bk', 'ist_guthaben', 'Ergebnis ist ein Guthaben (bei Korrektur: die Differenz)', 'bool', False),
+    _p('bk', 'ist_ausgeglichen', 'Ergebnis ist ausgeglichen (Betrag 0)', 'bool', False),
+    _p('bk', 'betrag', 'Betrag des Ergebnisses ohne Vorzeichen (Erstabrechnung: Ergebnis, Korrektur: Differenz)', 'betrag', '180.00'),
+    _p('bk', 'faellig_tage', 'Zahlungsfrist in Tagen nach Zugang der Abrechnung', 'zahl', 30),
+    _p('bk', 'vorher_abrechnungsdatum', 'Abrechnungsdatum der ersten Abrechnung (nur bei Korrektur)', 'datum', '2028-01-15'),
     # --- vorgang ------------------------------------------------------
     _p('vorgang', 'nummer', 'Vorgangsnummer', 'text', 'V-2026-000042'),
     _p('vorgang', 'betreff', 'Betreff des Vorgangs', 'text', 'Schaden im Treppenhaus'),

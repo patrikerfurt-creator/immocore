@@ -10,6 +10,9 @@ Legt nur NEUE Datensätze an und ist idempotent:
 * Miet-Mahnvorlagen (``seed_daten.MIET_VORLAGEN``) - getrennt und nur auf Anweisung (``seede_miet_vorlagen``,
   ``seed_korrespondenz --miet-vorlagen``); gleiche Regeln wie die Mustervorlagen.
 
+* BK-Anschreiben (``seed_daten.BK_VORLAGEN``, Stufe 6d-2) - ebenfalls getrennt und nur auf Anweisung (``seede_bk_vorlagen``, ``seed_korrespondenz --bk-vorlagen``);
+  gleiche Regeln. NIE gegen eine echte Datenbank ausfuehren, ohne dass der Nutzer es angewiesen hat.
+
 Alle Vorlagen entstehen als Version 1 im Status ``entwurf``; es wird NIE freigegeben und
 NIE ``aktive_version`` gesetzt (juristische Prüfung durch Patrik steht aus).
 """
@@ -113,6 +116,11 @@ def lege_miet_vorlagen_an(ergebnis: SeedErgebnis) -> None:
     _lege_vorlagen_an(seed_daten.MIET_VORLAGEN, ergebnis)
 
 
+def lege_bk_vorlagen_an(ergebnis: SeedErgebnis) -> None:
+    """Das BK-Anschreiben (Entwurf) nur anlegen, wenn es den ``code`` global noch nicht gibt."""
+    _lege_vorlagen_an(seed_daten.BK_VORLAGEN, ergebnis)
+
+
 @transaction.atomic
 def seede(user) -> SeedErgebnis:
     """Führt den gesamten Seed aus. ``user`` = Uploader des Logo-Dokuments."""
@@ -127,4 +135,12 @@ def seede_miet_vorlagen() -> SeedErgebnis:
     """Legt NUR die Miet-Mahnvorlagen an (idempotent, additiv, Entwurf; nie freigegeben)."""
     ergebnis = SeedErgebnis()
     lege_miet_vorlagen_an(ergebnis)
+    return ergebnis
+
+
+@transaction.atomic
+def seede_bk_vorlagen() -> SeedErgebnis:
+    """Legt NUR das Anschreiben der BK-Abrechnung Mieter an (idempotent, additiv, Entwurf; nie freigegeben)."""
+    ergebnis = SeedErgebnis()
+    lege_bk_vorlagen_an(ergebnis)
     return ergebnis

@@ -6,6 +6,8 @@ der Platzhalter-Endpoint (Spec 4.3).
 """
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -62,6 +64,16 @@ def _kontext(anlass, s, **extra):
     if anlass == 'sonderumlage':
         refs['sonderumlage'] = _sonderumlage(s)
     refs.update(extra)
+    if anlass == 'bk_abrechnung_mieter':
+        # Stufe 6d-2: Mieterabrechnung als Attrappe (die echte Aufstellung samt Verbuchung prueft ``buchhaltung.tests.test_bk_versand``); Korrektur, damit alle bk.*-Namen befuellt sind.
+        refs['bk_mieterabrechnung'] = SimpleNamespace(
+            abrechnung=SimpleNamespace(
+                zeitraum_von=date(2027, 1, 1), zeitraum_bis=date(2027, 12, 31), abrechnungsdatum=date(2028, 2, 1), version=2, objekt=s.objekt),
+            mietvertrag=SimpleNamespace(vertragsnummer='MV-1'), personenkonto=s.konto, ergebnis_brutto=Decimal('357.00'), buchung_brutto=Decimal('119.00'),
+        )
+        erste = SimpleNamespace(abrechnungsdatum=date(2028, 1, 15))
+        with mock.patch('apps.buchhaltung.services.bk_ausgabe_service._erste_version', return_value=erste):
+            return kontext_service.baue_kontext(anlass, **refs)
     return kontext_service.baue_kontext(anlass, **refs)
 
 

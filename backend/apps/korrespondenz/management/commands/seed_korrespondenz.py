@@ -4,6 +4,7 @@ Idempotent und rein additiv - siehe ``services/seed_service.py``. Aufruf::
 
     python manage.py seed_korrespondenz [--user <username>]
     python manage.py seed_korrespondenz --miet-vorlagen      # zusätzlich die Miet-Mahnvorlagen (Entwurf)
+    python manage.py seed_korrespondenz --bk-vorlagen        # zusätzlich das Anschreiben zur BK-Abrechnung Mieter (Entwurf; Freigabe nur durch den Nutzer)
 
 Das Logo-``Dokument`` braucht einen Uploader (``hochgeladen_von`` ist Pflicht); Vorgabe ist
 der erste aktive Superuser.
@@ -37,6 +38,11 @@ class Command(BaseCommand):
             help='Zusätzlich die Miet-Mahnvorlagen (miet_mahnung_stufe_1, miet_mahnung_letzte) als Entwurf anlegen.',
         )
 
+        parser.add_argument(
+            '--bk-vorlagen', action='store_true',
+            help='Zusätzlich das Anschreiben zur BK-Abrechnung Mieter (bk_abrechnung_mieter) als Entwurf anlegen.',
+        )
+
     def handle(self, *args, **options):
         ergebnis = seed_service.seede(_finde_user(options['user']))
         if ergebnis.briefbogen_angelegt:
@@ -52,4 +58,10 @@ class Command(BaseCommand):
             for code in miet.vorlagen_angelegt:
                 self.stdout.write(f'Vorlage {code}: angelegt (Version 1, entwurf).')
             for code in miet.vorlagen_vorhanden:
+                self.stdout.write(f'Vorlage {code}: vorhanden, unverändert.')
+        if options['bk_vorlagen']:
+            bk = seed_service.seede_bk_vorlagen()
+            for code in bk.vorlagen_angelegt:
+                self.stdout.write(f'Vorlage {code}: angelegt (Version 1, entwurf).')
+            for code in bk.vorlagen_vorhanden:
                 self.stdout.write(f'Vorlage {code}: vorhanden, unverändert.')

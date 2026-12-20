@@ -164,6 +164,7 @@ def _baue_kontext(schreiben: Schreiben, briefbogen, heute: date) -> dict:
         mahnung=schreiben.mahnung, eigentuemerwechsel=schreiben.eigentuemerwechsel,
         vorgang=schreiben.vorgang, eingabewerte=schreiben.eingabewerte,
         sonderumlage=schreiben.serienlauf.sonderumlage if schreiben.serienlauf_id else None,
+        bk_mieterabrechnung=schreiben.bk_mieterabrechnung if schreiben.bk_mieterabrechnung_id else None,
         parameter=version.parameter, unterzeichner=schreiben.unterzeichner,
         briefbogen=briefbogen, schreiben_nummer=schreiben.nummer,
         ihr_zeichen=schreiben.ihr_zeichen, ihr_schreiben_vom=schreiben.ihr_schreiben_vom,
@@ -283,9 +284,12 @@ def _vermerke_vorgang(schreiben: Schreiben, typ: str, user, *, intern: bool) -> 
 def erstelle_aus_version(
     version, empfaenger, *, objekt=None, einheit=None, eigentumsverhaeltnis=None, vorgang=None,
     mahnung=None, eigentuemerwechsel=None, serienlauf=None, eingabewerte=None, kanal=None,
-    unterzeichner=None, ihr_zeichen='', ihr_schreiben_vom=None, user=None,
+    unterzeichner=None, ihr_zeichen='', ihr_schreiben_vom=None, user=None, bk_mieterabrechnung=None,
 ) -> Schreiben:
     """Legt ein Schreiben zu einer festen ``VorlagenVersion`` an und rendert es sofort.
+
+    ``bk_mieterabrechnung``: Anschreiben zur BK-Abrechnung eines Mieters (6d-2, ``bk_anbindung_service``); je Mieterabrechnung hoechstens ein
+    offenes Schreiben (Teil-Unique-Index, sonst ``IntegrityError``).
 
     Rückgabe: ``zur_pruefung`` bei Erfolg, sonst ``entwurf`` mit ``fehler``.
     """
@@ -305,7 +309,7 @@ def erstelle_aus_version(
         nummer=naechste_nummer(), vorlage_version=version, empfaenger=empfaenger,
         objekt=objekt, einheit=einheit, eigentumsverhaeltnis=eigentumsverhaeltnis,
         vorgang=vorgang, mahnung=mahnung, eigentuemerwechsel=eigentuemerwechsel,
-        serienlauf=serienlauf, unterzeichner=unterzeichner or user,
+        serienlauf=serienlauf, bk_mieterabrechnung=bk_mieterabrechnung, unterzeichner=unterzeichner or user,
         ihr_zeichen=ihr_zeichen or '', ihr_schreiben_vom=ihr_schreiben_vom,
         eingabewerte=eingabewerte or {}, kanal=entscheidung.kanal, status='entwurf',
         erstellt_von=user,
@@ -374,7 +378,7 @@ def passe_an(schreiben: Schreiben, inhalt: list) -> Schreiben:
 # --------------------------------------------------------------------------
 
 def _anlagen_fuer(schreiben: Schreiben):
-    """Anlagen-PDFs hinter dem Schreiben: eingefrorene Vorlagen-Anlagen, dann ggf. Kontoauszug (Mahnschreiben).
+    """Anlagen-PDFs hinter dem Schreiben: eingefrorene Vorlagen-Anlagen, dann ggf. Kontoauszug (Mahnschreiben) bzw. die BK-Abrechnung (6d-2).
 
     ``None`` ohne Anlagen. Wirft ``RenderFehler``, wenn eine Anlage nicht mehr verfügbar ist.
     """
@@ -382,6 +386,9 @@ def _anlagen_fuer(schreiben: Schreiben):
     if schreiben.mahnung_id:
         from . import mahn_anbindung_service  # lazy: mahn_anbindung_service importiert dieses Modul
         anlagen += mahn_anbindung_service.anlagen_fuer(schreiben) or []
+    if schreiben.bk_mieterabrechnung_id:
+        from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert dieses Modul
+        anlagen += bk_anbindung_service.anlagen_fuer(schreiben) or []
     return anlagen or None
 
 
@@ -484,6 +491,9 @@ def _schliesse_ab_wenn_fertig(schreiben: Schreiben, user) -> bool:
         return False
     _uebergang(schreiben, 'versendet', versendet_am=timezone.now(), fehler='')
     _vermerke_vorgang(schreiben, 'schreiben_versendet', user, intern=False)
+    if schreiben.bk_mieterabrechnung_id:
+        from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert dieses Modul
+        bk_anbindung_service.nach_versand(schreiben, user)           # Versand an der Mieterabrechnung vermerken, Faelligkeit verschieben
     return True
 
 
@@ -505,6 +515,9 @@ def versenden(schreiben: Schreiben, user=None, *, kanal: str = None) -> VersandE
     _erwarte_status(schreiben, ('freigegeben', 'versand_fehlgeschlagen'), 'versendet')
     if not schreiben.dokument_id:
         raise ValidationError(f'{schreiben.nummer} hat noch kein PDF.')
+    if schreiben.bk_mieterabrechnung_id:
+        from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert dieses Modul
+        bk_anbindung_service.pruefe_versand_erlaubt(schreiben)       # explizit im Pfad (kein Signal): storniert/ersetzt/ohne Dokument => kein Versand
 
     mahnstufe = schreiben.mahnung.mahnstufe if schreiben.mahnung_id else None
     entscheidung = kanal_service.kanal_aufloesen(
@@ -540,7 +553,9 @@ def bestaetige_druckstapel(stapel: Druckstapel, user) -> Druckstapel:
     stapel.bestaetigt_am = timezone.now()
     stapel.bestaetigt_von = user
     stapel.save(update_fields=['status', 'bestaetigt_am', 'bestaetigt_von'])
-    for schreiben in stapel.schreiben.select_for_update(of=('self',)).select_related('druckstapel'):
+    # Feste Sperrreihenfolge (Deadlock-Schutz): ein BK-Versand sperrt nach dem Schreiben das Objekt (Objekt -> Abrechnung ...), parallele Stapel
+    # duerfen die Zeilen daher nur in derselben Reihenfolge anfassen.
+    for schreiben in stapel.schreiben.select_for_update(of=('self',)).select_related('druckstapel').order_by('objekt_id', 'pk'):
         _schliesse_ab_wenn_fertig(schreiben, user)
     return stapel
 

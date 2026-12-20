@@ -70,6 +70,7 @@ class Vorlage(models.Model):
         ('eigentuemer_allgemein',      'Allgemeines Eigentümerschreiben'),
         ('vorgang_antwort',            'Vorgangsantwort'),
         ('sonderumlage',              'Sonderumlage'),
+        ('bk_abrechnung_mieter',       'Betriebskostenabrechnung Mieter'),
     ]
     KANAL_CHOICES = [
         ('brief',  'Brief'),
@@ -422,6 +423,11 @@ class Schreiben(models.Model):
         Serienlauf, on_delete=models.PROTECT,
         null=True, blank=True, related_name='schreiben',
     )
+    bk_mieterabrechnung = models.ForeignKey(
+        'buchhaltung.MietBKMieterabrechnung', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='korrespondenz_schreiben',
+        help_text='Anschreiben zur BK-Abrechnung eines Mieters (Stufe 6d-2); je Mieterabrechnung hoechstens ein offenes Schreiben.',
+    )
     unterzeichner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         null=True, blank=True, related_name='unterzeichnete_schreiben',
@@ -468,6 +474,21 @@ class Schreiben(models.Model):
                     | Q(mahnung__isnull=True, serienlauf__isnull=True)
                     | Q(eigentuemerwechsel__isnull=True, serienlauf__isnull=True)
                 ),
+            ),
+            # BK-Abrechnung Mieter (6d-2): Einzelschreiben - nie zugleich Mahnung, Eigentuemerwechsel oder Serienlauf.
+            models.CheckConstraint(
+                name='korr_schreiben_bk_allein',
+                condition=(
+                    Q(bk_mieterabrechnung__isnull=True)
+                    | Q(mahnung__isnull=True, eigentuemerwechsel__isnull=True, serienlauf__isnull=True)
+                ),
+            ),
+            # Je Mieterabrechnung hoechstens EIN offenes Schreiben (Zweitversand erst, wenn das alte versendet/verworfen ist).
+            models.UniqueConstraint(
+                fields=['bk_mieterabrechnung'],
+                condition=Q(bk_mieterabrechnung__isnull=False,
+                            status__in=['entwurf', 'zur_pruefung', 'freigegeben', 'versand_fehlgeschlagen']),
+                name='uniq_korr_schreiben_bk_offen',
             ),
         ]
 
