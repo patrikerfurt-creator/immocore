@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Sidebar, buchhaltungItems, menuepunktSichtbar, zahlungsverkehrItems } from './Sidebar'
+import { Sidebar, abrechnungWpItems, buchhaltungItems, menuepunktSichtbar, zahlungsverkehrItems } from './Sidebar'
 import client from '../api/client'
 import { VORSTEUER_AUFTEILUNG_PFAD } from '../pages/rechnungen/vorsteuerHilfen'
 
@@ -159,5 +159,33 @@ describe('Sidebar — Mietkautionen (Stufe 4f-8c)', () => {
     expect(menuepunktSichtbar(item!, 'WEG')).toBe(false)
     const andere = buchhaltungItems.find(i => i.to === '/buchhaltung/mietlauf')!
     expect(menuepunktSichtbar(andere, 'WEG')).toBe(true)
+  })
+})
+
+describe('Sidebar — BK-Abrechnung Mieter (Stufe 6e)', () => {
+  const item = abrechnungWpItems.find(i => i.to === '/abrechnung-wp/bk-mieter')
+
+  it('ist unter „Abrechnung & WP“ registriert, objektbezogen und nur für Mietobjekte', () => {
+    expect(item).toMatchObject({ label: 'BK-Abrechnung Mieter', objektAware: true, nurMietobjekt: true })
+  })
+
+  it('sichtbar bei ZH/SEV und ohne Objekt, ausgeblendet bei WEG; die WEG-Punkte bleiben sichtbar', () => {
+    expect(menuepunktSichtbar(item!, 'ZH')).toBe(true)
+    expect(menuepunktSichtbar(item!, 'SEV')).toBe(true)
+    expect(menuepunktSichtbar(item!, null)).toBe(true)
+    expect(menuepunktSichtbar(item!, 'WEG')).toBe(false)
+    for (const weg of abrechnungWpItems.filter(i => i !== item)) expect(menuepunktSichtbar(weg, 'ZH')).toBe(true)
+  })
+
+  it('erscheint im Menü mit Link auf der Seite selbst', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/abrechnung-wp/bk-mieter']}>
+          <Sidebar />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: /BK-Abrechnung Mieter/ })
+    expect(link).toHaveAttribute('href', '/abrechnung-wp/bk-mieter')
   })
 })

@@ -14,7 +14,10 @@ import { apiFehlerMit, kautionDetail, kautionZeile } from '../buchhaltung/mietKa
 
 vi.mock('../../api/mietvertraege', () => ({
   mietvertraegeApi: { create: vi.fn(), update: vi.fn(), warnungen: vi.fn() },
+  mietvertragPersonenApi: { liste: vi.fn().mockResolvedValue([]), anlegen: vi.fn(), loeschen: vi.fn() },
 }))
+// Betriebskosten-Abschnitt der Maske (Stufe 6e): Kostenarten für die Auswahl.
+vi.mock('../../api/mietBkStammdaten', () => ({ mietBkStammdatenApi: { kostenarten: vi.fn().mockResolvedValue([]) } }))
 vi.mock('../../api/personen', () => ({ personenApi: { list: vi.fn() } }))
 vi.mock('../../api/buchhaltung', () => ({ buchhaltungApi: { konten: vi.fn() } }))
 vi.mock('../../api/wirtschaftsjahre', () => ({ wirtschaftsjahreApi: { list: vi.fn() } }))

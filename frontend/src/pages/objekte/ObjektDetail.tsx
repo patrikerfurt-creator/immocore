@@ -1395,6 +1395,7 @@ export function ObjektDetail() {
           vertrag={mietvertragDialog.vertrag}
           objektUmsatzsteuerPflichtig={data.umsatzsteuer_pflichtig}
           einheitTyp={data.einheiten.find(e => e.id === mietvertragDialog.einheit.id)?.einheit_typ ?? null}
+          objektTyp={data.objekt_typ}
           onClose={() => setMietvertragDialog(null)}
         />
       )}

@@ -36,8 +36,11 @@ export const FELDER_FEHLERSCHLUESSEL = [
   'kaution', 'staffeln', 'kuendigungsverzicht_bis', 'umsatzsteuer_option', 'ust_satz',
 ] as const
 
-/** Feldschlüssel, die der Dialog zusätzlich selbst zeigt (Stufe 4d Schuldnertyp, Stufe 4f-9 Auto-Buchung-Ausschluss). */
-export const DIALOG_FEHLERSCHLUESSEL = ['schuldner_typ', 'autobuchung_ausgeschlossen', 'autobuchung_ausgeschlossen_grund'] as const
+/** Feldschlüssel, die der Dialog zusätzlich selbst zeigt (Stufe 4d Schuldnertyp, Stufe 4f-9 Auto-Buchung-Ausschluss, Stufe 6e Betriebskosten). */
+export const DIALOG_FEHLERSCHLUESSEL = [
+  'schuldner_typ', 'autobuchung_ausgeschlossen', 'autobuchung_ausgeschlossen_grund',
+  'mietverhaeltnis_art', 'bk_umlage_modell', 'bk_alle_betrkv', 'bk_kostenarten',
+] as const
 
 let zaehler = 0
 export function neuerStaffelKey(): string {

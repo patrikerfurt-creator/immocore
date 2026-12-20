@@ -1,12 +1,16 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   mietvertraegeApi, type Mietvertrag, type MietvertragPayload, type MietvertragStatus, type SchuldnerTyp,
 } from '../../api/mietvertraege'
+import { mietBkStammdatenApi } from '../../api/mietBkStammdaten'
 import { Button } from '../../components/ui/Button'
 import { MietvertragFelder } from './MietvertragFelder'
 import { MietKautionStammdaten, useHatMietKaution } from './MietKautionStammdaten'
 import { MietvertragAutobuchung } from './MietvertragAutobuchung'
+import { MietvertragBKFelder } from './MietvertragBKFelder'
+import { MietvertragPersonenzahl } from './MietvertragPersonenzahl'
+import { baueBkPayload, bkFelderAusVertrag, type MietvertragBKWerte } from './mietvertragBk'
 import { PersonAuswahl } from './PersonAuswahl'
 import { SchuldnerTypFeld, schuldnerTypVorschlag } from './SchuldnerTypFeld'
 import { fehlerTexte } from './mietvertragFormular'
@@ -23,6 +27,8 @@ interface Props {
   objektUmsatzsteuerPflichtig: boolean
   /** Einheitentyp (z. B. „Gewerbe“) für den Vorschlag des Schuldnertyps; ohne Angabe kein Vorschlag. */
   einheitTyp?: string | null
+  /** Objekttyp (ZH/SEV/WEG): der Abschnitt „Betriebskosten“ erscheint bei ZH/SEV; ohne Angabe wird er (wie bisher bei unbekanntem Typ) gezeigt. */
+  objektTyp?: string | null
   /** Gesetzt = Bearbeiten, sonst Anlegen. */
   vertrag?: Mietvertrag | null
   onClose: () => void
@@ -39,7 +45,7 @@ function antwortDaten(e: unknown): unknown {
 }
 
 export function MietvertragDialog({
-  einheit, objektUmsatzsteuerPflichtig, einheitTyp = null, vertrag = null, onClose, onGespeichert,
+  einheit, objektUmsatzsteuerPflichtig, einheitTyp = null, objektTyp = null, vertrag = null, onClose, onGespeichert,
 }: Props) {
   const qc = useQueryClient()
   const bearbeiten = vertrag !== null
@@ -62,6 +68,15 @@ export function MietvertragDialog({
   )
   // Stufe 4f-9: Opt-out von der Auto-Buchung (Grund ist im Formular Pflicht).
   const [ausschluss, setAusschluss] = useState(() => ausschlussAusVertrag(vertrag))
+  // Betriebskosten (Phase 6a/6e): Art nur per Klick (artGeklickt), Umlagemodell, vereinbarte Kostenarten.
+  const [bk, setBk] = useState<MietvertragBKWerte>(() => bkFelderAusVertrag(vertrag))
+  const zeigeBk = !objektTyp || objektTyp === 'ZH' || objektTyp === 'SEV'
+  const kostenartenQuery = useQuery({
+    queryKey: ['miet-bk', 'kostenarten'],
+    queryFn: () => mietBkStammdatenApi.kostenarten(true),
+    staleTime: 10 * 60_000,
+    enabled: zeigeBk,
+  })
   const [feldFehler, setFeldFehler] = useState<Record<string, unknown>>({})
   const [kopfFehler, setKopfFehler] = useState<string[]>([])
   const [gespeichert, setGespeichert] = useState<Mietvertrag | null>(null)
@@ -72,6 +87,7 @@ export function MietvertragDialog({
     onSuccess: (neu) => {
       qc.invalidateQueries({ queryKey: ['mietvertraege'] })
       qc.invalidateQueries({ queryKey: ['personenkonten-saldo'] })
+      qc.invalidateQueries({ queryKey: ['miet-bk'] })
       onGespeichert?.(neu)
       if (neu.warnungen.length > 0) setGespeichert(neu)
       else onClose()
@@ -106,6 +122,8 @@ export function MietvertragDialog({
       payload.schuldner_typ = schuldnerTyp || null
     }
     Object.assign(payload, baueAusschlussPayload(ausschluss, vertrag))
+    // `mietverhaeltnis_art` nur nach ausdrücklichem Klick (siehe baueBkPayload); nie stillschweigend.
+    if (zeigeBk) Object.assign(payload, baueBkPayload(bk, vertrag))
     mutation.mutate(payload)
   }
 
@@ -194,6 +212,14 @@ export function MietvertragDialog({
 
               <SchuldnerTypFeld value={schuldnerTyp} onChange={setSchuldnerTyp} vorschlag={vorschlag}
                 fehler={fehlerTexte(feldFehler.schuldner_typ)} />
+
+              {zeigeBk && (
+                <>
+                  <MietvertragBKFelder value={bk} onChange={setBk} vertrag={vertrag} kostenarten={kostenartenQuery.data ?? []}
+                    fehler={feldFehler} />
+                  {bearbeiten && vertrag && <MietvertragPersonenzahl vertragId={vertrag.id} />}
+                </>
+              )}
 
               <MietvertragAutobuchung value={ausschluss} onChange={setAusschluss}
                 fehler={[...fehlerTexte(feldFehler.autobuchung_ausgeschlossen), ...fehlerTexte(feldFehler.autobuchung_ausgeschlossen_grund)]} />

@@ -55,10 +55,11 @@ export const zahlungsverkehrItems: NavItemDef[] = [
   { to: '/zahlungsverkehr/zahlungen',   label: 'Zahlungen',      icon: '💸', objektAware: true },
 ]
 
-const abrechnungWpItems: NavItemDef[] = [
+export const abrechnungWpItems: NavItemDef[] = [
   { to: '/abrechnung-wp/wirtschaftsplan', label: 'Wirtschaftsplan', icon: '📋', objektAware: true },
   { to: '/abrechnung-wp/jahresabrechnung', label: 'Jahresabrechnung', icon: '🧾', objektAware: true },
   { to: '/abrechnung-wp/sonderumlage', label: 'Sonderumlage', icon: '💶', objektAware: true },
+  { to: '/abrechnung-wp/bk-mieter', label: 'BK-Abrechnung Mieter', icon: '🧮', objektAware: true, nurMietobjekt: true },
 ]
 
 const korrespondenzItems: NavItemDef[] = [
@@ -330,7 +331,7 @@ export function Sidebar() {
           </button>
           {abrechnungWpOpen && (
             <div>
-              {abrechnungWpItems.map(item => (
+              {abrechnungWpItems.filter(item => menuepunktSichtbar(item, selectedTyp)).map(item => (
                 <SidebarLink key={item.to} item={item} selectedId={selectedId} indent />
               ))}
             </div>

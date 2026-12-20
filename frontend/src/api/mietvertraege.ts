@@ -18,6 +18,10 @@ export interface Mietstaffel {
 
 export type SchuldnerTyp = 'verbraucher' | 'unternehmer'
 
+/** Betriebskosten Phase 6a: Wohnraum oder Gewerbe ('' = noch nicht bestätigt). */
+export type MietverhaeltnisArt = '' | 'wohnraum' | 'gewerbe'
+export type BKUmlageModell = 'abrechnung' | 'pauschale' | 'keine'
+
 export interface Mietvertrag {
   id: string
   einheit: string
@@ -39,6 +43,15 @@ export interface Mietvertrag {
   /** Stufe 4f-9: Opt-out von der Auto-Buchung Mieterzahlungen (Grund nur bei Ausschluss). Optional für ältere Antworten/Mocks. */
   autobuchung_ausgeschlossen?: boolean
   autobuchung_ausgeschlossen_grund?: string
+  /** Betriebskosten (Phase 6a): Art wird nur per ausdrücklicher Bestätigung gesetzt; Vorschlag kommt aus dem Einheitentyp. Optional für ältere Antworten/Mocks. */
+  mietverhaeltnis_art?: MietverhaeltnisArt
+  mietverhaeltnis_art_bestaetigt_am?: string | null
+  mietverhaeltnis_art_bestaetigt_von?: number | null
+  mietverhaeltnis_art_vorschlag?: MietverhaeltnisArt
+  bk_umlage_modell?: BKUmlageModell
+  bk_alle_betrkv?: boolean
+  /** IDs der vereinbarten BK-Kostenarten (Zusatzarten zu „alle nach BetrKV“ bzw. Einzelauswahl). */
+  bk_kostenarten?: string[]
   staffeln: Mietstaffel[]
   /** Read-only, nicht blockierend. */
   warnungen: string[]
@@ -89,6 +102,14 @@ export interface MietvertragPayload extends MietvertragFelderPayload {
   /** Stufe 4f-9: nur senden, wenn geändert (Anlegen: nur bei Ausschluss). Bei Ausschluss ist der Grund Pflicht (Formular). */
   autobuchung_ausgeschlossen?: boolean
   autobuchung_ausgeschlossen_grund?: string
+  /**
+   * Betriebskosten: `mietverhaeltnis_art` NUR senden, wenn der Nutzer ausdrücklich „Wohnraum bestätigen“ bzw. „Gewerbe bestätigen“
+   * geklickt hat (das Backend setzt die Bestätigung serverseitig, sobald das Feld im Payload steht).
+   */
+  mietverhaeltnis_art?: Exclude<MietverhaeltnisArt, ''>
+  bk_umlage_modell?: BKUmlageModell
+  bk_alle_betrkv?: boolean
+  bk_kostenarten?: string[]
 }
 
 export interface MietvertragWarnungenPayload {
@@ -113,4 +134,21 @@ export const mietvertraegeApi = {
   /** Zustandslose Live-Warnungen (schreibt nichts). */
   warnungen: (data: MietvertragWarnungenPayload) =>
     client.post<{ warnungen: string[] }>('/mietvertraege/warnungen/', data).then(r => r.data),
+}
+
+/** Eintrag der Personenzahl-Historie eines Mietvertrags (Personenschlüssel der BK-Abrechnung). */
+export interface MietvertragPersonenEintrag {
+  id: string
+  vertrag: string
+  gueltig_ab: string
+  anzahl: number
+}
+
+/** Das ViewSet kennt nur Liste (`?mietvertrag=`), Anlegen und Löschen (400 bei Sperre durch eine BK-Abrechnung oder doppeltes Datum). */
+export const mietvertragPersonenApi = {
+  liste: (vertragId: string) =>
+    client.get<MietvertragPersonenEintrag[]>('/mietvertrag-personen/', { params: { mietvertrag: vertragId } }).then(r => r.data),
+  anlegen: (d: { vertrag: string; gueltig_ab: string; anzahl: number }) =>
+    client.post<MietvertragPersonenEintrag>('/mietvertrag-personen/', d).then(r => r.data),
+  loeschen: (id: string) => client.delete(`/mietvertrag-personen/${id}/`),
 }

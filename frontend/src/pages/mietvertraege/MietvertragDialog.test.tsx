@@ -8,7 +8,10 @@ import { personenApi } from '../../api/personen'
 
 vi.mock('../../api/mietvertraege', () => ({
   mietvertraegeApi: { create: vi.fn(), update: vi.fn(), warnungen: vi.fn() },
+  mietvertragPersonenApi: { liste: vi.fn().mockResolvedValue([]), anlegen: vi.fn(), loeschen: vi.fn() },
 }))
+// Betriebskosten-Abschnitt der Maske (Stufe 6e): Kostenarten für die Auswahl.
+vi.mock('../../api/mietBkStammdaten', () => ({ mietBkStammdatenApi: { kostenarten: vi.fn().mockResolvedValue([]) } }))
 vi.mock('../../api/personen', () => ({
   personenApi: { list: vi.fn() },
 }))
@@ -267,5 +270,73 @@ describe('MietvertragDialog — Schuldnertyp (Stufe 4d)', () => {
     await user.selectOptions(screen.getByLabelText('Schuldnertyp (Mahnwesen)'), 'unternehmer')
     await user.click(screen.getByRole('button', { name: 'Speichern' }))
     expect(await screen.findByText('„x“ ist keine gültige Auswahl.')).toBeInTheDocument()
+  })
+})
+
+describe('MietvertragDialog — Betriebskosten, Wohnraum/Gewerbe nur per Klick (Stufe 6e, Auflage aus 6a)', () => {
+  const unbestaetigt = () => gespeichert({
+    mietverhaeltnis_art: 'wohnraum', mietverhaeltnis_art_bestaetigt_am: null, mietverhaeltnis_art_vorschlag: 'wohnraum',
+    bk_umlage_modell: 'abrechnung',
+  })
+
+  it('PFLICHT: Speichern eines unbestätigten Vertrags ohne Klick sendet kein mietverhaeltnis_art', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(unbestaetigt())
+    renderDialog({ vertrag: unbestaetigt(), objektTyp: 'ZH' })
+    expect(screen.getByTestId('bk-art-unbestaetigt')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('mietverhaeltnis_art')
+  })
+
+  it('PFLICHT: nach Klick auf „Gewerbe bestätigen“ ist mietverhaeltnis_art im Payload', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(unbestaetigt())
+    renderDialog({ vertrag: unbestaetigt(), objektTyp: 'SEV' })
+    await user.click(screen.getByRole('button', { name: 'Gewerbe bestätigen' }))
+    expect(screen.getByTestId('bk-art-geklickt')).toHaveTextContent('Wird beim Speichern bestätigt: Gewerbe')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).toMatchObject({ mietverhaeltnis_art: 'gewerbe' })
+  })
+
+  it('Rückgängig nimmt den Klick zurück: wieder kein mietverhaeltnis_art', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockResolvedValue(unbestaetigt())
+    renderDialog({ vertrag: unbestaetigt(), objektTyp: 'ZH' })
+    await user.click(screen.getByRole('button', { name: 'Wohnraum bestätigen' }))
+    await user.click(screen.getByRole('button', { name: 'Rückgängig' }))
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1))
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('mietverhaeltnis_art')
+  })
+
+  it('Anlegen ohne Klick sendet keinerlei Betriebskostenfelder', async () => {
+    const user = userEvent.setup()
+    mockCreate.mockResolvedValue(gespeichert())
+    renderDialog({ objektTyp: 'ZH' })
+    await mieterWaehlen(user)
+    fireEvent.change(screen.getByLabelText('Beginn *'), { target: { value: '2025-01-01' } })
+    await user.type(screen.getByLabelText('Kaltmiete (Anfangsmiete) *'), '500')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
+    const payload = mockCreate.mock.calls[0][0]
+    expect(payload).not.toHaveProperty('mietverhaeltnis_art')
+    expect(payload).not.toHaveProperty('bk_umlage_modell')
+    expect(payload).not.toHaveProperty('bk_kostenarten')
+  })
+
+  it('Backend-Sperrtext zu den Kostenarten erscheint am Feld', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockRejectedValue({ response: { status: 400, data: { bk_umlage_modell: ['Der Vertrag ist in einer Abrechnung enthalten.'] } } })
+    renderDialog({ vertrag: unbestaetigt(), objektTyp: 'ZH' })
+    await user.selectOptions(screen.getByLabelText('Betriebskosten: Umlagemodell'), 'pauschale')
+    await user.click(screen.getByRole('button', { name: 'Speichern' }))
+    expect(await screen.findByTestId('bk-fehler-umlage')).toHaveTextContent('in einer Abrechnung enthalten')
+  })
+
+  it('WEG-Objekt: kein Betriebskosten-Abschnitt', () => {
+    renderDialog({ vertrag: unbestaetigt(), objektTyp: 'WEG' })
+    expect(screen.queryByTestId('bk-felder')).not.toBeInTheDocument()
   })
 })
