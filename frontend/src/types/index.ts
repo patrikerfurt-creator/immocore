@@ -433,6 +433,10 @@ export interface KontoauszugPosition {
   zahlung_id?: string
   guthaben?: number | null
   betrag_zugeordnet?: number | null
+  /** Nur Zahlungszeilen von Mieterkonten: bereits an den Mieter ausgezahlter Teil (Guthaben-Auszahlung). */
+  betrag_ausgezahlt?: number | null
+  /** Nur Zeilen „Guthaben-Auszahlung“ von Mieterkonten (typ 'buchung', Soll = Betrag): ID der Auszahlung; storniert = sichtbar ohne Saldowirkung. */
+  auszahlung_id?: string
   /** Nur Zahlungszeilen von Mieterkonten: Herkunft der Zahlung ('bk_erstattung' = Gutschrift aus der BK-Abrechnung) und ggf. der Lastschriftlauf. */
   quelle?: 'manuell' | 'ebanking' | 'lastschrift' | 'bk_erstattung'
   lastschrift_lauf_id?: string | null

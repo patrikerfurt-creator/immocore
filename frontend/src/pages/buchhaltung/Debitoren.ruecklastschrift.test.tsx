@@ -20,6 +20,9 @@ vi.mock('../../api/buchhaltung', () => ({
   buchhaltungApi: { personenkontenMitSaldo: vi.fn(), kontoauszug: vi.fn(), konten: vi.fn() },
 }))
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
+vi.mock('../../api/mietGuthabenAuszahlung', () => ({
+  mietGuthabenAuszahlungApi: { abstimmung: vi.fn().mockResolvedValue({ objekt_id: 'o1', abstimmung: [] }), liste: vi.fn() },
+}))
 vi.mock('../../api/wirtschaftsjahre', () => ({ wirtschaftsjahreApi: { list: vi.fn() } }))
 vi.mock('../../api/mietSollstellung', () => ({ mietSollstellungApi: { sollstellungen: vi.fn().mockResolvedValue([]) } }))
 vi.mock('../../api/mietZahlung', () => ({

@@ -22,6 +22,12 @@ import {
   MIETERKONTO_HINWEIS, filtereDebitoren, istMieterkonto, zahlungStornoSperre,
   type DebitorenartFilter, type MieterUstFilter,
 } from './mieterkonto'
+import { GuthabenAuszahlungDialog } from './miet/GuthabenAuszahlungDialog'
+import { GuthabenAuszahlungStornoDialog } from './miet/GuthabenAuszahlungStornoDialog'
+import { GuthabenAuszahlungAbstimmung, useGuthabenAuszahlungen } from './miet/GuthabenAuszahlungMieterkonto'
+import {
+  STORNO_ERST_AUSZAHLUNG, ausgezahltText, istAuszahlungsZeile, kannGuthabenAuszahlen, summeGuthaben,
+} from './miet/guthabenAuszahlung'
 import type { PersonenkontoSaldo, KontoauszugPosition, SEPAMandat } from '../../types'
 
 const EUR = (v: number | null | undefined) =>
@@ -372,6 +378,13 @@ type ZahlungsDialog =
   | { art: 'verrechnen'; pos: KontoauszugPosition }
   | { art: 'ruecklastschrift'; pos: KontoauszugPosition }
   | { art: 'ruecklastschrift-gebuehr'; pos: KontoauszugPosition }
+  | { art: 'guthaben-auszahlen' }
+  | { art: 'auszahlung-stornieren'; pos: KontoauszugPosition }
+
+/** Grund, warum die Zahlungszeile nicht einzeln storniert werden kann: BK-Gutschrift (nur über die Abrechnung) oder schon ausgezahlt (erst die Auszahlung stornieren). */
+function stornoSperre(pos: KontoauszugPosition): string | null {
+  return zahlungStornoSperre(pos.quelle) ?? ((pos.betrag_ausgezahlt ?? 0) > 0 ? STORNO_ERST_AUSZAHLUNG : null)
+}
 
 /** Zurückgegebene Lastschrift-Zahlung (nur dafür ist die Gebührenweiterbelastung möglich). */
 function istRueckgabeLastschrift(pos: KontoauszugPosition): boolean {
@@ -408,6 +421,11 @@ export function KontoauszugView({
     queryFn: () => buchhaltungApi.kontoauszug(konto.id, wjId ? { wirtschaftsjahr: wjId } : {}),
   })
 
+  // Guthaben-Auszahlungen: Liste (für Storno-Dialog und Schalterstand) nur laden, wenn das Konto Auszahlungszeilen hat.
+  const hatAuszahlung = (data?.positionen ?? []).some(p => istAuszahlungsZeile(p))
+  const auszahlungen = useGuthabenAuszahlungen(konto.id, mieterkonto && hatAuszahlung).data
+  const guthabenGesamt = summeGuthaben(data?.positionen)
+
   // Zurückgegebene Lastschriften: ist die Bankgebühr schon weiterbelastet? (Sollstellung 'ruecklastschriftgebuehr' mit
   // Bezug zur Zahlung.) Nur geladen, wenn es solche Zeilen gibt; ohne Ergebnis bleibt die Aktion sichtbar (das Backend lehnt Dubletten ab).
   const hatRueckgabe = (data?.positionen ?? []).some(p => istRueckgabeLastschrift(p))
@@ -431,6 +449,15 @@ export function KontoauszugView({
           {mieterkonto && (
             <Button size="sm" onClick={() => setZahlungsDialog({ art: 'erfassen' })}>
               Zahlung erfassen
+            </Button>
+          )}
+          {mieterkonto && kannGuthabenAuszahlen(data?.positionen) && (
+            <Button
+              variant="secondary" size="sm" data-testid="guthaben-auszahlen"
+              title={`Guthaben ${EUR(guthabenGesamt)} an den Mieter auszahlen (dokumentiert eine bereits ausgeführte Überweisung)`}
+              onClick={() => setZahlungsDialog({ art: 'guthaben-auszahlen' })}
+            >
+              Guthaben auszahlen
             </Button>
           )}
           {mieterkonto && <SaldovortragAktion konto={konto} />}
@@ -486,6 +513,15 @@ export function KontoauszugView({
           onClose={() => setZahlungsDialog(null)}
         />
       )}
+      {mieterkonto && zahlungsDialog?.art === 'guthaben-auszahlen' && (
+        <GuthabenAuszahlungDialog konto={konto} objektId={objektId} guthaben={guthabenGesamt} onClose={() => setZahlungsDialog(null)} />
+      )}
+      {mieterkonto && zahlungsDialog?.art === 'auszahlung-stornieren' && zahlungsDialog.pos.auszahlung_id && (() => {
+        const a = auszahlungen?.auszahlungen.find(x => x.id === zahlungsDialog.pos.auszahlung_id)
+        return a ? (
+          <GuthabenAuszahlungStornoDialog auszahlung={a} schalter={auszahlungen?.schalter} objektId={objektId} onClose={() => setZahlungsDialog(null)} />
+        ) : null
+      })()}
       {mieterkonto && zahlungsDialog?.art === 'verrechnen' && zahlungsDialog.pos.zahlung_id && (
         <GuthabenVerrechnenDialog
           zahlungId={zahlungsDialog.pos.zahlung_id}
@@ -531,6 +567,8 @@ export function KontoauszugView({
       {mieterkonto && <SaldovortragBox konto={konto} />}
 
       {mieterkonto && <MietKautionKarte konto={konto} />}
+
+      {mieterkonto && <GuthabenAuszahlungAbstimmung objektId={objektId} />}
 
       {mieterkonto && <MieterMahnhistorie konto={konto} />}
 
@@ -610,6 +648,22 @@ export function KontoauszugView({
                             Guthaben {EUR(pos.guthaben)}
                           </span>
                         )}
+                        {mieterkonto && ausgezahltText(pos) && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-100 text-sky-700"
+                            title="Bereits an den Mieter ausgezahlt (Guthaben-Auszahlung)" data-testid="ausgezahlt-badge"
+                          >
+                            {ausgezahltText(pos)}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {mieterkonto && istAuszahlungsZeile(pos) && (
+                      <span
+                        className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-100 text-sky-700 no-underline"
+                        title="Guthaben-Auszahlung an den Mieter (Soll: baut das Guthaben ab)" data-testid="auszahlung-badge"
+                      >
+                        Guthaben-Auszahlung
                       </span>
                     )}
                     {pos.storniert && !pos.zahlung_id && (
@@ -652,6 +706,15 @@ export function KontoauszugView({
                   </td>
                   {mieterkonto && (
                     <td className="px-4 py-2.5 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      {istAuszahlungsZeile(pos) && !pos.storniert && (
+                        <button
+                          type="button"
+                          className="text-xs text-red-600 hover:underline"
+                          onClick={() => setZahlungsDialog({ art: 'auszahlung-stornieren', pos })}
+                        >
+                          Auszahlung stornieren
+                        </button>
+                      )}
                       {istRueckgabeLastschrift(pos) && (
                         weiterbelastet?.has(pos.zahlung_id as string) ? (
                           <span
@@ -672,13 +735,13 @@ export function KontoauszugView({
                       )}
                       {pos.zahlung_id && !pos.storniert && (
                         <span className="inline-flex gap-1">
-                          {zahlungStornoSperre(pos.quelle) ? (
+                          {stornoSperre(pos) ? (
                             <button
                               type="button"
                               className="text-xs text-gray-400 cursor-not-allowed"
                               disabled
-                              title={zahlungStornoSperre(pos.quelle) ?? undefined}
-                              data-testid="storno-gesperrt-bk"
+                              title={stornoSperre(pos) ?? undefined}
+                              data-testid={zahlungStornoSperre(pos.quelle) ? 'storno-gesperrt-bk' : 'storno-gesperrt-auszahlung'}
                             >
                               Stornieren
                             </button>

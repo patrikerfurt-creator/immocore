@@ -39,6 +39,8 @@ export interface MietZahlung {
   zahlungsdatum: string
   betrag: string
   betrag_zugeordnet: string
+  /** An den Mieter ausgezahlter Teil (Guthaben-Auszahlung); `guthaben` = Betrag − zugeordnet − ausgezahlt. Optional für ältere Antworten/Mocks. */
+  betrag_ausgezahlt?: string
   guthaben: string
   quelle: MietZahlungQuelle
   status: MietZahlungStatus

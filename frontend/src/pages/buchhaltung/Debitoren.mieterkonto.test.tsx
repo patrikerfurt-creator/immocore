@@ -22,6 +22,9 @@ vi.mock('../../api/buchhaltung', () => ({
   },
 }))
 vi.mock('../../api/personen', () => ({ personenApi: {} }))
+vi.mock('../../api/mietGuthabenAuszahlung', () => ({
+  mietGuthabenAuszahlungApi: { abstimmung: vi.fn().mockResolvedValue({ objekt_id: 'o1', abstimmung: [] }), liste: vi.fn() },
+}))
 vi.mock('../../api/mietZahlung', () => ({ mietZahlungApi: {} }))
 vi.mock('../../api/mietMahnwesen', () => ({
   mietMahnwesenApi: {

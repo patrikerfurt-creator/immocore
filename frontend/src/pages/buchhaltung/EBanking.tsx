@@ -15,6 +15,7 @@ import { istMieterkonto } from './mieterkonto'
 import { invalidiereMietZahlung } from './MietZahlungDialoge'
 import { MieterVorschlagBox } from './MieterVorschlagBox'
 import { EBankingMietKaution } from './EBankingMietKaution'
+import { EBankingGuthabenAuszahlung } from './miet/GuthabenAuszahlungEBanking'
 import type { EBankingKautionBody } from './mietKaution'
 import { MietRuecklastschriftHinweise } from './MietRuecklastschriftHinweise'
 import { AutobuchungUmsatzHinweis, AutobuchungZaehlerBanner } from './EBankingAutobuchung'
@@ -604,6 +605,11 @@ export function DetailSlideOver({
                 </label>
               )}
             </section>
+          )}
+
+          {/* Guthaben-Auszahlung an Mieter (nur ZH/SEV, nur Ausgänge): eigener Weg mit eigenem Endpunkt */}
+          {kannBearbeiten && istMietobjekt && !istZugang && (
+            <EBankingGuthabenAuszahlung buchung={buchung} objektId={objektId} onSaved={onSaved} />
           )}
 
           {/* Verbucht-Info */}
