@@ -15,6 +15,7 @@ from .services import bk_abrechnung_service as service
 from .services import bk_abstimmung_service as abstimmung
 from .services import bk_ausgabe_service as ausgabe
 from .services import bk_berechnung_service as berechnung
+from .services import bk_versand_service as versand
 
 
 class BKKostenpositionSerializer(serializers.ModelSerializer):
@@ -92,6 +93,8 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
     dokument = serializers.SerializerMethodField()
     rechnungsnummer = serializers.SerializerMethodField()
     schreiben = serializers.SerializerMethodField()
+    zugang_vorschlag = serializers.SerializerMethodField()
+    fristampel = serializers.SerializerMethodField()
 
     class Meta:
         model = MietBKMieterabrechnung
@@ -101,9 +104,17 @@ class BKMieterabrechnungSerializer(serializers.ModelSerializer):
             'vz_bezahlt', 'vz_offen', 'vz_altsystem_netto', 'vz_altsystem_ust', 'vz_altsystem_begruendung', 'ergebnis_netto', 'ergebnis_ust',
             'ergebnis_brutto', 'vorher_verbucht_netto', 'vorher_verbucht_ust', 'vorher_verbucht_brutto', 'buchung_netto', 'buchung_ust', 'buchung_brutto',
             'richtung', 'sollstellung', 'gutschrift', 'buchungsstatus', 'positionen', 'dokument', 'rechnungsnummer',
-            'versandweg', 'versendet_am', 'schreiben',
+            'versandweg', 'versendet_am', 'schreiben', 'zugang_am', 'zugang_art', 'zugang_nachweis', 'zugang_erfasst_am', 'zugang_vorschlag', 'fristampel',
         ]
         read_only_fields = fields
+
+    def get_zugang_vorschlag(self, obj):
+        """Vermuteter Zugang (6d-3, nur lesend; wird nie automatisch gesetzt): ``{zugang_am, zugang_art, versandtag, puffer_tage, uebernehmbar}`` oder None."""
+        return versand.zugang_vorschlag(obj)
+
+    def get_fristampel(self, obj):
+        """Ampel der Abrechnungsfrist (6d-3, nur lesend): ``{zustand, code, text, frist_bis, tage_bis_frist, zugang_am}``."""
+        return versand.fristampel(obj)
 
     def get_dokument(self, obj):
         """Das finale Abrechnungs-PDF im DMS (6d-1, nur lesend): ``{id, dateiname, sha256}`` oder None, solange es nicht erzeugt wurde."""
@@ -145,17 +156,22 @@ class BKAbrechnungDetailSerializer(BKAbrechnungListeSerializer):
     berechenbar = serializers.SerializerMethodField()
     abstimmung = serializers.SerializerMethodField()
     versandstand = serializers.SerializerMethodField()
+    fristampel = serializers.SerializerMethodField()
 
     class Meta(BKAbrechnungListeSerializer.Meta):
         fields = BKAbrechnungListeSerializer.Meta.fields + [
             'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise', 'abstimmung', 'versandstand',
+            'fristampel',
         ]
         read_only_fields = fields
 
     def get_versandstand(self, obj):
-        """Zaehler ``{gesamt, mit_pdf, versendet}`` der Mieterabrechnungen dieser Version (6d-2)."""
-        zeilen = list(obj.mieterabrechnungen.all())
-        return {'gesamt': len(zeilen), 'mit_pdf': sum(1 for z in zeilen if z.dokument_id is not None), 'versendet': sum(1 for z in zeilen if z.versendet_am is not None)}
+        """Zaehler ``{gesamt, mit_pdf, versendet, zugegangen}`` der Mieterabrechnungen dieser Version (6d-2/6d-3)."""
+        return versand.versandstand(obj, list(obj.mieterabrechnungen.all()))
+
+    def get_fristampel(self, obj):
+        """Schlechtester Zustand der Fristampel ueber alle Mieterabrechnungen der Version (6d-3, nur lesend)."""
+        return versand.fristampel_abrechnung(obj, list(obj.mieterabrechnungen.all()))
 
     def get_abstimmung(self, obj):
         """Abstimmung A-BK1/A-BK2 (nur Hinweise; leer, solange die Abrechnung nicht die aktive verbuchte Version ist)."""
@@ -237,3 +253,22 @@ class BKVersandSerializer(serializers.Serializer):
     Alle Fachregeln prueft der Service."""
     mieterabrechnung_ids = serializers.ListField(child=serializers.UUIDField(), required=False, allow_empty=False)
     kanal = serializers.ChoiceField(choices=['brief'], required=False, allow_null=True)
+
+
+class BKVersandManuellSerializer(serializers.Serializer):
+    """Versand ausserhalb des Systems vermerken: Versandweg, Versanddatum (Tag) und Pflicht-Nachweis. Alle Fachregeln (Datum, Set-once, PDF) prueft der Service."""
+    versandweg = serializers.ChoiceField(choices=MietBKMieterabrechnung.VERSANDWEG_CHOICES)
+    versendet_am = serializers.DateField()
+    nachweis = serializers.CharField(max_length=2000)
+
+
+class BKZugangSerializer(serializers.Serializer):
+    """Zugang erfassen: Datum, manuelle Art (nie ``*_vermutet``) und Nachweis; die Aenderung eines gesetzten Zugangs (nur Superuser, Nachweis >= 10 Zeichen) prueft der Service."""
+    zugang_am = serializers.DateField()
+    zugang_art = serializers.ChoiceField(choices=[(a, a) for a in versand.ZUGANG_ARTEN_MANUELL])
+    nachweis = serializers.CharField(max_length=2000, required=False, allow_blank=True, default='')
+
+
+class BKIdsSerializer(serializers.Serializer):
+    """Ausdrueckliche Auswahl von Mieterabrechnungen (Pflicht, nie leer) - z. B. Zugangsvorschlag uebernehmen."""
+    mieterabrechnung_ids = serializers.ListField(child=serializers.UUIDField(), allow_empty=False)

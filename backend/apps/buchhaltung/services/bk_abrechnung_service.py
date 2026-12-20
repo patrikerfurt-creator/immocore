@@ -76,10 +76,12 @@ def pruefe_bk_aenderbar(abrechnung_oder_id) -> None:
         )
 
 
-# Mieterabrechnung (6c-1): ab Kopfstatus verbucht/versendet duerfen nur Dokument und Versand-Angaben gesetzt werden (6d); storniert/ersetzt: nichts.
-MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT = frozenset({'dokument', 'versandweg', 'versendet_am', 'zugang_am'})
-# Set-once (6d-2): Dokument, Versandweg und Versanddatum duerfen nur von LEER auf einen Wert gehen (einmal erzeugt/versendet, nie ueberschrieben oder geleert). ``zugang_am`` ist
-# davon ausgenommen (Korrektur nur durch einen Superuser, Stufe 6d-3).
+# Mieterabrechnung (6c-1): ab Kopfstatus verbucht/versendet duerfen nur Dokument, Versand- und Zugangs-Angaben gesetzt werden (6d); storniert/ersetzt: nichts.
+MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT = frozenset({
+    'dokument', 'versandweg', 'versendet_am', 'zugang_am', 'zugang_art', 'zugang_nachweis', 'zugang_erfasst_von', 'zugang_erfasst_am',
+})
+# Set-once (6d-2): Dokument, Versandweg und Versanddatum duerfen nur von LEER auf einen Wert gehen (einmal erzeugt/versendet, nie ueberschrieben oder geleert). Die Zugangs-Felder
+# sind davon ausgenommen (Aenderung eines gesetzten ``zugang_am`` nur durch einen Superuser mit Nachweis, ``bk_versand_service.erfasse_zugang``, Stufe 6d-3).
 MIETERABRECHNUNG_SET_ONCE = ('dokument', 'versandweg', 'versendet_am')
 
 

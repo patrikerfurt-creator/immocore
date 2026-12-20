@@ -203,7 +203,7 @@ class Test11EmailVersandTest(VersandBasis):
         v = self.vorschau(abr)
         z = self.zeile(v, self.v2)
         self.assertEqual((z['versandweg'], z['schreiben']['status'], z['zustand']), ('email', 'versendet', 'versendet'))
-        self.assertEqual(v['versandstand'], {'gesamt': 2, 'mit_pdf': 2, 'versendet': 1})
+        self.assertEqual(v['versandstand'], {'gesamt': 2, 'mit_pdf': 2, 'versendet': 1, 'zugegangen': 0})
 
     def test_faelligkeit_wird_nur_nach_hinten_verschoben(self):
         abr = self.mit_pdf()
@@ -676,7 +676,7 @@ class VersandvorschauTest(VersandBasis):
         v = self.vorschau(abr)
         self.assertEqual([m['zustand'] for m in v['mieter']], ['bereit', 'bereit'])
         self.assertTrue(v['versandbereit'])
-        self.assertEqual(v['versandstand'], {'gesamt': 2, 'mit_pdf': 2, 'versendet': 0})
+        self.assertEqual(v['versandstand'], {'gesamt': 2, 'mit_pdf': 2, 'versendet': 0, 'zugegangen': 0})
         self.vorbereiten(abr, self.v2)
         z = self.zeile(self.vorschau(abr), self.v2)
         self.assertEqual((z['zustand'], z['schreiben']['status']), ('vorbereitet', 'zur_pruefung'))
@@ -790,8 +790,8 @@ class SetOnceTest(VersandBasis):
             MietBKMieterabrechnung.objects.filter(pk=ma.pk).update(versendet_am=None)
         with self.assertRaises(service.BKAbrechnungKonflikt):
             MietBKMieterabrechnung.objects.filter(pk=ma.pk).update(versandweg='')
-        # zugang_am bleibt (6c-1-Whitelist) aenderbar
-        MietBKMieterabrechnung.objects.filter(pk=ma.pk).update(zugang_am=date(2028, 2, 1))
+        # zugang_* bleibt (6c-1-Whitelist, 6d-3 um Art/Nachweis/Erfasser erweitert) aenderbar; Datum und Art nur zusammen (DB-Check)
+        MietBKMieterabrechnung.objects.filter(pk=ma.pk).update(zugang_am=date(2028, 2, 1), zugang_art='bote')
         MietBKMieterabrechnung.objects.filter(pk=ma.pk).update(zugang_am=date(2028, 2, 2))
         self.assertEqual(MietBKMieterabrechnung.objects.get(pk=ma.pk).zugang_am, date(2028, 2, 2))
 

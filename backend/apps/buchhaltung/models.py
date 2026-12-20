@@ -4305,9 +4305,22 @@ class MietBKMieterabrechnung(models.Model):
     sollstellung = models.ForeignKey(MietSollstellung, on_delete=models.PROTECT, null=True, blank=True, related_name='bk_mieterabrechnungen')
     gutschrift = models.ForeignKey('MietZahlung', on_delete=models.PROTECT, null=True, blank=True, related_name='bk_mieterabrechnungen_gs')
     dokument = models.ForeignKey('dokumente.Dokument', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
-    versandweg = models.CharField(max_length=20, blank=True)
+    # Versand und Zugang (6d-2/6d-3). Versandweg/Versanddatum: set-once (Guard) und nur zusammen (``ck_miet_bk_mabr_versand_vollst``). Zugang: nie automatisch,
+    # nur per Benutzeraktion bzw. ausdruecklicher Uebernahme des Vorschlags (``*_vermutet``); Art und Datum gehoeren zusammen (``ck_miet_bk_mabr_zugang_art``).
+    VERSANDWEG_CHOICES = [
+        ('email', 'E-Mail'), ('brief', 'Brief'), ('persoenlich', 'Persönlich übergeben'), ('bote', 'Bote'), ('einschreiben', 'Einschreiben'), ('sonstig', 'Sonstiger Weg'),
+    ]
+    ZUGANG_ART_CHOICES = [
+        ('email_vermutet', 'E-Mail (vermuteter Zugang)'), ('brief_vermutet', 'Brief (vermuteter Zugang)'), ('einschreiben', 'Einschreiben'),
+        ('bote', 'Bote'), ('persoenlich', 'Persönlich übergeben'), ('sonstig', 'Sonstiger Nachweis'),
+    ]
+    versandweg = models.CharField(max_length=20, blank=True, choices=VERSANDWEG_CHOICES)
     versendet_am = models.DateTimeField(null=True, blank=True)
     zugang_am = models.DateField(null=True, blank=True)
+    zugang_art = models.CharField(max_length=20, blank=True, choices=ZUGANG_ART_CHOICES)
+    zugang_nachweis = models.TextField(blank=True, help_text='Nachweis des Zugangs bzw. Versands; Aenderungen werden angehaengt (nie ueberschrieben).')
+    zugang_erfasst_von = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    zugang_erfasst_am = models.DateTimeField(null=True, blank=True)
 
     objects = BKMieterabrechnungQuerySet.as_manager()
 
@@ -4375,6 +4388,19 @@ class MietBKMieterabrechnung(models.Model):
             ),
             models.UniqueConstraint(fields=['sollstellung'], condition=Q(sollstellung__isnull=False), name='uniq_miet_bk_mabr_sollstellung'),
             models.UniqueConstraint(fields=['gutschrift'], condition=Q(gutschrift__isnull=False), name='uniq_miet_bk_mabr_gutschrift'),
+            # Zugang (6d-3): Datum und Art nur zusammen; Versand (6d-3): Weg und Zeitpunkt nur zusammen, Weg aus der festen Liste.
+            models.CheckConstraint(
+                condition=(Q(zugang_am__isnull=True) & Q(zugang_art='')) | (Q(zugang_am__isnull=False) & ~Q(zugang_art='')),
+                name='ck_miet_bk_mabr_zugang_art',
+            ),
+            models.CheckConstraint(
+                condition=(Q(versendet_am__isnull=True) & Q(versandweg='')) | (Q(versendet_am__isnull=False) & ~Q(versandweg='')),
+                name='ck_miet_bk_mabr_versand_vollst',
+            ),
+            models.CheckConstraint(
+                condition=Q(versandweg__in=['', 'email', 'brief', 'persoenlich', 'bote', 'einschreiben', 'sonstig']),
+                name='ck_miet_bk_mabr_versandweg',
+            ),
         ]
 
     @property

@@ -1,4 +1,4 @@
-"""Betriebskostenabrechnung Mieter (Phase 6d-2): Versand ueber die Korrespondenz (Anschreiben + BK-Abrechnung als Anlage), Vermerk, Faelligkeit.
+"""Betriebskostenabrechnung Mieter (Phase 6d-2/6d-3): Versand ueber die Korrespondenz (Anschreiben + BK-Abrechnung als Anlage), Vermerk, Faelligkeit, Zugang, Fristampel.
 
 Je Mieterabrechnung ein Einzelschreiben (``korrespondenz.bk_anbindung_service``). Ablauf: ``versandvorschau`` (nur lesend) -> ``bereite_versand_vor`` (Anschreiben anlegen und rendern,
 Status ``zur_pruefung``, zur Sichtkontrolle) -> ``versende`` (freigeben, Versand ueber die bestehende Pipeline: E-Mail per Celery-Task, Brief ueber den Druckstapel) ->
@@ -12,16 +12,19 @@ Harte Regeln:
 * Sperrreihenfolge von ``vermerke_versand`` (laeuft in der Transaktion von ``schreiben_service.versenden``/``bestaetige_druckstapel``, das Schreiben ist dann schon gesperrt):
   Objekt (no_key) -> MietBKAbrechnung -> MietBKMieterabrechnung -> Personenkonto -> Sollstellung. ``bereite_versand_vor``: Objekt -> Abrechnung -> Mieterabrechnungen (Zeilen nach id).
   ``versende`` haelt KEINE Objektsperre (Freigeben sperrt nur das Schreiben): das Schreiben wird nie NACH dem Objekt gesperrt; Storno/Ersetzen verwerfen Schreiben erst nach ihrem Commit.
+* Zugang und Frist (6d-3): ``erfasse_zugang``/``uebernimm_zugang_vorschlag``/``erfasse_versand_manuell`` schreiben nur hinter ``pruefe_bk_aktiv()``; ``zugang_am`` wird NIE automatisch
+  gesetzt (nur per Benutzeraktion bzw. ausdruecklicher Uebernahme des Vorschlags), ein gesetztes ``zugang_am`` aendert nur ein Superuser mit Nachweis (der alte Wert bleibt im
+  Nachweis-Journal ``zugang_nachweis``). ``fristampel`` ist rein lesend (Zustandsmatrix 4.6; leere Mietverhaeltnisart gilt wie Wohnraum, N29).
 * Faelligkeit (``_verschiebe_faelligkeit``): relativ zum Zugang (N53) - die Nachzahlung wird beim Verbuchen mit Abrechnungsdatum + ``bk_faelligkeit_tage`` angelegt und bei Versand
   nur nach HINTEN verschoben (nie vor), nur fuer eine offene, nicht stornierte Sollstellung ohne Mahnung/Verzinsung; E-Mail: Versandtag, Brief: Versandtag + ``ZUGANG_BRIEF_PUFFER_TAGE``.
 """
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -40,6 +43,15 @@ STATUS_SCHREIBEN_OFFEN = ('entwurf', 'zur_pruefung', 'freigegeben', 'versand_feh
 STATUS_SCHREIBEN_ZU_VERSENDEN = ('zur_pruefung', 'freigegeben', 'versand_fehlgeschlagen')   # freigegeben/fehlgeschlagen: erneut anstossen (idempotent)
 KANAELE_ERLAUBT = (None, 'brief')
 _VERSANDWEG = {'email': 'email', 'brief': 'brief'}
+
+# Zugang und Frist (6d-3)
+ZUGANG_ARTEN_MANUELL = ('einschreiben', 'bote', 'persoenlich', 'sonstig')                     # ``*_vermutet`` nur ueber ``uebernimm_zugang_vorschlag``
+VERSANDWEGE = tuple(w for w, _ in MietBKMieterabrechnung.VERSANDWEG_CHOICES)
+_PUFFER_TAGE = {'brief': ZUGANG_BRIEF_PUFFER_TAGE, 'einschreiben': ZUGANG_BRIEF_PUFFER_TAGE, 'sonstig': ZUGANG_BRIEF_PUFFER_TAGE}      # sonst 0: Zugang am Versandtag
+MIN_NACHWEIS_AENDERUNG = 10
+FRIST_ROT_TAGE = 14                                                                           # ohne Zugang: ab so vielen Tagen vor Fristende rot
+FRIST_GELB_TAGE = 30                                                                          # ... gelb
+_AMPEL_RANG = {'keine': 0, 'info': 1, 'gruen': 2, 'gelb': 3, 'rot': 4}
 
 
 class BKVersandKonflikt(BKAbrechnungKonflikt):
@@ -163,7 +175,7 @@ def _warnungen_mieter(ma, objekt, entscheidung, heute: date) -> list:
             f'Vertrag {nr}: Der E-Mail-Versand ist für das Objekt nicht freigeschaltet; das Schreiben wird als „Versand fehlgeschlagen“ markiert und kann als Brief versendet werden.',
             mietvertrag_id=ma.mietvertrag_id))
     kanal = entscheidung.kanal if entscheidung is not None else 'brief'
-    if (kanal == 'brief' and ma.mietverhaeltnis_art == 'wohnraum' and _ist_nachzahlung(ma) and ma.versendet_am is None
+    if (kanal == 'brief' and ma.mietverhaeltnis_art != 'gewerbe' and _ist_nachzahlung(ma) and ma.versendet_am is None and ma.zugang_am is None
             and heute + timedelta(days=ZUGANG_BRIEF_PUFFER_TAGE) > ma.abrechnung.frist_bis):
         warnungen.append(_warnung(
             'zugang_vor_frist_unsicher',
@@ -195,7 +207,8 @@ def _zeile_vorschau(ma, objekt, version, schreiben, letztes, kanal, heute: date,
         'dokument': ma.dokument_id is not None, 'kanal': entscheidung.kanal if entscheidung is not None else None,
         'kanal_hinweis': entscheidung.hinweis if entscheidung is not None else '',
         'schreiben': None if anzeige is None else {'id': anzeige.pk, 'nummer': anzeige.nummer, 'status': anzeige.status, 'kanal': anzeige.kanal},
-        'versandweg': ma.versandweg, 'versendet_am': ma.versendet_am, 'zustand': zustand,
+        'versandweg': ma.versandweg, 'versendet_am': ma.versendet_am, 'zugang_am': ma.zugang_am, 'zugang_art': ma.zugang_art, 'fristampel': fristampel(ma, heute),
+        'zustand': zustand,
         'hindernisse': hindernisse, 'warnungen': _warnungen_mieter(ma, objekt, entscheidung, heute),
     }
 
@@ -234,9 +247,10 @@ def versandvorschau(abrechnung, kanal=None) -> dict:
 
 
 def versandstand(abrechnung, zeilen=None) -> dict:
-    """Zaehler fuer die Anzeige: ``{gesamt, mit_pdf, versendet}`` der Mieterabrechnungen dieser Version."""
+    """Zaehler fuer die Anzeige: ``{gesamt, mit_pdf, versendet, zugegangen}`` der Mieterabrechnungen dieser Version."""
     zeilen = zeilen if zeilen is not None else _zeilen(abrechnung)
-    return {'gesamt': len(zeilen), 'mit_pdf': sum(1 for z in zeilen if z.dokument_id is not None), 'versendet': sum(1 for z in zeilen if z.versendet_am is not None)}
+    return {'gesamt': len(zeilen), 'mit_pdf': sum(1 for z in zeilen if z.dokument_id is not None), 'versendet': sum(1 for z in zeilen if z.versendet_am is not None),
+            'zugegangen': sum(1 for z in zeilen if z.zugang_am is not None)}
 
 
 # ---------------------------------------------------------------------------
@@ -355,6 +369,14 @@ def _versandweg_von(schreiben) -> str:
     return _VERSANDWEG.get(schreiben.kanal, 'sonstig')
 
 
+def _faelligkeitsbezug(ma, versandweg: str, versandtag: date) -> date:
+    """Bezugsdatum der Faelligkeit (``bezug`` + ``bk_faelligkeit_tage``): ein erfasster Zugang gilt, sonst der Versandtag (E-Mail/persoenlich/Bote) bzw. Versandtag +
+    ``ZUGANG_BRIEF_PUFFER_TAGE`` (Brief/Einschreiben/sonstiger Weg)."""
+    if ma.zugang_am is not None:
+        return ma.zugang_am
+    return versandtag + timedelta(days=_PUFFER_TAGE.get(versandweg, 0))
+
+
 def _verschiebe_faelligkeit(ma, bezug: date) -> bool:
     """Verschiebt die Faelligkeit der Nachzahlung auf ``bezug`` + ``bk_faelligkeit_tage`` - NUR nach hinten und nur, wenn die Sollstellung noch etwas offen hat.
 
@@ -418,7 +440,253 @@ def vermerke_versand(schreiben, user=None) -> str:
     jetzt = timezone.now()
     ma.versandweg, ma.versendet_am = _versandweg_von(schreiben), jetzt
     ma.save(update_fields=['versandweg', 'versendet_am'])
-    tag = _heute()
-    _verschiebe_faelligkeit(ma, tag + timedelta(days=ZUGANG_BRIEF_PUFFER_TAGE) if ma.versandweg == 'brief' else tag)
+    _verschiebe_faelligkeit(ma, _faelligkeitsbezug(ma, ma.versandweg, _heute()))
     _schliesse_kopf_ab_wenn_fertig(abrechnung, user)
     return 'vermerkt'
+
+
+# ---------------------------------------------------------------------------
+# Zugang (6d-3, N56): nie automatisch, nur per Benutzeraktion
+# ---------------------------------------------------------------------------
+
+def _anzeige_art(art: str) -> str:
+    return dict(MietBKMieterabrechnung.ZUGANG_ART_CHOICES).get(art, art or '-')
+
+
+def _benutzername(user) -> str:
+    return user.get_username() if hasattr(user, 'get_username') else str(user)
+
+
+def _haenge_an(bestehend: str, zeile: str) -> str:
+    """Nachweis-Journal: nur anhaengen, nie ueberschreiben."""
+    return f'{bestehend}\n{zeile}' if bestehend else zeile
+
+
+def _versandtag(ma) -> Optional[date]:
+    return None if ma.versendet_am is None else timezone.localdate(ma.versendet_am)
+
+
+def _pruefe_zugang_datum(ma, abrechnung, datum, heute: date) -> None:
+    """Gueltig: ``abrechnungsdatum <= datum <= heute`` und nicht vor dem vermerkten Versandtag. Sonst ``ValidationError`` (REST 400)."""
+    if isinstance(datum, datetime) or not isinstance(datum, date):
+        raise ValidationError('Bitte das Zugangsdatum als Datum angeben.')
+    if datum > heute:
+        raise ValidationError(f'Das Zugangsdatum ({datum:%d.%m.%Y}) darf nicht in der Zukunft liegen.')
+    if abrechnung.abrechnungsdatum is not None and datum < abrechnung.abrechnungsdatum:
+        raise ValidationError(f'Das Zugangsdatum ({datum:%d.%m.%Y}) liegt vor dem Abrechnungsdatum ({abrechnung.abrechnungsdatum:%d.%m.%Y}).')
+    tag = _versandtag(ma)
+    if tag is not None and datum < tag:
+        raise ValidationError(f'Das Zugangsdatum ({datum:%d.%m.%Y}) liegt vor dem Versand ({tag:%d.%m.%Y}).')
+
+
+def _sperre_mieterabrechnung(mieterabrechnung) -> tuple:
+    """``(Abrechnung, Mieterabrechnung)`` gesperrt in der Reihenfolge Objekt (no_key) -> Abrechnung -> Mieterabrechnung -> Personenkonto -> Sollstellung (frisch gelesen)."""
+    ma_id = getattr(mieterabrechnung, 'pk', mieterabrechnung)
+    abrechnung_id = MietBKMieterabrechnung.objects.filter(pk=ma_id).values_list('abrechnung_id', flat=True).first()
+    if abrechnung_id is None:
+        raise ValidationError('Die Mieterabrechnung wurde nicht gefunden.')
+    abrechnung = verbuchung._sperre_objekt_und_abrechnung(abrechnung_id)
+    ma = MietBKMieterabrechnung.objects.select_for_update(of=('self',)).select_related('mietvertrag__mieter').get(pk=ma_id)
+    ma.abrechnung = abrechnung
+    _pruefe_kopfstatus(abrechnung)
+    _sperre_konto_und_sollstellung(ma)
+    return abrechnung, ma
+
+
+def zugang_vorschlag(ma, heute: Optional[date] = None) -> Optional[dict]:
+    """Vermuteter Zugang (nur lesend): erst NACH dem vermerkten Versand und nur, solange noch kein Zugang erfasst ist. E-Mail: Versandtag (``email_vermutet``), Brief: Versandtag +
+    ``ZUGANG_BRIEF_PUFFER_TAGE`` (``brief_vermutet``); andere Wege liefern keinen Vorschlag (dort ist ein Nachweis noetig). ``uebernehmbar``: das Datum liegt nicht in der Zukunft.
+    Der Vorschlag setzt NICHTS; er wird nur durch ``uebernimm_zugang_vorschlag`` (ausdrueckliche Benutzeraktion) uebernommen."""
+    if ma.zugang_am is not None or ma.versendet_am is None or ma.versandweg not in ('email', 'brief'):
+        return None
+    heute = heute or _heute()
+    tag = _versandtag(ma)
+    puffer = ZUGANG_BRIEF_PUFFER_TAGE if ma.versandweg == 'brief' else 0
+    datum = tag + timedelta(days=puffer)
+    return {'zugang_am': datum, 'zugang_art': f'{ma.versandweg}_vermutet', 'versandtag': tag, 'puffer_tage': puffer, 'uebernehmbar': datum <= heute}
+
+
+def _setze_zugang(ma, user, datum: date, art: str, zeile: str) -> None:
+    jetzt = timezone.now()
+    ma.zugang_am, ma.zugang_art = datum, art
+    ma.zugang_nachweis = _haenge_an(ma.zugang_nachweis, f'{zeile} [erfasst von {_benutzername(user)} am {timezone.localtime(jetzt):%d.%m.%Y %H:%M}]')
+    ma.zugang_erfasst_von, ma.zugang_erfasst_am = user, jetzt
+    ma.save(update_fields=['zugang_am', 'zugang_art', 'zugang_nachweis', 'zugang_erfasst_von', 'zugang_erfasst_am'])
+    _verschiebe_faelligkeit(ma, datum)
+
+
+@transaction.atomic
+def erfasse_zugang(mieterabrechnung, user, *, zugang_am, zugang_art, nachweis: str = '') -> MietBKMieterabrechnung:
+    """Erfasst den Zugang der Abrechnung beim Mieter (manuell, mit Nachweis). Rueckgabe: die Mieterabrechnung.
+
+    Reihenfolge: (1) ``pruefe_bk_aktiv()``, (2) Art manuell (``einschreiben``/``bote``/``persoenlich``/``sonstig``; ``*_vermutet`` nur per Uebernahme des Vorschlags),
+    (3) Sperren Objekt -> Abrechnung -> Mieterabrechnung -> Konto -> Sollstellung, Kopfstatus verbucht/versendet (``BKVersandKonflikt``), (4) ein schon gesetzter Zugang: unveraendert
+    erneut gesendet = nichts zu tun; sonst nur ein Superuser (``PermissionDenied``, REST 403) mit Nachweis >= ``MIN_NACHWEIS_AENDERUNG`` Zeichen - der alte Wert bleibt im
+    Nachweis-Journal erhalten, (5) Datum gueltig (``abrechnungsdatum <= zugang_am <= heute``, nicht vor dem Versandtag; ``ValidationError``), Erstsetzen braucht einen Nachweis,
+    (6) speichern und die Faelligkeit der Nachzahlung nur nach hinten auf ``zugang_am + bk_faelligkeit_tage`` verschieben."""
+    if user is None:
+        raise ValidationError('Zum Erfassen des Zugangs ist ein Benutzer erforderlich.')
+    verbuchung.pruefe_bk_aktiv()
+    if zugang_art not in ZUGANG_ARTEN_MANUELL:
+        raise ValidationError(f'Die Zugangsart muss eine von {", ".join(ZUGANG_ARTEN_MANUELL)} sein (ein vermuteter Zugang wird nur über die Übernahme des Vorschlags gesetzt).')
+    nachweis = (nachweis or '').strip()
+    abrechnung, ma = _sperre_mieterabrechnung(mieterabrechnung)
+    if ma.zugang_am is not None:
+        if (ma.zugang_am, ma.zugang_art) == (zugang_am, zugang_art):
+            return ma
+        if not getattr(user, 'is_superuser', False):
+            raise PermissionDenied('Ein bereits erfasster Zugang darf nur ein Administrator (Superuser) ändern.')
+        if len(nachweis) < MIN_NACHWEIS_AENDERUNG:
+            raise ValidationError(f'Bitte für die Änderung des Zugangs eine Begründung mit mindestens {MIN_NACHWEIS_AENDERUNG} Zeichen angeben.')
+        _pruefe_zugang_datum(ma, abrechnung, zugang_am, _heute())
+        zeile = (f'Zugang geändert von {ma.zugang_am:%d.%m.%Y} ({_anzeige_art(ma.zugang_art)}) auf {zugang_am:%d.%m.%Y} ({_anzeige_art(zugang_art)}); Begründung: {nachweis}')
+    else:
+        _pruefe_zugang_datum(ma, abrechnung, zugang_am, _heute())
+        if not nachweis:
+            raise ValidationError('Bitte einen Nachweis für den Zugang angeben (z. B. Einlieferungsbeleg, Empfangsbestätigung).')
+        zeile = f'Zugang am {zugang_am:%d.%m.%Y} ({_anzeige_art(zugang_art)}): {nachweis}'
+    _setze_zugang(ma, user, zugang_am, zugang_art, zeile)
+    return ma
+
+
+@transaction.atomic
+def uebernimm_zugang_vorschlag(abrechnung, user, ids) -> list:
+    """Uebernimmt den Zugangsvorschlag (``zugang_vorschlag``) fuer die ausdruecklich genannten Mieterabrechnungen. Rueckgabe: die Mieterabrechnungen.
+
+    Alles oder nichts: (1) ``pruefe_bk_aktiv()``, (2) Sperren Objekt -> Abrechnung -> Mieterabrechnungen (nach id), Kopfstatus verbucht/versendet, (3) Hindernisse ALLER gewaehlten
+    Zeilen vor dem ersten Schreiben (``kein_zugang_vorschlag``: kein Versand vermerkt, anderer Versandweg oder schon ein Zugang; ``zugang_vorschlag_in_zukunft``: der vermutete Zugang
+    liegt noch nach heute; ``BKVersandHindernisse``), (4) je Zeile ``zugang_art`` = ``email_vermutet``/``brief_vermutet`` und Faelligkeit nur nach hinten. ``ids`` ist Pflicht
+    (nie ein automatischer Massenlauf)."""
+    if user is None:
+        raise ValidationError('Zum Übernehmen des Zugangs ist ein Benutzer erforderlich.')
+    if not ids:
+        raise ValidationError('Bitte die Mieterabrechnungen nennen, deren Zugangsvorschlag übernommen werden soll.')
+    verbuchung.pruefe_bk_aktiv()
+    abr = verbuchung._sperre_objekt_und_abrechnung(getattr(abrechnung, 'pk', abrechnung))
+    zeilen = _zeilen(abr, sperren=True)
+    _pruefe_kopfstatus(abr)
+    auswahl = _waehle(zeilen, ids)
+    heute = _heute()
+    fehler, plan = [], []
+    for z in auswahl:
+        z.abrechnung = abr
+        vorschlag = zugang_vorschlag(z, heute)
+        nr = z.mietvertrag.vertragsnummer
+        if vorschlag is None:
+            fehler.append(_hindernis('kein_zugang_vorschlag', f'Vertrag {nr}: Es gibt keinen Zugangsvorschlag (der Versand per E-Mail oder Brief ist nicht vermerkt oder der Zugang ist schon erfasst).',
+                                     mietvertrag_id=z.mietvertrag_id))
+        elif not vorschlag['uebernehmbar']:
+            fehler.append(_hindernis('zugang_vorschlag_in_zukunft', f'Vertrag {nr}: Der vermutete Zugang ({vorschlag["zugang_am"]:%d.%m.%Y}) liegt noch in der Zukunft; '
+                                     'er kann erst ab diesem Tag übernommen werden.', mietvertrag_id=z.mietvertrag_id))
+        else:
+            plan.append((z, vorschlag))
+    if fehler:
+        raise BKVersandHindernisse(fehler)
+    for z, vorschlag in plan:
+        _pruefe_zugang_datum(z, abr, vorschlag['zugang_am'], heute)
+    for z, vorschlag in plan:
+        _sperre_konto_und_sollstellung(z)
+        regel = (f'Versandtag + {vorschlag["puffer_tage"]} Tage' if vorschlag['puffer_tage'] else 'Versandtag')
+        _setze_zugang(z, user, vorschlag['zugang_am'], vorschlag['zugang_art'],
+                      f'Vermuteter Zugang am {vorschlag["zugang_am"]:%d.%m.%Y} ({_anzeige_art(vorschlag["zugang_art"])}; {regel}, Versand {vorschlag["versandtag"]:%d.%m.%Y}) übernommen')
+    return [z for z, _ in plan]
+
+
+# ---------------------------------------------------------------------------
+# Versand ausserhalb des Systems vermerken (6d-3)
+# ---------------------------------------------------------------------------
+
+@transaction.atomic
+def erfasse_versand_manuell(mieterabrechnung, user, *, versandweg: str, versendet_am, nachweis: str) -> MietBKMieterabrechnung:
+    """Vermerkt einen Versand AUSSERHALB des Systems (persoenlich, Bote, Einschreiben, eigener Mailversand ...). Rueckgabe: die Mieterabrechnung.
+
+    Nur solange ``versendet_am`` leer ist (Set-once; sonst ``BKVersandKonflikt`` 'versand_vorhanden'), nur mit finalem PDF (``pdf_fehlt``) und ohne offenes Anschreiben
+    (``BKVersandKonflikt`` 'schreiben_offen'). ``versendet_am`` ist ein Datum (``abrechnungsdatum <= Datum <= heute``, nicht nach einem schon erfassten Zugang), gespeichert wird 12:00 Uhr
+    dieses Tages. Der Nachweis (Pflicht) landet im Nachweis-Journal ``zugang_nachweis``. Danach wie nach einem Systemversand: Faelligkeit nur nach hinten (ein erfasster Zugang gilt,
+    sonst Versandtag bzw. + ``ZUGANG_BRIEF_PUFFER_TAGE``), Kopf ``versendet``, sobald alle Mieterabrechnungen versendet sind. Reihenfolge der Sperren wie ``vermerke_versand``."""
+    if user is None:
+        raise ValidationError('Zum Erfassen des Versands ist ein Benutzer erforderlich.')
+    verbuchung.pruefe_bk_aktiv()
+    if versandweg not in VERSANDWEGE:
+        raise ValidationError(f'Der Versandweg muss einer von {", ".join(VERSANDWEGE)} sein.')
+    if isinstance(versendet_am, datetime) or not isinstance(versendet_am, date):
+        raise ValidationError('Bitte das Versanddatum als Datum angeben.')
+    nachweis = (nachweis or '').strip()
+    if not nachweis:
+        raise ValidationError('Bitte einen Nachweis für den Versand angeben (z. B. Einlieferungsbeleg, Übergabeprotokoll).')
+    abrechnung, ma = _sperre_mieterabrechnung(mieterabrechnung)
+    if ma.versendet_am is not None:
+        raise BKVersandKonflikt(f'Der Versand der Mieterabrechnung ist bereits vermerkt ({timezone.localdate(ma.versendet_am):%d.%m.%Y}, {ma.versandweg}) und kann nicht geändert werden.',
+                                'versand_vorhanden')
+    if ma.dokument_id is None:
+        raise BKVersandHindernisse([_hindernis('pdf_fehlt', f'Vertrag {ma.mietvertrag.vertragsnummer}: Das finale PDF der Abrechnung ist noch nicht erzeugt; bitte zuerst die PDFs erzeugen.',
+                                               mietvertrag_id=ma.mietvertrag_id)])
+    offen = _offene_schreiben([ma.pk]).get(ma.pk)
+    if offen is not None:
+        raise BKVersandKonflikt(f'Für die Mieterabrechnung gibt es ein offenes Anschreiben (Status „{offen.get_status_display()}“); es muss erst versendet oder verworfen werden.',
+                                'schreiben_offen')
+    heute = _heute()
+    if versendet_am > heute:
+        raise ValidationError(f'Das Versanddatum ({versendet_am:%d.%m.%Y}) darf nicht in der Zukunft liegen.')
+    if abrechnung.abrechnungsdatum is not None and versendet_am < abrechnung.abrechnungsdatum:
+        raise ValidationError(f'Das Versanddatum ({versendet_am:%d.%m.%Y}) liegt vor dem Abrechnungsdatum ({abrechnung.abrechnungsdatum:%d.%m.%Y}).')
+    if ma.zugang_am is not None and versendet_am > ma.zugang_am:
+        raise ValidationError(f'Das Versanddatum ({versendet_am:%d.%m.%Y}) liegt nach dem erfassten Zugang ({ma.zugang_am:%d.%m.%Y}).')
+    jetzt = timezone.now()
+    ma.versandweg = versandweg
+    ma.versendet_am = timezone.make_aware(datetime.combine(versendet_am, time(12, 0)))
+    ma.zugang_nachweis = _haenge_an(ma.zugang_nachweis, f'Versand am {versendet_am:%d.%m.%Y} ({dict(MietBKMieterabrechnung.VERSANDWEG_CHOICES)[versandweg]}) manuell vermerkt: {nachweis} '
+                                                       f'[erfasst von {_benutzername(user)} am {timezone.localtime(jetzt):%d.%m.%Y %H:%M}]')
+    ma.save(update_fields=['versandweg', 'versendet_am', 'zugang_nachweis'])
+    _verschiebe_faelligkeit(ma, _faelligkeitsbezug(ma, versandweg, versendet_am))
+    _schliesse_kopf_ab_wenn_fertig(abrechnung, user)
+    return ma
+
+
+# ---------------------------------------------------------------------------
+# Fristampel (6d-3, nur lesend)
+# ---------------------------------------------------------------------------
+
+def _ampel(ma, zustand: str, code: str, text: str, heute: date) -> dict:
+    frist = ma.abrechnung.frist_bis
+    return {'zustand': zustand, 'code': code, 'text': text, 'frist_bis': frist, 'tage_bis_frist': (frist - heute).days, 'zugang_am': ma.zugang_am}
+
+
+def fristampel(ma, heute: Optional[date] = None) -> dict:
+    """Ampel der Abrechnungsfrist (§ 556 Abs. 3 BGB) je Mieterabrechnung: ``{zustand, code, text, frist_bis, tage_bis_frist, zugang_am}``.
+
+    ``zustand`` 'keine' (nicht anwendbar: Abrechnung noch nicht verbucht oder nicht mehr aktiv, keine Nachzahlung - Version 1: Ergebnis > 0, Korrektur: zu buchende Differenz > 0),
+    'info' (Gewerbe: keine Ausschlussfrist, nur Hinweis), sonst fuer Wohnraum (auch leere Art, N29): mit Zugang <= ``frist_bis`` 'gruen', Zugang danach 'rot'
+    (``zugang_nach_frist``, nur Warnung - keine automatische Folge, N64); ohne Zugang: Frist abgelaufen 'rot' (``frist_abgelaufen``), <= ``FRIST_ROT_TAGE`` Tage 'rot'
+    (``frist_knapp``), <= ``FRIST_GELB_TAGE`` Tage 'gelb' (``frist_naht``), sonst 'gruen'."""
+    heute = heute or _heute()
+    abrechnung = ma.abrechnung
+    if abrechnung.status not in STATUS_KOPF_VERSENDBAR:
+        return _ampel(ma, 'keine', 'nicht_aktiv', 'Die Abrechnung ist nicht verbucht oder nicht mehr aktiv.', heute)
+    if not _ist_nachzahlung(ma):
+        return _ampel(ma, 'keine', 'keine_nachzahlung', 'Keine Nachzahlung: die Abrechnungsfrist ist nicht maßgeblich.', heute)
+    if ma.mietverhaeltnis_art == 'gewerbe':
+        return _ampel(ma, 'info', 'keine_ausschlussfrist', 'Gewerbe: Die 12-Monats-Frist des § 556 Abs. 3 BGB gilt nur für Wohnraum.', heute)
+    frist = abrechnung.frist_bis
+    if ma.zugang_am is not None:
+        if ma.zugang_am <= frist:
+            return _ampel(ma, 'gruen', 'zugang_fristgerecht', f'Zugang am {ma.zugang_am:%d.%m.%Y}, innerhalb der Frist ({frist:%d.%m.%Y}).', heute)
+        return _ampel(ma, 'rot', 'zugang_nach_frist', f'Zugang am {ma.zugang_am:%d.%m.%Y} nach Ablauf der Frist ({frist:%d.%m.%Y}); die Nachzahlung kann verfristet sein.', heute)
+    tage = (frist - heute).days
+    if tage < 0:
+        return _ampel(ma, 'rot', 'frist_abgelaufen', f'Die Frist ist am {frist:%d.%m.%Y} abgelaufen, ohne dass ein Zugang erfasst ist.', heute)
+    if tage <= FRIST_ROT_TAGE:
+        return _ampel(ma, 'rot', 'frist_knapp', f'Die Frist endet in {tage} Tag(en) ({frist:%d.%m.%Y}); es ist noch kein Zugang erfasst.', heute)
+    if tage <= FRIST_GELB_TAGE:
+        return _ampel(ma, 'gelb', 'frist_naht', f'Die Frist endet in {tage} Tagen ({frist:%d.%m.%Y}); es ist noch kein Zugang erfasst.', heute)
+    return _ampel(ma, 'gruen', 'frist_offen', f'Die Frist endet am {frist:%d.%m.%Y}.', heute)
+
+
+def fristampel_abrechnung(abrechnung, zeilen=None, heute: Optional[date] = None) -> dict:
+    """Schlechtester Zustand ueber alle Mieterabrechnungen der Version (Rangfolge rot > gelb > gruen > info > keine); ohne Zeilen 'keine'."""
+    zeilen = zeilen if zeilen is not None else _zeilen(abrechnung)
+    heute = heute or _heute()
+    ampeln = [fristampel(z, heute) for z in zeilen]
+    if not ampeln:
+        return {'zustand': 'keine', 'code': 'keine_mieterabrechnung', 'text': '', 'frist_bis': abrechnung.frist_bis, 'tage_bis_frist': (abrechnung.frist_bis - heute).days, 'zugang_am': None}
+    return max(ampeln, key=lambda a: _AMPEL_RANG[a['zustand']])

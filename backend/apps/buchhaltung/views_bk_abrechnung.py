@@ -36,6 +36,12 @@ POST   /bk/abrechnungen/<id>/versand-vorbereiten/  {mieterabrechnung_ids?, kanal
                                                    (400 Hindernisse pdf_fehlt|Vorlage fehlt|Schreiben nicht erzeugbar, 409 schalter_aus|status|schreiben_offen)
 POST   /bk/abrechnungen/<id>/versenden/            {mieterabrechnung_ids?, kanal?='brief'} Anschreiben freigeben und Versand anstossen (202, Detail der Abrechnung; Mail per Celery, Brief ueber den Druckstapel;
                                                    409 schalter_aus|status|schreiben_fehlt); versandweg/versendet_am setzt erst das tatsaechlich versendete Schreiben
+POST   /bk/abrechnungen/<id>/zugang-uebernehmen/    {mieterabrechnung_ids} (Pflicht) uebernimmt den Zugangsvorschlag (E-Mail: Versandtag, Brief: +4 Tage; zugang_art *_vermutet), alles oder nichts
+                                                   (6d-3; 400 Hindernisse kein_zugang_vorschlag|zugang_vorschlag_in_zukunft, 409 schalter_aus|status); Antwort = Detail der Abrechnung
+POST   /bk/mieterabrechnungen/<id>/versand-manuell/  {versandweg, versendet_am, nachweis} Versand ausserhalb des Systems vermerken (6d-3; nur solange versendet_am leer; 400 Datum/pdf_fehlt,
+                                                   409 schalter_aus|status|versand_vorhanden|schreiben_offen); Antwort = Detail der Abrechnung
+POST   /bk/mieterabrechnungen/<id>/zugang/         {zugang_am, zugang_art (einschreiben|bote|persoenlich|sonstig), nachweis} Zugang erfassen (6d-3; 400 Datum/Nachweis; Aendern eines gesetzten
+                                                   Zugangs nur Superuser mit Nachweis >= 10 Zeichen, sonst 403; 409 schalter_aus|status); Antwort = Detail der Abrechnung
 
 Fehler: 400 (Validierung; Hindernisse beim Berechnen mit ``hindernisse``-Liste), 404, 409 (aktive Abrechnung vorhanden, Abrechnung ab 'verbucht'
 gesperrt, falscher Status, veraltete Zahlen beim Pruefen; bei veralteten/nie ermittelten Kosten zusaetzlich ``code`` = kosten_veraltet|kosten_nicht_ermittelt). Berechtigung wie bei
@@ -58,8 +64,8 @@ from apps.objekte.models import Objekt
 from .models import MietBKAbrechnung, MietBKMieterabrechnung
 from .serializers_bk_abrechnung import (
     BKAbrechnungAnlegenSerializer, BKAbrechnungDetailSerializer, BKAbrechnungListeSerializer, BKAltsystemVorauszahlungSerializer,
-    BKExterneVerteilungSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKPdfErzeugenSerializer, BKStornoSerializer, BKVerbuchenSerializer,
-    BKVersandSerializer,
+    BKExterneVerteilungSerializer, BKIdsSerializer, BKKostenpositionEingabeSerializer, BKKostenpositionSerializer, BKPdfErzeugenSerializer, BKStornoSerializer,
+    BKVerbuchenSerializer, BKVersandManuellSerializer, BKVersandSerializer, BKZugangSerializer,
 )
 from .services import bk_abrechnung_service as service
 from .services import bk_ausgabe_service as ausgabe
@@ -117,6 +123,45 @@ class BKMieterabrechnungPdfView(APIView):
             return _fehler(exc)
         name = ma.dokument.dateiname if art == 'final' else f'ENTWURF_{ausgabe._dokument_dateiname(ma)}'
         return _pdf_antwort(inhalt, art, name)
+
+
+class _BKMieterabrechnungSchreibView(APIView):
+    """Basis der schreibenden Endpunkte je Mieterabrechnung (6d-3): duenner Layer, die Fachregeln und die Sperre (``pruefe_bk_aktiv``) liegen im Service."""
+    permission_classes = [IsAuthenticated]
+    eingabe_serializer = None
+
+    def aktion(self, ma, user, daten):
+        raise NotImplementedError
+
+    def post(self, request, pk):
+        ma = MietBKMieterabrechnung.objects.select_related('abrechnung').filter(pk=_miet_uuid(pk, 'id')).first()
+        if ma is None:
+            return Response({'error': 'Mieterabrechnung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        eingabe = self.eingabe_serializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        try:
+            self.aktion(ma, request.user, eingabe.validated_data)
+        except PermissionDenied as exc:
+            return Response({'error': str(exc) or 'Keine Berechtigung.'}, status=status.HTTP_403_FORBIDDEN)
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(ma.abrechnung)
+
+
+class BKMieterabrechnungVersandManuellView(_BKMieterabrechnungSchreibView):
+    """POST /bk/mieterabrechnungen/<id>/versand-manuell/ - Versand ausserhalb des Systems vermerken."""
+    eingabe_serializer = BKVersandManuellSerializer
+
+    def aktion(self, ma, user, d):
+        versand.erfasse_versand_manuell(ma.pk, user, versandweg=d['versandweg'], versendet_am=d['versendet_am'], nachweis=d['nachweis'])
+
+
+class BKMieterabrechnungZugangView(_BKMieterabrechnungSchreibView):
+    """POST /bk/mieterabrechnungen/<id>/zugang/ - Zugang erfassen (403: Aendern eines gesetzten Zugangs ohne Superuser)."""
+    eingabe_serializer = BKZugangSerializer
+
+    def aktion(self, ma, user, d):
+        versand.erfasse_zugang(ma.pk, user, zugang_am=d['zugang_am'], zugang_art=d['zugang_art'], nachweis=d['nachweis'])
 
 
 class ObjektBKAbrechnungenView(APIView):
@@ -346,6 +391,18 @@ class BKAbrechnungViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         except DjVE as exc:
             return _fehler(exc)
         return _detail(abrechnung, status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['post'], url_path='zugang-uebernehmen')
+    def zugang_uebernehmen(self, request, pk=None):
+        """Uebernimmt den Zugangsvorschlag fuer die genannten Mieterabrechnungen (alles oder nichts; nie automatisch). 400 mit Liste ``hindernisse``, 409 mit ``code`` (schalter_aus, status)."""
+        abrechnung = self.get_object()
+        eingabe = BKIdsSerializer(data=request.data)
+        eingabe.is_valid(raise_exception=True)
+        try:
+            versand.uebernimm_zugang_vorschlag(abrechnung.pk, request.user, eingabe.validated_data['mieterabrechnung_ids'])
+        except DjVE as exc:
+            return _fehler(exc)
+        return _detail(abrechnung)
 
     @action(detail=True, methods=['post'], url_path='korrektur')
     def korrektur(self, request, pk=None):

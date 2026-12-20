@@ -1,6 +1,7 @@
 """Phase 6c-1: Whitelist-Guards der Mieterabrechnung (``pruefe_bk_mieterabrechnung_aenderung``/``_update``).
 
-Ab gespeichertem Kopfstatus verbucht/versendet duerfen nur ``dokument``, ``versandweg``, ``versendet_am``, ``zugang_am`` geaendert werden; storniert/ersetzt:
+Ab gespeichertem Kopfstatus verbucht/versendet duerfen nur ``dokument``, ``versandweg``, ``versendet_am`` und die Zugangs-Felder (``zugang_am``, ``zugang_art``,
+``zugang_nachweis``, ``zugang_erfasst_von``, ``zugang_erfasst_am``) geaendert werden (6d-3: Versandweg und -zeitpunkt sowie Zugangsdatum und -art nur zusammen, DB-Checks); storniert/ersetzt:
 nichts; ``delete``/``bulk_create`` sind ab 'verbucht' ganz gesperrt. Vor 'verbucht' bleibt alles erlaubt (Berechnung, spaeter das Verbuchen selbst).
 Der Kopfstatus kommt aus der DB, nicht vom (evtl. veralteten) Objekt im Speicher.
 """
@@ -37,9 +38,9 @@ class VorVerbuchtTest(WhitelistBasis):
             self.setze_status(self.abr, status)
             m = self.frisch()
             m.buchung_netto, m.buchung_brutto = D('200.00'), D('238.00')
-            m.versandweg = 'brief'
+            m.versandweg, m.versendet_am = 'brief', timezone.now()
             m.save()
-            MietBKMieterabrechnung.objects.filter(pk=m.pk).update(versandweg='')
+            MietBKMieterabrechnung.objects.filter(pk=m.pk).update(versandweg='', versendet_am=None)
             self.assertEqual(self.frisch().versandweg, '', status)
 
     def test_beim_verbuchen_duerfen_sollstellung_und_buchungsfelder_geschrieben_werden(self):
@@ -70,7 +71,7 @@ class NachVerbuchtTest(WhitelistBasis):
     def test_whitelist_felder_per_save(self):
         m = self.frisch()
         m.versandweg = 'email'
-        m.zugang_am = date(2028, 2, 1)
+        m.zugang_am, m.zugang_art = date(2028, 2, 1), 'bote'
         m.versendet_am = timezone.now()
         m.save()
         gespeichert = self.frisch()
@@ -79,20 +80,22 @@ class NachVerbuchtTest(WhitelistBasis):
 
     def test_whitelist_felder_per_update_fields(self):
         m = self.frisch()
-        m.versandweg = 'portal'
-        m.save(update_fields=['versandweg'])
-        self.assertEqual(self.frisch().versandweg, 'portal')
+        m.versandweg, m.versendet_am = 'brief', timezone.now()
+        m.save(update_fields=['versandweg', 'versendet_am'])
+        self.assertEqual(self.frisch().versandweg, 'brief')
 
     def test_whitelist_felder_per_queryset_update_inklusive_dokument(self):
-        n = MietBKMieterabrechnung.objects.filter(abrechnung=self.abr).update(versandweg='post', zugang_am=date(2028, 3, 1), dokument=None)
+        n = MietBKMieterabrechnung.objects.filter(abrechnung=self.abr).update(
+            versandweg='brief', versendet_am=timezone.now(), zugang_am=date(2028, 3, 1), zugang_art='bote', dokument=None)
         self.assertEqual(n, 2)
-        self.assertEqual(self.frisch().versandweg, 'post')
+        self.assertEqual(self.frisch().versandweg, 'brief')
         MietBKMieterabrechnung.objects.filter(pk=self.m1.pk).update(dokument_id=None)
 
     def test_bulk_update_der_whitelist(self):
         m1, m2 = self.frisch(self.m1), self.frisch(self.m2)
         m1.versandweg = m2.versandweg = 'email'
-        MietBKMieterabrechnung.objects.bulk_update([m1, m2], ['versandweg'])
+        m1.versendet_am = m2.versendet_am = timezone.now()
+        MietBKMieterabrechnung.objects.bulk_update([m1, m2], ['versandweg', 'versendet_am'])
         self.assertEqual(self.frisch(self.m2).versandweg, 'email')
 
     def test_andere_felder_per_save_gesperrt(self):
@@ -125,8 +128,8 @@ class NachVerbuchtTest(WhitelistBasis):
         """Ein im Speicher geaendertes, aber nicht in ``update_fields`` genanntes Feld wird nicht geschrieben und nicht bemaengelt."""
         m = self.frisch()
         m.kosten_netto = D('1.00')
-        m.versandweg = 'email'
-        m.save(update_fields=['versandweg'])
+        m.versandweg, m.versendet_am = 'email', timezone.now()
+        m.save(update_fields=['versandweg', 'versendet_am'])
         gespeichert = self.frisch()
         self.assertEqual((gespeichert.versandweg, gespeichert.kosten_netto), ('email', self.m1.kosten_netto))
         m.versandweg = 'brief'
@@ -171,14 +174,14 @@ class NachVerbuchtTest(WhitelistBasis):
     def test_versendet_gilt_dieselbe_whitelist(self):
         self.setze_fest(self.abr, 'versendet')
         m = self.frisch()
-        m.versandweg = 'email'
+        m.versandweg, m.versendet_am = 'email', timezone.now()
         m.save()
         m.kosten_netto = D('1.00')
         with self.assertRaises(BKAbrechnungKonflikt):
             m.save()
         with self.assertRaises(BKAbrechnungKonflikt):
             MietBKMieterabrechnung.objects.filter(pk=m.pk).update(buchung_ust=D('0.00'))
-        MietBKMieterabrechnung.objects.filter(pk=m.pk).update(zugang_am=date(2028, 4, 1))
+        MietBKMieterabrechnung.objects.filter(pk=m.pk).update(zugang_am=date(2028, 4, 1), zugang_art='einschreiben')
 
     def test_andere_abrechnung_ist_unberuehrt(self):
         lege_wj_mit_kontenrahmen(self.objekt, 2028)
@@ -230,4 +233,5 @@ class KindtabellenBleibenGesperrtTest(WhitelistBasis):
             self.abr.nutzungsabschnitte.all().update(tage=1)
 
     def test_whitelist_konstante(self):
-        self.assertEqual(service.MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT, {'dokument', 'versandweg', 'versendet_am', 'zugang_am'})
+        self.assertEqual(service.MIETERABRECHNUNG_ERLAUBT_NACH_VERBUCHT, {
+            'dokument', 'versandweg', 'versendet_am', 'zugang_am', 'zugang_art', 'zugang_nachweis', 'zugang_erfasst_von', 'zugang_erfasst_am'})
