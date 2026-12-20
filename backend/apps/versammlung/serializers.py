@@ -305,7 +305,8 @@ class EigentuemerversammlungDetailSerializer(serializers.ModelSerializer):
             'einladungstext', 'einladungs_pdf', 'einladungs_pdf_dateiname',
             'protokoll_pdf', 'tagesordnung', 'stimmgrundlagen',
             'versammlungsleiter', 'protokollfuehrer',
-            'einladung_versendet_am', 'durchgefuehrt_am',
+            'einladung_versendet_am', 'tagesordnung_nach_versand_geaendert',
+            'durchgefuehrt_am',
             'erstellt_am', 'erstellt_von', 'erstellt_von_name',
         ]
         read_only_fields = fields

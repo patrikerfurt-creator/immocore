@@ -481,9 +481,10 @@ class TagesordnungspunktViewSet(mixins.ListModelMixin,
         serializer.is_valid(raise_exception=True)
         daten = dict(serializer.validated_data)
         ev = daten.pop('ev')
+        trotzdem = _parse_bool(request.data.get('trotzdem'))
         try:
             top = tagesordnung_service.top_anlegen(
-                ev=ev, erstellt_von=request.user, **daten,
+                ev=ev, erstellt_von=request.user, trotzdem=trotzdem, **daten,
             )
         except DjangoValidationError as exc:
             return _fehler(exc)
@@ -509,8 +510,11 @@ class TagesordnungspunktViewSet(mixins.ListModelMixin,
                            'Position bzw. Löschen).'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        trotzdem = _parse_bool(request.data.get('trotzdem'))
         try:
-            tagesordnung_service.top_aktualisieren(top, request.user, **felder)
+            tagesordnung_service.top_aktualisieren(
+                top, request.user, trotzdem=trotzdem, **felder,
+            )
         except DjangoValidationError as exc:
             return _fehler(exc)
         top.refresh_from_db()
@@ -518,8 +522,11 @@ class TagesordnungspunktViewSet(mixins.ListModelMixin,
 
     def destroy(self, request, *args, **kwargs):
         top = self.get_object()
+        # DELETE ohne Body: das Override-Flag kommt als Query-Param
+        # (?trotzdem=true).
+        trotzdem = _parse_bool(request.query_params.get('trotzdem'))
         try:
-            tagesordnung_service.top_loeschen(top, request.user)
+            tagesordnung_service.top_loeschen(top, request.user, trotzdem=trotzdem)
         except DjangoValidationError as exc:
             return _fehler(exc)
         return Response(status=status.HTTP_204_NO_CONTENT)

@@ -51,17 +51,25 @@ export const versammlungApi = {
     client.get<{ tagesordnung: Tagesordnungspunkt[]; probleme: string[] }>(
       `/versammlungen/${id}/tagesordnung/`,
     ).then(r => r.data),
-  topAnlegen: (data: TagesordnungspunktCreatePayload) =>
+  // trotzdem=true überschreibt als Administrator bewusst die Sperre nach dem
+  // Einladungsversand (nur im Status "einladungen_versendet"); das Backend
+  // protokolliert die Änderung und markiert die EV für eine Nachtragseinladung.
+  topAnlegen: (data: TagesordnungspunktCreatePayload & { trotzdem?: boolean }) =>
     client.post<Tagesordnungspunkt>('/tagesordnungspunkte/', data).then(r => r.data),
   topAendern: (
     topId: string,
     // stimmgrundlage_id (statt stimmgrundlage) ist das write-only PATCH-Feld
     // des Serializers (siehe TagesordnungspunktSerializer.stimmgrundlage_id).
-    data: Partial<Tagesordnungspunkt> & { stimmgrundlage_id?: string | null },
+    data: Partial<Tagesordnungspunkt> & {
+      stimmgrundlage_id?: string | null; trotzdem?: boolean
+    },
   ) =>
     client.patch<Tagesordnungspunkt>(`/tagesordnungspunkte/${topId}/`, data)
       .then(r => r.data),
-  topLoeschen: (topId: string) => client.delete(`/tagesordnungspunkte/${topId}/`),
+  topLoeschen: (topId: string, trotzdem = false) =>
+    client.delete(
+      `/tagesordnungspunkte/${topId}/${trotzdem ? '?trotzdem=true' : ''}`,
+    ),
 
   // Teilnehmer und Stimmkraft
   teilnehmerErmitteln: (id: string) =>

@@ -705,4 +705,11 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
             text='Einladungen versendet.',
         )
 
+    # Ging mindestens eine (Nachtrags-)Einladung heraus, ist eine zuvor per
+    # Override nach Versand geänderte Tagesordnung wieder "gedeckt" — der
+    # Nachtrags-Hinweis im Frontend verschwindet.
+    if ergebnis['erfolgreich'] and ev.tagesordnung_nach_versand_geaendert:
+        ev.tagesordnung_nach_versand_geaendert = False
+        ev.save(update_fields=['tagesordnung_nach_versand_geaendert'])
+
     return ergebnis
