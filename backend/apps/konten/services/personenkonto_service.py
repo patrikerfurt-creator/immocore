@@ -95,6 +95,16 @@ def miet_sollstellung_detail(personenkonto, sollstellung_id) -> dict | None:
     }
 
 
+def _auszahlungen_je_mietvertrag(mv_ids, jahr: int | None) -> dict:
+    """GA-3: Summe der AKTIVEN Guthaben-Auszahlungen je Mietvertrag (``MietGuthabenAuszahlung.betrag``), optional nur ``datum__year == jahr``."""
+    from apps.buchhaltung.models import MietGuthabenAuszahlung
+
+    qs = MietGuthabenAuszahlung.objects.filter(mietvertrag_id__in=mv_ids, status='aktiv')
+    if jahr is not None:
+        qs = qs.filter(datum__year=jahr)
+    return dict(qs.values('mietvertrag_id').annotate(s=Sum('betrag')).values_list('mietvertrag_id', 's'))
+
+
 def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = None) -> dict[UUID, dict]:
     """
     Berechnet Soll, Haben und Saldo je Personenkonto.
@@ -109,7 +119,9 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
 
     Mieterkonten (Stufe 4a): Soll = Brutto der nicht stornierten `MietSollstellung`,
     Haben = Summe der aktiven `MietZahlung.betrag` (Filter nach Zahlungsdatum, nicht nach
-    Periode). Eine Überzahlung (Guthaben) ist damit als positiver Saldo sichtbar.
+    Periode). Eine Überzahlung (Guthaben) ist damit als positiver Saldo sichtbar. Eine Guthaben-
+    Auszahlung an den Mieter (GA-3) wirkt im Soll (Summe der aktiven `MietGuthabenAuszahlung`,
+    Filter `datum__year`; `soll_je_typ['guthaben_auszahlung']`): die Rueckzahlung baut das Guthaben ab.
 
     Vorzeichen aus Eigentümersicht (wie ein Bankkonto):
     saldo < 0 = Rückstand (weniger gezahlt als gefordert),
@@ -164,18 +176,23 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
         from apps.buchhaltung.models import MietZahlung
         ms_qs = MietSollstellung.objects.filter(mietvertrag_id__in=mv_ids, storniert_am__isnull=True)
         mz_qs = MietZahlung.objects.filter(mietvertrag_id__in=mv_ids, status='aktiv')
+        jahr_mv = None                                      # Wirtschaftsjahr fuer die Auszahlungen (datum__year); None = alle
         if wirtschaftsjahr_id:
             from apps.objekte.models import Wirtschaftsjahr
             try:
                 wj_ms = Wirtschaftsjahr.objects.get(pk=wirtschaftsjahr_id)
                 ms_qs = ms_qs.filter(periode__year=wj_ms.jahr)
                 mz_qs = mz_qs.filter(zahlungsdatum__year=wj_ms.jahr)
+                jahr_mv = wj_ms.jahr
             except Wirtschaftsjahr.DoesNotExist:
                 pass
         for zeile in ms_qs.values('mietvertrag_id', 'typ').annotate(s=Sum('summe_brutto')):
             mv = zeile['mietvertrag_id']
             soll_per_mv[mv] = soll_per_mv.get(mv, Decimal('0')) + zeile['s']
             soll_je_typ_per_mv.setdefault(mv, {})[zeile['typ']] = zeile['s']
+        for mv, summe in _auszahlungen_je_mietvertrag(mv_ids, jahr_mv).items():
+            soll_per_mv[mv] = soll_per_mv.get(mv, Decimal('0')) + summe        # GA-3: Guthaben-Auszahlung wirkt im Soll (N48)
+            soll_je_typ_per_mv.setdefault(mv, {})['guthaben_auszahlung'] = summe
         haben_per_mv = dict(
             mz_qs.values('mietvertrag_id').annotate(s=Sum('betrag')).values_list('mietvertrag_id', 's')
         )
@@ -337,6 +354,44 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
     return eintraege
 
 
+def _miet_auszahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
+    """GA-3: Kontoauszug-Zeilen der Guthaben-Auszahlungen eines Mieterkontos (Soll = ausgezahlter Betrag, baut das Guthaben ab).
+
+    Je Auszahlung EINE Zeile (`typ='buchung'`, `id` = Buchung der Auszahlung, damit die Buchungsdetail-Ansicht greift). Eine stornierte Auszahlung bleibt
+    sichtbar (`storniert=True`, `status='storniert'`), wirkt aber nicht auf den Saldo; ihre Storno-Gegenbuchung erscheint NICHT als eigene Zeile
+    (sonst wuerde sie doppelt gezaehlt). Filter wie der Saldo: `datum__year`.
+    """
+    from apps.buchhaltung.models import MietGuthabenAuszahlung
+
+    qs = MietGuthabenAuszahlung.objects.filter(personenkonto=pk_obj).select_related('buchung')
+    if wj_jahr is not None:
+        qs = qs.filter(datum__year=wj_jahr)
+    eintraege = []
+    for a in qs.order_by('datum', 'erstellt_am'):
+        aktiv = a.status == 'aktiv'
+        text = f'Guthaben-Auszahlung (IBAN …{a.empfaenger_iban[-4:]})' if a.empfaenger_iban else 'Guthaben-Auszahlung'
+        eintraege.append({
+            '_datum': a.datum,
+            '_sort2': a.erstellt_am,
+            'id': str(a.buchung_id),
+            'typ': 'buchung',
+            'opos_nr': None,
+            'bu_nr': a.buchung.belegnr or f'BU-{str(a.buchung_id)[:8].upper()}',
+            'buchungsdatum': str(a.datum),
+            'buchungstext': text,
+            'soll': float(a.betrag),
+            'haben': None,
+            'hat_detail': False,
+            'status': a.status,
+            'ist_betrag': None,
+            'storniert': not aktiv,
+            'storniert_am': a.storniert_am.date().isoformat() if a.storniert_am else None,
+            'storniert_grund': a.storno_grund or None,
+            'auszahlung_id': str(a.pk),
+        })
+    return eintraege
+
+
 def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     """
     Kontoauszug eines Personenkontos (Debitorensicht).
@@ -355,7 +410,8 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     `ist_betrag` als OP-Spalte, `haben` leer) PLUS je `MietZahlung` eine Zahlungszeile
     (Haben = gesamter Eingang inkl. Guthaben, Stufe 4a). Stornierte Sollstellungen und
     Zahlungen bleiben als Zeile sichtbar, zaehlen aber nicht im Saldo. Zeilen und Saldo kommen
-    nie aus den Sachbuchungen der Sollstellung/Zahlung.
+    nie aus den Sachbuchungen der Sollstellung/Zahlung. Guthaben-Auszahlungen (GA-3) stehen als Soll-Zeile
+    (`_miet_auszahlungs_eintraege`); storniert sichtbar ohne Saldowirkung.
 
     Extrahiert aus `PersonenkontoViewSet.kontoauszug` (reines Refactoring, keine
     Verhaltensänderung): die Ansicht liefert exakt dieses Dict, und der
@@ -411,6 +467,7 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
             from apps.objekte.models import Wirtschaftsjahr
             wj_jahr = Wirtschaftsjahr.objects.filter(pk=wj_id).values_list('jahr', flat=True).first()
         eintraege += _miet_zahlungs_eintraege(pk_obj, wj_jahr)
+        eintraege += _miet_auszahlungs_eintraege(pk_obj, wj_jahr)
     hausgeld_ss = [] if ist_mieter else ss_qs
     for ss in hausgeld_ss:
         typ_label = {'hausgeld': 'Hausgeld', 'sonderumlage': 'Sonderumlage', 'abrechnungsergebnis': 'Abrechnung'}.get(ss.sollstellungs_typ, ss.sollstellungs_typ)

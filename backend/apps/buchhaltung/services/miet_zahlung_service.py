@@ -1296,12 +1296,29 @@ class MietGuthaben:
     buchungsmethode: str       # 'soll' | 'ist' (Objekt-Methode)
 
 
+def _auszahlung_wirksam_zum_stichtag(auszahlung, stichtag: date) -> bool:
+    """True, wenn die Guthaben-Auszahlung am ``stichtag`` das Guthaben mindert: Auszahlungsdatum <= Stichtag und zum Stichtag nicht storniert.
+    Storno-Zeitpunkt = Buchungsdatum der Storno-Gegenbuchung (bei Ruecklauf das Datum des Eingangs), sonst der Tag von ``storniert_am``."""
+    if auszahlung.datum > stichtag:
+        return False
+    if auszahlung.storniert_am is None:
+        return True
+    storno_datum = auszahlung.storno_buchung.buchungsdatum if auszahlung.storno_buchung_id else auszahlung.storniert_am.date()
+    return storno_datum > stichtag
+
+
+def _ausgezahlt_zum_stichtag(zahlung, stichtag: date) -> Decimal:
+    """GA-3: Summe der Teile von Guthaben-Auszahlungen dieser Zahlung, die am Stichtag wirksam waren (``auszahlungsteile`` vorab geladen)."""
+    return sum((t.betrag for t in zahlung.auszahlungsteile.all() if _auszahlung_wirksam_zum_stichtag(t.auszahlung, stichtag)), _NULL)
+
+
 def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
-    """Guthaben (nicht zugeordneter Rest) aktiver Mietzahlungen auf Vertraegen mit USt-Option (nur lesend).
+    """Guthaben (nicht zugeordneter und nicht ausgezahlter Rest) aktiver Mietzahlungen auf Vertraegen mit USt-Option (nur lesend).
 
     Stand zum ``stichtag``: beruecksichtigt werden Zahlungen mit Zahlungsdatum <= Stichtag, die
     zum Stichtag noch nicht storniert waren; Zuordnungen zaehlen ab ihrem Wirksamkeitsdatum
-    (``verrechnet_am`` bzw. Zahlungsdatum) und entfallen, wenn sie am Stichtag schon storniert waren.
+    (``verrechnet_am`` bzw. Zahlungsdatum) und entfallen, wenn sie am Stichtag schon storniert waren. Teile von Guthaben-Auszahlungen (GA-3) mindern das
+    Guthaben ab ihrem Auszahlungsdatum und entfallen, wenn die Auszahlung am Stichtag schon storniert war (``_auszahlung_wirksam_zum_stichtag``).
     Liefert nur Zahlungen mit Guthaben > 0, sortiert nach Zahlungsdatum. Gutschriften aus der BK-Abrechnung (quelle 'bk_erstattung', 6c-4) fehlen
     bewusst: ihre Umsatzsteuer ist bereits zum Abrechnungsdatum gemindert (kein J2-Guthaben).
     """
@@ -1313,7 +1330,7 @@ def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
         )
         .exclude(quelle='bk_erstattung')    # 6c-4: die USt der BK-Gutschrift ist zu D gemindert (Annahme Q52/S9), kein J2-Guthaben (auch stornierte/Korrekturgutschriften)
         .select_related('personenkonto', 'mietvertrag__mieter')
-        .prefetch_related('zuordnungen')
+        .prefetch_related('zuordnungen', 'auszahlungsteile__auszahlung__storno_buchung')
         .order_by('zahlungsdatum', 'erstellt_am')
     )
     methode = 'soll' if (objekt.umsatzsteuer_pflichtig and objekt.versteuerung == 'soll') else 'ist'
@@ -1329,7 +1346,7 @@ def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
             if zu.storniert_am is not None and zu.storniert_am.date() <= stichtag:
                 continue
             zugeordnet += zu.betrag
-        guthaben = z.betrag - zugeordnet
+        guthaben = z.betrag - zugeordnet - _ausgezahlt_zum_stichtag(z, stichtag)
         if guthaben <= 0:
             continue
         mv = z.mietvertrag

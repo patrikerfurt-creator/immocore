@@ -1,4 +1,6 @@
-"""Stufe GA-2 (T20): echte Parallelitaet (TransactionTestCase, Threads) - Auszahlung gegen Auszahlung, Auszahlung gegen Zahlungs-Storno, Storno gegen Storno.
+"""Stufe GA-2/GA-3 (T20): echte Parallelitaet (TransactionTestCase, Threads) - Auszahlung gegen Auszahlung, gegen Zahlungs-Storno, Storno gegen Storno,
+gegen ``verrechne_guthaben`` (Summe zugeordnet + ausgezahlt <= Betrag), gegen ``erfasse_miet_zahlung`` auf demselben Personenkonto und gegen den Storno einer
+Kautionsverrechnung (BK-Storno: ``test_miet_guthaben_auszahlung_race_bk``).
 
 Sperrreihenfolge: Objekt (no_key) -> Personenkonto -> Kontoumsatz -> [Storno: Auszahlung] -> Quellzahlungen (nach id). Kein Deadlock, nie mehr ausgezahlt als vorhanden.
 Kein ``serialized_rollback``: Buchungsarten und Konten legt das Setup selbst an; die Tests laufen ohne --keepdb.
@@ -12,11 +14,15 @@ from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
 
-from apps.buchhaltung.models import Buchung, Buchungsart, Kontoumsatz, MietGuthabenAuszahlung, MietZahlung
+from apps.buchhaltung.models import Buchung, Buchungsart, Kontoumsatz, MietGuthabenAuszahlung, MietKautionBewegung, MietZahlung, MietZahlungZuordnung
 from apps.buchhaltung.services import miet_guthaben_auszahlung_service as gas
-from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung, storniere_miet_zahlung
+from apps.buchhaltung.services import miet_kaution_service as ks
+from apps.buchhaltung.services import miet_kaution_verrechnung_service as vs
+from apps.buchhaltung.services.miet_sollstellung_service import legt_miet_sollstellung_an
+from apps.buchhaltung.services.miet_zahlung_service import erfasse_miet_zahlung, storniere_miet_zahlung, verrechne_guthaben
 from apps.buchhaltung.tests.miet_basis import D, HEUTE, SERVICE, lege_objekt, lege_wj
 from apps.buchhaltung.tests.miet_guthaben_auszahlung_hilfen import IBAN, freigabe_ga
+from apps.buchhaltung.tests.miet_kaution_hilfen import lege_kautionskonten
 from apps.konten.models import Konto
 from apps.konten.services import personenkonto_fuer_mietvertrag_anlegen
 from apps.objekte.models import Bankkonto, Einheit
@@ -33,10 +39,10 @@ class RaceBasis(TransactionTestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(freigabe_ga().stop)
-        for nr, kz in (('019', 'GH-AUS'), ('020', 'MIET-ZA'), ('098', 'STO')):
+        for nr, kz, erloes in (('015', 'MIETE', '41500'), ('016', 'NK', '41600'), ('019', 'GH-AUS', ''), ('020', 'MIET-ZA', ''), ('048', 'KAUT-EIN', ''), ('058', 'KAUT-VER', ''), ('098', 'STO', '')):
             Buchungsart.objects.update_or_create(nr=nr, defaults=dict(
                 kuerzel=kz, bezeichnung=kz, einzelabrechnung='nein', gesamtabrechnung=False, ruecklagen_relevant=False,
-                umlage='gesperrt', beleg_pflicht=False, beschluss_pflicht=False, system_buchungsart=True, aktiv=True,
+                umlage='gesperrt', beleg_pflicht=False, beschluss_pflicht=False, system_buchungsart=True, aktiv=True, erloeskonto_default_nr=erloes,
             ))
         self.user = get_user_model().objects.create_user('race-ga', password='x')
         self.objekt = lege_objekt('990498', pflichtig=False)
@@ -161,3 +167,104 @@ class ParalleleAuszahlungTest(RaceBasis):
         z = MietZahlung.objects.get(pk=self.z.pk)
         self.assertEqual(z.betrag_ausgezahlt, sum(x.betrag for x in self.auszahlungen_aktiv()))
         self.assertEqual(z.betrag_ausgezahlt + z.guthaben, D('50.00'))
+
+
+class ParalleleVerrechnungTest(RaceBasis):
+    """Auszahlung gegen ``verrechne_guthaben`` auf dieselbe Zahlung: nie mehr zugeordnet + ausgezahlt als der Betrag, kein Haenger."""
+
+    def setUp(self):
+        super().setUp()
+        self.ss = legt_miet_sollstellung_an(self.mv, date(2027, 3, 1), self.user)           # offen 800: nimmt das Guthaben der Zahlung auf
+
+    def verrechne(self):
+        return lambda: verrechne_guthaben(MietZahlung.objects.get(pk=self.z.pk), self.user)
+
+    def pruefe_invarianten(self):
+        z = MietZahlung.objects.get(pk=self.z.pk)
+        self.assertLessEqual(z.betrag_zugeordnet + z.betrag_ausgezahlt, z.betrag)
+        self.assertEqual(z.betrag_ausgezahlt, sum((a.betrag for a in self.auszahlungen_aktiv()), D('0.00')))
+        zugeordnet = sum((zu.betrag for zu in MietZahlungZuordnung.objects.filter(zahlung=z, storniert_am__isnull=True)), D('0.00'))
+        self.assertEqual(z.betrag_zugeordnet, zugeordnet)
+        return z
+
+    def test_volles_guthaben_auszahlung_gegen_verrechnung_genau_eines(self):
+        ergebnisse = self.parallel(self.auszahlung('50.00', trotz_offener_posten=True), self.verrechne())
+        self.assertEqual(sum(e == 'ok' for e in ergebnisse), 1, ergebnisse)
+        z = self.pruefe_invarianten()
+        self.assertEqual((z.betrag_zugeordnet, z.betrag_ausgezahlt) in ((D('0.00'), D('50.00')), (D('50.00'), D('0.00'))), True, ergebnisse)
+        self.assertEqual(z.guthaben, D('0.00'))
+
+    def test_teilauszahlung_gegen_verrechnung_summe_nie_ueber_betrag(self):
+        ergebnisse = self.parallel(self.auszahlung('30.00', trotz_offener_posten=True), self.verrechne())
+        self.assertTrue(all(e == 'ok' or e.startswith('fehler') for e in ergebnisse), ergebnisse)
+        z = self.pruefe_invarianten()
+        if ergebnisse[0] == 'ok':
+            self.assertEqual((z.betrag_ausgezahlt, z.betrag_zugeordnet), (D('30.00'), D('20.00')), ergebnisse)       # Verrechnung nahm den Rest
+        else:
+            self.assertEqual((z.betrag_ausgezahlt, z.betrag_zugeordnet), (D('0.00'), D('50.00')), ergebnisse)       # Verrechnung war zuerst und nahm alles
+        self.assertEqual(z.guthaben, D('0.00') if ergebnisse[1] == 'ok' else D('20.00'))
+
+    def test_nach_verrechnung_ist_nichts_auszahlbar_und_umgekehrt(self):
+        verrechne_guthaben(MietZahlung.objects.get(pk=self.z.pk), self.user)
+        with self.assertRaises(gas.GuthabenAuszahlungFehler):
+            self.auszahlung('10.00', trotz_offener_posten=True)()
+        self.pruefe_invarianten()
+
+
+class ParalleleZahlungTest(RaceBasis):
+    """Auszahlung gegen ``erfasse_miet_zahlung`` auf demselben Personenkonto (gleiche Sperrreihenfolge Objekt -> Personenkonto)."""
+
+    def neue_zahlung(self):
+        return lambda: erfasse_miet_zahlung(self.pk, self.bank, D('100.00'), date(2027, 3, 2), self.user)
+
+    def test_auszahlung_aus_bestehender_zahlung_gegen_neue_zahlung_beide_ok(self):
+        ergebnisse = self.parallel(self.auszahlung('30.00'), self.neue_zahlung())
+        self.assertTrue(all(e == 'ok' or e == 'fehler:veraltet' for e in ergebnisse), ergebnisse)
+        if ergebnisse[0] == 'ok':
+            self.z.refresh_from_db()
+            self.assertEqual((self.z.betrag_ausgezahlt, self.z.guthaben), (D('30.00'), D('20.00')))
+        self.assertEqual(MietZahlung.objects.filter(betrag=D('100.00')).count(), 1 if ergebnisse[1] == 'ok' else 0)
+
+    def test_auszahlung_ueber_beide_quellen_je_nach_reihenfolge_ok_zu_viel_oder_veraltet(self):
+        ergebnisse = self.parallel(self.auszahlung('80.00'), self.neue_zahlung())
+        self.assertEqual(ergebnisse[1], 'ok', ergebnisse)
+        self.assertIn(ergebnisse[0], ('ok', 'fehler:betrag_ueber_guthaben', 'fehler:veraltet'), ergebnisse)       # veraltet: die Zahlung kam zwischen Vorschau und Buchen
+        for z in MietZahlung.objects.all():
+            self.assertGreaterEqual(z.guthaben, 0)
+            self.assertEqual(z.betrag_zugeordnet + z.betrag_ausgezahlt + z.guthaben, z.betrag)
+        ausgezahlt = sum((z.betrag_ausgezahlt for z in MietZahlung.objects.all()), D('0.00'))
+        self.assertEqual(ausgezahlt, D('80.00') if ergebnisse[0] == 'ok' else D('0.00'))
+        self.assertEqual(ausgezahlt, sum((a.betrag for a in self.auszahlungen_aktiv()), D('0.00')))
+
+
+@override_settings(MIET_KAUTION_AKTIV=True)
+class ParalleleKautionsverrechnungTest(RaceBasis):
+    """Auszahlung gegen den Storno einer Kautionsverrechnung desselben Mieterkontos: kein Deadlock; die Kautions-Zahlung (quelle 'kaution') ist nie auszahlbar."""
+
+    def setUp(self):
+        super().setUp()
+        lege_kautionskonten(self.wj)
+        self.ss = legt_miet_sollstellung_an(self.mv, date(2027, 3, 1), self.user)
+        kaution = ks.lege_kaution_an(self.mv, self.user, soll_betrag=D('1000.00'), raten=None)
+        ks.erfasse_eingang(kaution, D('1000.00'), date(2027, 2, 1), self.user, bank_sachkonto=self.bank, ohne_kontoumsatz_grund='bar')
+        ks.wechsle_phase(kaution, 'abrechnung', self.user)
+        vor = vs.vorschau_verrechnung(kaution, D('300.00'), date(2027, 4, 10))
+        self.bewegung = vs.erfasse_verrechnung(kaution, D('300.00'), date(2027, 4, 10), self.user, vorschau_hash=vor['vorschau_hash'], bestaetigt=True)
+        self.kaution = kaution
+
+    def test_auszahlung_gegen_storno_der_verrechnung_kein_deadlock(self):
+        ergebnisse = self.parallel(
+            self.auszahlung('30.00', trotz_offener_posten=True),
+            lambda: ks.storniere_bewegung(MietKautionBewegung.objects.get(pk=self.bewegung.pk), self.user, 'Fehlbuchung der Verrechnung'),
+        )
+        self.assertEqual(ergebnisse[1], 'ok', ergebnisse)
+        self.assertIn(ergebnisse[0], ('ok', 'fehler:veraltet'), ergebnisse)                    # die fälligen offenen Posten aendern sich durch den Storno
+        self.assertEqual(ks.bestand_am(MietKautionBewegung.objects.get(pk=self.bewegung.pk).kaution), D('1000.00'))
+        self.assertEqual(MietZahlung.objects.get(pk=self.z.pk).betrag_ausgezahlt, D('30.00') if ergebnisse[0] == 'ok' else D('0.00'))
+        self.assertFalse(MietGuthabenAuszahlung.objects.filter(teile__zahlung__quelle='kaution').exists())
+
+    def test_kautionszahlung_ist_nie_quelle_einer_auszahlung(self):
+        kz = MietZahlung.objects.get(quelle='kaution')
+        vor = gas.vorschau_auszahlung(self.pk, D('10.00'), date(2027, 4, 10), bank_sachkonto=self.bank, ohne_kontoumsatz_grund='Quittung liegt vor',
+                                      zahlung_ids=[kz.pk], trotz_offener_posten=True)
+        self.assertIn('zahlung_nicht_auszahlbar', [h['code'] for h in vor['hindernisse']])

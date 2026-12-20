@@ -691,13 +691,15 @@ def _loese_bank_auf(kaution, ku, bank_sachkonto, wj):
 def _pruefe_kontoumsatz(kaution, ku, richtung: str = 'eingang') -> None:
     """Kontoumsatz unter Sperre: zum Objekt gehoerig, offen, in der erwarteten Richtung (``richtung`` 'eingang' = Betrag > 0,
     'ausgang' = Betrag < 0), nicht anderweitig verbucht/verknuepft."""
-    from apps.buchhaltung.models import MietKautionBewegung, MietZahlung, UStFinanzamtZahlung
+    from apps.buchhaltung.models import MietGuthabenAuszahlung, MietKautionBewegung, MietZahlung, UStFinanzamtZahlung
 
     if (
         ku.status == 'verbucht'
         or MietZahlung.objects.filter(kontoumsatz=ku).exists()
         or UStFinanzamtZahlung.objects.filter(kontoumsatz=ku, status='aktiv').exists()
         or MietKautionBewegung.objects.filter(kontoumsatz=ku, storniert_am__isnull=True).exists()
+        or MietGuthabenAuszahlung.objects.filter(kontoumsatz=ku, status='aktiv').exists()           # GA-3
+        or MietGuthabenAuszahlung.objects.filter(ruecklauf_kontoumsatz=ku).exists()
     ):
         raise MietKautionKonflikt('Dieser Kontoumsatz ist bereits verbucht.')
     if ku.status not in KONTOUMSATZ_OFFEN:

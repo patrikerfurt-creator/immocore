@@ -8,7 +8,8 @@ POST  /miet-guthaben-auszahlungen/                 Auszahlung buchen (wie Vorsch
                                                    desselben Schluessels 200 mit derselben Auszahlung
 GET   /miet-guthaben-auszahlungen/                 Liste (Query: personenkonto, objekt); Antwort {schalter, auszahlungen}
 GET   /miet-guthaben-auszahlungen/<id>/            Detail
-POST  /miet-guthaben-auszahlungen/<id>/stornieren/ {grund >= 10 Zeichen, ruecklauf_kontoumsatz?}
+POST  /miet-guthaben-auszahlungen/<id>/stornieren/ {grund >= 10 Zeichen, ruecklauf_kontoumsatz?}; Antwort enthaelt 'warnungen' (z. B. Ruecklauf-IBAN passt nicht zum Empfaenger)
+GET   /miet-guthaben-auszahlungen/abstimmung/?objekt=<id>   Abstimmung A-GA1 (nur Hinweise; die Liste mit ?objekt= enthaelt sie ebenfalls)
 GET   /miet-guthaben-auszahlungen/kandidaten/?kontoumsatz=<id>   Mieterkonten des Objekts mit IBAN-Treffer und Guthaben >= |Betrag|
 
 Erfassen und Stornieren antworten 409 (Code 'schalter_aus'), solange ``MIET_GUTHABEN_AUSZAHLUNG_AKTIV`` aus ist ODER die harte Code-Konstante
@@ -70,6 +71,8 @@ class MietGuthabenAuszahlungViewSet(viewsets.ViewSet):
         if v := p.get('objekt'):
             qs = qs.filter(objekt_id=_miet_objekt({'objekt': v}).pk)
         daten = {'schalter': service.schalterstand(), 'auszahlungen': MietGuthabenAuszahlungSerializer(qs, many=True).data}
+        if v := p.get('objekt'):
+            daten['abstimmung'] = service.abstimmung_guthaben_auszahlungen(_miet_objekt({'objekt': v}))
         return Response(_dezimal_als_text(daten))
 
     def retrieve(self, request, pk=None):
@@ -77,6 +80,12 @@ class MietGuthabenAuszahlungViewSet(viewsets.ViewSet):
         if auszahlung is None:
             return Response({'error': 'Guthaben-Auszahlung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
         return self._antwort(auszahlung)
+
+    @action(detail=False, methods=['get'], url_path='abstimmung')
+    def abstimmung(self, request):
+        """``?objekt=<id>``: Abstimmung A-GA1 (nur Hinweise): Cache ``betrag_ausgezahlt`` = Teile aktiver Auszahlungen; Hauptbuch BA 019 = aktive Auszahlungen."""
+        objekt = _miet_objekt({'objekt': request.query_params.get('objekt')})
+        return Response(_dezimal_als_text({'objekt_id': objekt.pk, 'abstimmung': service.abstimmung_guthaben_auszahlungen(objekt)}))
 
     @action(detail=False, methods=['get'], url_path='kandidaten')
     def kandidaten(self, request):
@@ -121,7 +130,9 @@ class MietGuthabenAuszahlungViewSet(viewsets.ViewSet):
         eingabe.is_valid(raise_exception=True)
         d = eingabe.validated_data
         try:
-            service.storniere_auszahlung(auszahlung, request.user, d['grund'], ruecklauf_kontoumsatz=d['ruecklauf_kontoumsatz'])
+            storniert = service.storniere_auszahlung(auszahlung, request.user, d['grund'], ruecklauf_kontoumsatz=d['ruecklauf_kontoumsatz'])
         except DjVE as exc:
             return _fehlerantwort(exc)
-        return self._antwort(auszahlung)
+        antwort = self._antwort(auszahlung)
+        antwort.data['warnungen'] = _dezimal_als_text(getattr(storniert, 'storno_warnungen', []))
+        return antwort

@@ -974,9 +974,19 @@ def pruefe_buchung_manuell_aenderbar(buchung) -> None:
 MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT = (
     'Buchungen einer Mietzahlung können nur über das Storno der Zahlung am Mieterkonto geändert werden.'
 )
+MSG_BUCHUNG_GUTHABEN_AUSZAHLUNG_GESPERRT = (
+    'Buchungen einer Guthaben-Auszahlung können nur über das Storno der Guthaben-Auszahlung am Mieterkonto geändert werden '
+    '(Guthaben-Auszahlungen am Mieterkonto stornieren).'
+)
 
 
 def pruefe_buchung_nicht_miet_zahlung(buchung) -> None:
-    """Lehnt Buchungen mit ``miet_zahlung`` ab (generischer Storno, neu_buchen, PUT/PATCH/DELETE)."""
+    """Lehnt Buchungen mit ``miet_zahlung`` ab (generischer Storno, neu_buchen, PUT/PATCH/DELETE) und - GA-3 - die Buchung und die
+    Storno-Gegenbuchung einer Guthaben-Auszahlung (diese tragen ``personenkonto`` und kein ``miet_zahlung``; ohne Personenkonto keine Abfrage)."""
     if getattr(buchung, 'miet_zahlung_id', None):
         raise ValidationError(MSG_BUCHUNG_MIET_ZAHLUNG_GESPERRT)
+    if getattr(buchung, 'personenkonto_id', None) and buchung.pk is not None:
+        from apps.buchhaltung.services.miet_guthaben_auszahlung_service import buchung_gehoert_zu_auszahlung
+
+        if buchung_gehoert_zu_auszahlung(buchung.pk):
+            raise ValidationError(MSG_BUCHUNG_GUTHABEN_AUSZAHLUNG_GESPERRT)

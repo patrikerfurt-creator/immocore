@@ -804,6 +804,17 @@ def fuehre_erkennung_aus(ku):
                 )
                 regel = None
 
+        # GA-3: ein Ausgang an die IBAN eines Mieters mit auszahlbarem Guthaben wird nie ueber eine gelernte Regel auf ein Erloes-/Aufwandskonto
+        # gebucht (das waere die fachlich falsche Alternative zur Guthaben-Auszahlung); der Umsatz bleibt offen. Ohne Mieter-Guthaben/WEG falsch.
+        if regel and ku.betrag < 0 and ku.objekt_id:
+            from apps.buchhaltung.services.miet_guthaben_auszahlung_service import ausgang_betrifft_mieterguthaben
+            if ausgang_betrifft_mieterguthaben(ku):
+                logger.info(
+                    "E-Banking Stufe 2: Regel #%s bei Ausgang an Mieter mit Guthaben verworfen (Umsatz %s).",
+                    regel.id, ku.pk,
+                )
+                regel = None
+
         if regel:
             # BankMatchRegel.gegenkonto zeigt auf ein Konto EINES Wirtschafts-
             # jahres. Ohne Auflösung bucht eine gelernte Regel nach dem Jahres-

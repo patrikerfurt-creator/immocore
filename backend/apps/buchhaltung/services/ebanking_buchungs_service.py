@@ -38,6 +38,7 @@ MSG_FINANZAMT_NUR_UEBER_FINANZAMT_ZAHLUNG = (
     'Umsatzsteuer-Voranmeldung gebucht (Buchungstyp „USt-Zahlung ans Finanzamt“), nicht über das Sachkonto.'
 )
 MSG_MIETZAHLUNG_STORNO_AM_MIETERKONTO = 'Mietzahlungen werden am Mieterkonto storniert.'
+MSG_GUTHABEN_AUSZAHLUNG_STORNO_AM_MIETERKONTO = 'Guthaben-Auszahlungen am Mieterkonto stornieren.'
 MSG_RUECKLASTSCHRIFT_NICHT_STORNIERBAR = (
     'Rücklastschrift – nicht stornierbar. Die Rückbuchung einer Mieter-Lastschrift kann nicht storniert werden.'
 )
@@ -505,6 +506,11 @@ def storniere(ku, begruendung: str, storniert_von):
     # Mietkaution (Stufe 4f-8a/8b): Storno der Kautionsbewegung (Eingang, Zins, Rueckzahlung, Aufteilung) ueber den Kautionsservice.
     if original.miet_kaution_bewegung_id:
         return _storniere_miet_kaution_hook(ku, original, begruendung, storniert_von)
+
+    # Guthaben-Auszahlung an den Mieter (GA-3): Buchung (und Storno-Gegenbuchung, auch beim Ruecklauf-Eingang) nur am Mieterkonto stornieren.
+    from apps.buchhaltung.services.miet_guthaben_auszahlung_service import buchung_gehoert_zu_auszahlung
+    if buchung_gehoert_zu_auszahlung(original.pk):
+        raise ValidationError(MSG_GUTHABEN_AUSZAHLUNG_STORNO_AM_MIETERKONTO)
 
     storno_datum = timezone.now().date()
     storno_wj = _ermittle_wirtschaftsjahr_fuer_datum(ku.objekt, storno_datum)

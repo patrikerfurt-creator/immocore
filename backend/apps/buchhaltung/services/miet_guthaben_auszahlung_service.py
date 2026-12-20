@@ -15,7 +15,11 @@ Aufbau (eine Funktion = eine Aufgabe):
 * ``erfasse_auszahlung``      bucht: Schalter + harte Code-Konstante, Sperren, Plan, Hindernisse, Hash, dann Buchung/Kopf/Teile/Cache/Kontoumsatz (atomar).
 * ``storniere_auszahlung``    Gegenbuchung BA 098, Teile zurueck; ohne Ruecklauf faellt der Kontoumsatz auf offen zurueck, mit Ruecklauf-Eingang wird dieser
                               mit der Gegenbuchung verbucht.
+* ``buchung_gehoert_zu_auszahlung`` / ``ausgang_betrifft_mieterguthaben``  Lese-Hilfen der Riegel (generischer/E-Banking-Storno, gelernte Regel; GA-3).
 * ``kandidaten_zum_kontoumsatz`` Mieterkonten mit IBAN-Treffer und ausreichendem Guthaben (Lese-Hilfe).
+
+Bankkonto: nie ein Treuhand-Kautionskonto (Hindernis 'bank_kautionskonto': IBAN des Kontoumsatz-Bankkontos = ``MietKaution.anlage_iban`` des Objekts bzw. ohne
+Kontoumsatz 18100/Anlage-Sachkonto einer Kaution). Storno mit Ruecklauf: der Eingang muss auf demselben Bankkonto liegen wie die Auszahlung ('ruecklauf_bank_abweichend').
 
 Buchung (eine je Auszahlung, Datum = Auszahlungsdatum): Soll Personenkonto (``soll_konto=None, personenkonto=PK``) / Haben Bank-Sachkonto, BA 019 'GH-AUS',
 ``steuer_kz=''``, ohne USt (kein Guthaben traegt im System gebuchte USt: BK-Erstattung ist zu D gemindert, Ueberzahlung erst bei Verrechnung - J2), Beleg
@@ -39,7 +43,7 @@ from typing import Optional
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from apps.buchhaltung.services import miet_kaution_service as ks
@@ -51,6 +55,7 @@ D = Decimal
 _NULL = D('0.00')
 BA_AUSZAHLUNG = '019'                 # GH-AUS
 BA_STORNO = '098'                     # STO
+KONTO_KAUTIONSKONTO = '18100'         # Treuhand-Kautionskonto (W2: nie Quelle einer Guthaben-Auszahlung)
 KONTOUMSATZ_OFFEN = ('importiert', 'erkannt', 'vorschlag', 'unklar')
 LASTSCHRIFT_FRIST_TAGE = 56           # N45: Lastschrift erst nach der 8-Wochen-Erstattungsfrist (SEPA-Core) auszahlbar
 MIN_BEGRUENDUNG = 10
@@ -67,7 +72,13 @@ MSG_SCHALTER_AUS = (
 MSG_TECHNISCH_GESPERRT = 'Die Guthaben-Auszahlung ist bis zur ausdrücklichen Freigabe technisch gesperrt.'
 
 # Hindernis-Codes, die als Zustandskonflikt (REST 409) statt als Eingabefehler (400) gelten.
-KONFLIKT_CODES = ('schalter_aus', 'ust_schalter_aus', 'ku_verbucht', 'veraltet', 'bereits_storniert', 'quelle_nicht_aktiv', 'ku_race')
+KONFLIKT_CODES = (
+    'schalter_aus', 'ust_schalter_aus', 'ku_verbucht', 'veraltet', 'bereits_storniert', 'quelle_nicht_aktiv', 'idempotenz_konflikt', 'integritaetskonflikt',
+)
+
+# Constraint-Namen, die beim Anlegen des Kopfs einen bekannten Konflikt bedeuten (siehe ``_konflikt_aus_integrity``).
+_CONSTRAINT_KU_AKTIV = 'uniq_miet_gh_ausz_ku_aktiv'
+_CONSTRAINT_IDEMPOTENZ = 'idempotenz_schluessel'
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +447,48 @@ def _bank_und_wj(plan: AuszahlungsPlan, bank_sachkonto) -> None:
     plan.bank = bank
 
 
+def _ist_kautionskonto_umsatz(objekt_id, ku, wj) -> bool:
+    """True, wenn das Bankkonto des Kontoumsatzes ein Kautionskonto (``MietKaution.anlage_iban``) des Objekts ist - egal ob zu einer oder einer anderen
+    Kaution: ``_kautionsbank_des_kontoumsatzes`` meldet beides (Konto oder ValidationError), kein Treffer = None. Eine beliebige Kaution mit Anlage-IBAN
+    genuegt, weil die Funktion zusaetzlich alle ANDEREN Kautionen des Objekts prueft."""
+    from apps.buchhaltung.models import MietKaution
+
+    kaution = MietKaution.objects.filter(objekt_id=objekt_id).exclude(anlage_iban='').first()
+    if kaution is None:
+        return False
+    try:
+        return ks._kautionsbank_des_kontoumsatzes(kaution, ku, wj) is not None
+    except ValidationError:
+        return True
+
+
+def _ist_kautions_sachkonto(objekt_id, konto) -> bool:
+    """True fuer das Kautionskonto 18100 und jedes als Anlage-Sachkonto einer Kaution des Objekts hinterlegte Konto (Vergleich ueber die Kontonummer)."""
+    from apps.buchhaltung.models import MietKaution
+
+    if konto.kontonummer == KONTO_KAUTIONSKONTO:
+        return True
+    return MietKaution.objects.filter(objekt_id=objekt_id, anlage_bank_sachkonto__kontonummer=konto.kontonummer).exists()
+
+
+def _pruefe_kein_kautionskonto(plan: AuszahlungsPlan, bank_sachkonto) -> None:
+    """Hindernis 'bank_kautionskonto': Guthaben wird nie vom Treuhand-Kautionskonto ausgezahlt. Mit Kontoumsatz: dessen Bankkonto ist ein Kautionskonto;
+    ohne Kontoumsatz: das gewaehlte Sachkonto ist 18100 bzw. ein Anlage-Sachkonto einer Kaution."""
+    ku, pk = plan.kontoumsatz, plan.personenkonto
+    if plan.wj is None:
+        return
+    if ku is not None:
+        treffer = _ist_kautionskonto_umsatz(pk.objekt_id, ku, plan.wj)
+    else:
+        treffer = plan.bank is not None and _ist_kautions_sachkonto(pk.objekt_id, plan.bank)
+    if treffer:
+        plan.hindernis(
+            'bank_kautionskonto',
+            'Das Bankkonto gehört zu einer Mietkaution (Treuhand-Kautionskonto): Mieterguthaben darf nicht vom Kautionskonto ausgezahlt werden. '
+            'Bitte die Auszahlung vom Bewirtschaftungskonto buchen bzw. die Kaution über die Kautionsrückzahlung abwickeln.',
+        )
+
+
 def _empfaenger(plan: AuszahlungsPlan, abweichend: str) -> None:
     """Empfaenger-IBAN/-Name; mit Kontoumsatz muss dessen Gegen-IBAN dem Mieter gehoeren (sonst Hindernis, nur mit Begruendung aufhebbar)."""
     from apps.buchhaltung.services import miet_erkennungs_service as erk
@@ -566,6 +619,7 @@ def plane_auszahlung(personenkonto, betrag, datum, *, kontoumsatz=None, bank_sac
     _betrag_und_datum(plan, betrag, datum)
     _beleg_ohne_kontoumsatz(plan, ks._text(ohne_kontoumsatz_grund))
     _bank_und_wj(plan, bank_sachkonto)
+    _pruefe_kein_kautionskonto(plan, bank_sachkonto)
     _empfaenger(plan, ks._text(abweichender_empfaenger_begruendung))
     _kontohinweise(plan)
     _offene_posten(plan, trotz_offener_posten)
@@ -619,6 +673,25 @@ def _pruefe_vorschau_hash(erwartet, aktuell: str) -> None:
         raise GuthabenAuszahlungKonflikt('Die Vorschau ist veraltet (Daten haben sich geändert) — bitte die Vorschau neu abrufen.', 'veraltet')
 
 
+def _constraint_name(exc: IntegrityError) -> str:
+    """Name des verletzten DB-Constraints (psycopg: ``exc.__cause__.diag.constraint_name``); '' wenn der Treiber ihn nicht liefert."""
+    diag = getattr(exc.__cause__, 'diag', None)
+    return getattr(diag, 'constraint_name', None) or ''
+
+
+def _konflikt_aus_integrity(exc: IntegrityError) -> GuthabenAuszahlungKonflikt:
+    """Uebersetzt eine ``IntegrityError`` beim Anlegen des Kopfs anhand des Constraint-Namens: gleichzeitig verbuchter Kontoumsatz -> 'ku_verbucht',
+    doppelter Idempotenzschluessel -> 'idempotenz_konflikt', jeder andere Constraint -> 'integritaetskonflikt' (mit dem Namen in der Meldung)."""
+    name = _constraint_name(exc)
+    if name == _CONSTRAINT_KU_AKTIV:
+        return GuthabenAuszahlungKonflikt('Dieser Kontoumsatz ist bereits verbucht.', 'ku_verbucht')
+    if _CONSTRAINT_IDEMPOTENZ in name:
+        return GuthabenAuszahlungKonflikt('Dieser Idempotenzschlüssel wurde gleichzeitig für eine andere Auszahlung verwendet.', 'idempotenz_konflikt')
+    return GuthabenAuszahlungKonflikt(
+        f'Die Auszahlung verletzt eine Datenbankregel{f" ({name})" if name else ""} und wurde nicht gebucht.', 'integritaetskonflikt',
+    )
+
+
 def _buche(plan: AuszahlungsPlan, user, idempotenz_schluessel, abweichend: str):
     """Schreibt Buchung, Kopf, Teile, Cache der Quellzahlungen und setzt den Kontoumsatz auf verbucht (der Plan ist geprueft und gesperrt)."""
     from apps.buchhaltung.models import Buchung, MietGuthabenAuszahlung, MietGuthabenAuszahlungTeil
@@ -641,7 +714,7 @@ def _buche(plan: AuszahlungsPlan, user, idempotenz_schluessel, abweichend: str):
                 trotz_offener_posten=plan.trotz_offener_posten, buchung=buchung, idempotenz_schluessel=idempotenz_schluessel, erstellt_von=user,
             )
     except IntegrityError as exc:
-        raise GuthabenAuszahlungKonflikt('Dieser Kontoumsatz ist bereits verbucht.', 'ku_verbucht') from exc
+        raise _konflikt_aus_integrity(exc) from exc
     for zahlung, _guthaben, teil in plan.teile:
         MietGuthabenAuszahlungTeil.objects.create(auszahlung=auszahlung, zahlung=zahlung, betrag=teil)
         zahlung.betrag_ausgezahlt += teil
@@ -723,6 +796,40 @@ def _pruefe_ruecklauf(a, ruecklauf) -> None:
         raise GuthabenAuszahlungFehler('Der Rücklauf darf nicht vor dem Auszahlungsdatum liegen.', 'ruecklauf_datum')
 
 
+def _pruefe_ruecklauf_bank(a, ruecklauf, wj) -> None:
+    """W1: Die Gegenbuchung bucht auf das Bankkonto der urspruenglichen Auszahlung. Der Ruecklauf-Eingang muss deshalb auf demselben Konto liegen
+    (``_ermittle_bank_sachkonto`` des Eingangs == Konto der Auszahlungsbuchung), sonst ``ruecklauf_bank_abweichend`` (400); ein Eingang auf einem
+    Kautionskonto ist 'bank_kautionskonto'. Kein Schreiben."""
+    from apps.buchhaltung.services.ebanking_buchungs_service import _ermittle_bank_sachkonto
+
+    if _ist_kautionskonto_umsatz(a.objekt_id, ruecklauf, wj):
+        raise GuthabenAuszahlungFehler('Der Rücklauf-Kontoumsatz liegt auf einem Kautionskonto und kann nicht gegen eine Guthaben-Auszahlung gebucht werden.', 'bank_kautionskonto')
+    original_nr = a.buchung.haben_konto.kontonummer
+    bank = _ermittle_bank_sachkonto(ruecklauf)
+    if bank is None or bank.kontonummer != original_nr:
+        gefunden = bank.kontonummer if bank is not None else 'keines'
+        raise GuthabenAuszahlungFehler(
+            f'Der Rücklauf-Eingang liegt auf einem anderen Bankkonto ({gefunden}) als die Auszahlung ({original_nr}); die Gegenbuchung würde auf das falsche Konto gehen.',
+            'ruecklauf_bank_abweichend',
+        )
+
+
+def _ruecklauf_warnungen(a, ruecklauf) -> list:
+    """Hinweis (kein Hindernis), wenn die Absender-IBAN des Ruecklauf-Eingangs nicht zur Empfaenger-IBAN der Auszahlung passt."""
+    from apps.buchhaltung.services import miet_erkennungs_service as erk
+
+    if ruecklauf is None:
+        return []
+    erwartet, tatsaechlich = erk.normalisiere_iban(a.empfaenger_iban), erk.normalisiere_iban(ruecklauf.auftraggeber_iban)
+    if erwartet and tatsaechlich and erwartet != tatsaechlich:
+        return [_warnung(
+            'ruecklauf_iban_abweichend',
+            f'Die IBAN des Rücklaufs ({erk.maskiere_iban(ruecklauf.auftraggeber_iban)}) passt nicht zur Empfänger-IBAN der Auszahlung ({erk.maskiere_iban(a.empfaenger_iban)}); '
+            'bitte prüfen, ob es sich wirklich um den Rücklauf dieser Überweisung handelt.',
+        )]
+    return []
+
+
 def _sperre_fuer_storno(auszahlung, ruecklauf):
     """Sperrt in der Reihenfolge Objekt -> Personenkonto -> Kontoumsatz/Kontoumsaetze (nach ID) -> Auszahlung -> Quellzahlungen (nach ID);
     liefert (Auszahlung, Kontoumsatz oder None, Ruecklauf oder None, Quellzahlungen)."""
@@ -748,7 +855,9 @@ def storniere_auszahlung(auszahlung, user, grund: str, ruecklauf_kontoumsatz=Non
     Nur wenn ALLE Quellzahlungen noch aktiv sind (nach einer Ruecklastschrift o. ae. ``GuthabenAuszahlungKonflikt`` 'quelle_nicht_aktiv', 409). Datum der Gegenbuchung:
     max(Original, heute) im offenen Wirtschaftsjahr, bzw. das Datum des Ruecklauf-Kontoumsatzes (Eingang ueber genau den Betrag, offen): dann bleibt der
     urspruengliche Ausgang verbucht und der Ruecklauf wird mit der Gegenbuchung verbucht (Fehlbuchung dagegen: ohne Ruecklauf faellt der Ausgangs-Kontoumsatz
-    auf offen zurueck). ``grund`` mindestens 10 Zeichen. Schalter und harte Code-Konstante wie beim Erfassen. Rueckgabe: die Auszahlung.
+    auf offen zurueck). Der Ruecklauf muss auf demselben Bankkonto liegen wie die Auszahlung (sonst 400 'ruecklauf_bank_abweichend'); passt seine IBAN nicht zur
+    Empfaenger-IBAN, steht ein Hinweis in ``a.storno_warnungen`` (kein Hindernis). ``grund`` mindestens 10 Zeichen. Schalter und harte Code-Konstante
+    wie beim Erfassen. Rueckgabe: die Auszahlung.
     """
     pruefe_freigabe()
     if user is None:
@@ -770,6 +879,8 @@ def storniere_auszahlung(auszahlung, user, grund: str, ruecklauf_kontoumsatz=Non
     except ValidationError as exc:
         raise GuthabenAuszahlungFehler(exc.messages[0], 'wj_fehlt_oder_geschlossen') from exc
     original = a.buchung
+    if ruecklauf is not None:
+        _pruefe_ruecklauf_bank(a, ruecklauf, wj)
     try:
         bank = zs._konto_strikt(wj, original.haben_konto.kontonummer, original.haben_konto.kontoname or 'Bank')
     except ValidationError as exc:
@@ -803,6 +914,7 @@ def storniere_auszahlung(auszahlung, user, grund: str, ruecklauf_kontoumsatz=Non
         ku.verbucht_am = None
         ku.verbucht_von = None
         ku.save(update_fields=['status', 'buchung', 'verbucht_am', 'verbucht_von'])
+    a.storno_warnungen = _ruecklauf_warnungen(a, ruecklauf)
     return a
 
 
@@ -822,6 +934,33 @@ def auszahlungen(personenkonto=None, objekt=None):
     if objekt is not None:
         qs = qs.filter(objekt=objekt)
     return qs
+
+
+def buchung_gehoert_zu_auszahlung(buchung_id) -> bool:
+    """True, wenn die Buchung die Auszahlungsbuchung oder die Storno-Gegenbuchung einer Guthaben-Auszahlung ist (Riegel fuer generischen Storno und
+    E-Banking-Storno; auch bei stornierter Auszahlung und Ruecklauf-Variante)."""
+    from apps.buchhaltung.models import MietGuthabenAuszahlung
+
+    if buchung_id is None:
+        return False
+    return MietGuthabenAuszahlung.objects.filter(Q(buchung_id=buchung_id) | Q(storno_buchung_id=buchung_id)).exists()
+
+
+def ausgang_betrifft_mieterguthaben(ku) -> bool:
+    """True, wenn ein Bank-Ausgang (``ku.betrag < 0``) an die IBAN eines Mieters des Objekts geht, dessen Vertrag auszahlbares Guthaben hat
+    (aktive Zahlung mit Guthaben > 0, nie Kaution). Verwendung: eine gelernte E-Banking-Regel wird bei einem solchen Ausgang verworfen (der Umsatz
+    bleibt offen und wird als Guthaben-Auszahlung gebucht, nicht auf ein Erloes-/Aufwandskonto); Muster ``miet_kaution_service.ausgang_betrifft_mietkaution``."""
+    from apps.buchhaltung.models import MietZahlung
+    from apps.buchhaltung.services.miet_erkennungs_service import mietvertrag_ids_zur_iban
+
+    if ku.betrag is None or ku.betrag >= 0 or not ku.objekt_id:
+        return False
+    vertraege = mietvertrag_ids_zur_iban(ku)
+    if not vertraege:
+        return False
+    return MietZahlung.objects.filter(
+        mietvertrag_id__in=vertraege, objekt_id=ku.objekt_id, status='aktiv', betrag__gt=F('betrag_zugeordnet') + F('betrag_ausgezahlt'),
+    ).exclude(quelle='kaution').exists()
 
 
 def kandidaten_zum_kontoumsatz(kontoumsatz) -> list:
@@ -845,3 +984,61 @@ def kandidaten_zum_kontoumsatz(kontoumsatz) -> list:
                 'vertragsnummer': pk.mietvertrag.vertragsnummer, 'mieter_name': pk.mietvertrag.mieter.name, 'guthaben': guthaben,
             })
     return ergebnis
+
+
+# ---------------------------------------------------------------------------
+# Abstimmung A-GA1 (nur Hinweise, rein lesend)
+# ---------------------------------------------------------------------------
+
+STATUS_OK, STATUS_HINWEIS = 'ok', 'hinweis'
+
+
+def _abst_eintrag(kennung: str, titel: str, ok: bool, text: str, betrag) -> dict:
+    return {'kennung': kennung, 'titel': titel, 'status': STATUS_OK if ok else STATUS_HINWEIS, 'text': text, 'betrag': betrag}
+
+
+def _abst_cache_gegen_teile(objekt) -> dict:
+    """A-GA1a: Summe ``MietZahlung.betrag_ausgezahlt`` gegen Summe der Teile AKTIVER Auszahlungen (Gesamtsumme und Zahl der Zahlungen mit Abweichung)."""
+    from apps.buchhaltung.models import MietGuthabenAuszahlungTeil, MietZahlung
+
+    cache = {z: b for z, b in MietZahlung.objects.filter(objekt=objekt).values_list('pk', 'betrag_ausgezahlt')}
+    teile = {
+        z: b for z, b in MietGuthabenAuszahlungTeil.objects.filter(auszahlung__objekt=objekt, auszahlung__status='aktiv')
+        .values('zahlung_id').annotate(s=Sum('betrag')).values_list('zahlung_id', 's')
+    }
+    abweichend = sum(1 for z in set(cache) | set(teile) if cache.get(z, _NULL) != teile.get(z, _NULL))
+    return {'cache': sum(cache.values(), _NULL), 'teile': sum(teile.values(), _NULL), 'abweichende_zahlungen': abweichend}
+
+
+def _abst_hauptbuch_gegen_auszahlungen(objekt) -> dict:
+    """A-GA1b: Summe Hauptbuch BA 019 abzueglich ihrer Storno-Gegenbuchungen gegen die Summe der aktiven Auszahlungen."""
+    from apps.buchhaltung.models import Buchung, MietGuthabenAuszahlung
+
+    ausgezahlt = Buchung.objects.filter(objekt=objekt, buchungsart__nr=BA_AUSZAHLUNG).exclude(status='entwurf')
+    gebucht = ausgezahlt.aggregate(s=Sum('betrag'))['s'] or _NULL
+    gegen = Buchung.objects.filter(objekt=objekt, storno_von__in=ausgezahlt).aggregate(s=Sum('betrag'))['s'] or _NULL
+    aktiv = MietGuthabenAuszahlung.objects.filter(objekt=objekt, status='aktiv').aggregate(s=Sum('betrag'))['s'] or _NULL
+    return {'hauptbuch': gebucht - gegen, 'auszahlungen': aktiv}
+
+
+def abstimmung_guthaben_auszahlungen(objekt) -> list:
+    """Abstimmung A-GA1 der Guthaben-Auszahlungen eines Objekts - NUR HINWEISE (schreibt nichts, sperrt nichts); Eintraege wie ``bk_abstimmung``:
+    ``{'kennung', 'titel', 'status' ('ok'|'hinweis'), 'text', 'betrag' (Abweichung)}``.
+
+    * **A-GA1a** Summe ``MietZahlung.betrag_ausgezahlt`` (Cache) = Summe der Teile aktiver Auszahlungen.
+    * **A-GA1b** Summe Hauptbuch BA 019 'GH-AUS' abzueglich der Storno-Gegenbuchungen = Summe der aktiven Auszahlungen.
+    """
+    a = _abst_cache_gegen_teile(objekt)
+    b = _abst_hauptbuch_gegen_auszahlungen(objekt)
+    diff_a, diff_b = a['cache'] - a['teile'], b['hauptbuch'] - b['auszahlungen']
+    return [
+        _abst_eintrag(
+            'A-GA1a', 'Ausgezahlt je Zahlung gegen Auszahlungsteile', diff_a == 0 and a['abweichende_zahlungen'] == 0,
+            f'Summe der ausgezahlten Beträge an den Zahlungen: {_euro(a["cache"])}; Summe der Teile aktiver Auszahlungen: {_euro(a["teile"])}'
+            + (f'; {a["abweichende_zahlungen"]} Zahlung(en) mit Abweichung.' if a['abweichende_zahlungen'] else '.'), diff_a,
+        ),
+        _abst_eintrag(
+            'A-GA1b', 'Hauptbuch BA 019 gegen aktive Auszahlungen', diff_b == 0,
+            f'Hauptbuch (BA 019 abzüglich Storno-Gegenbuchungen): {_euro(b["hauptbuch"])}; Summe der aktiven Auszahlungen: {_euro(b["auszahlungen"])}.', diff_b,
+        ),
+    ]
