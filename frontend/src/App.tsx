@@ -79,6 +79,7 @@ import { SonderumlageListe } from './pages/abrechnung-wp/sonderumlage/Sonderumla
 import { SonderumlageWizard } from './pages/abrechnung-wp/sonderumlage/SonderumlageWizard'
 import { SonderumlageDetail } from './pages/abrechnung-wp/sonderumlage/SonderumlageDetail'
 import { BKMieterSeite } from './pages/abrechnung-wp/bk-mieter/BKMieterSeite'
+import { BKAbrechnungDetail } from './pages/abrechnung-wp/bk-mieter/BKAbrechnungDetail'
 import { JahresabrechnungListe } from './pages/abrechnung-wp/jahresabrechnung/JahresabrechnungListe'
 import { JahresabrechnungWizard } from './pages/abrechnung-wp/jahresabrechnung/JahresabrechnungWizard'
 import { HandwerkerauftraegeListe } from './pages/handwerker/HandwerkerauftraegeListe'
@@ -214,6 +215,7 @@ export default function App() {
             <Route path="abrechnung-wp/sonderumlage/wizard" element={<SonderumlageWizard />} />
             <Route path="abrechnung-wp/sonderumlage/:id" element={<SonderumlageDetail />} />
             <Route path="abrechnung-wp/bk-mieter" element={<BKMieterSeite />} />
+            <Route path="abrechnung-wp/bk-mieter/:id" element={<BKAbrechnungDetail />} />
             <Route path="abrechnung-wp/jahresabrechnung" element={<JahresabrechnungListe />} />
             <Route path="abrechnung-wp/jahresabrechnung/wizard" element={<JahresabrechnungWizard />} />
             <Route path="*" element={<Navigate to="/" replace />} />

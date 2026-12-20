@@ -1,7 +1,8 @@
 import { apiFehler } from '../../../api/fehler'
 import type { BKHinweis, BKSchluesselArt } from '../../../api/mietBkStammdaten'
 import type {
-  BKAbrechnung, BKAbrechnungDetail, BKBuchungsstatus, BKMieterabrechnung, BKQuelle, BKSchalter, BKStatus, BKVerbuchungsvorschau,
+  BKAbrechnung, BKAbrechnungDetail, BKBuchungsstatus, BKKostenposition, BKKostenpositionEingabe, BKMieterabrechnung, BKQuelle, BKSchalter,
+  BKStatus, BKVerbuchungsvorschau,
 } from '../../../api/mietBkAbrechnung'
 import { heuteIso } from '../../buchhaltung/mietKaution'
 
@@ -520,4 +521,129 @@ export function schrittStatus(d: BKAbrechnungDetail): Record<Schritt, SchrittZus
   }
   if (fest) for (const s of ['kosten', 'extern', 'nutzer', 'vorschau', 'pruefen'] as const) z[s] = 'gesperrt'
   return z
+}
+
+// ---------------------------------------------------------------------------
+// Stufe 6e-2: Liste, Kostenpositionen, externe Verteilung, Altsystem-Vorauszahlung
+// ---------------------------------------------------------------------------
+
+export const MIN_BEGRUENDUNG = 10
+
+/** Erste Abrechnung (außer storniert/ersetzt) mit überlappendem Zeitraum: Ziel des Links bei „409: es gibt schon eine Abrechnung“. */
+export function ueberlappendeAbrechnung(vorhandene: BKAbrechnung[], von: string, bis: string): BKAbrechnung | null {
+  return vorhandene.find(
+    a => a.status !== 'storniert' && a.status !== 'ersetzt' && a.zeitraum_von <= bis && a.zeitraum_bis >= von,
+  ) ?? null
+}
+
+const VERMIETER_GRUND_LABEL: Record<string, string> = {
+  leerstand: 'Leerstand',
+  kein_umlagemodell: 'Vertrag ohne Betriebskostenumlage (Pauschale oder keine Umlage)',
+  kostenart_nicht_vereinbart: 'Kostenart im Vertrag nicht vereinbart',
+  extern_rest: 'Rest der Messdienst-Verteilung',
+}
+
+/** `gruende` des Vermieteranteils: Text direkt, Objekt (Grund -> Beträge) und Liste in Klartext (unbekannte Schlüssel unverändert). */
+export function vermieterGruende(gruende: unknown): string[] {
+  if (gruende == null) return []
+  if (typeof gruende === 'string') return [VERMIETER_GRUND_LABEL[gruende] ?? gruende]
+  if (Array.isArray(gruende)) return gruende.flatMap(g => vermieterGruende(g))
+  if (typeof gruende === 'object') {
+    return Object.entries(gruende as Record<string, unknown>).map(([grund, wert]) => {
+      const name = VERMIETER_GRUND_LABEL[grund] ?? grund
+      const brutto = wert && typeof wert === 'object' ? (wert as { brutto?: unknown }).brutto : undefined
+      return brutto != null && brutto !== '' ? `${name}: ${bkEuro(brutto as string)}` : name
+    })
+  }
+  return [String(gruende)]
+}
+
+/** Aufwand laut Buchungen und Abweichung zum Beleg einer Position (nur Quelle „buchungen“; sonst null). */
+export function positionAbweichung(p: Pick<BKKostenposition, 'quelle' | 'herkunft'>): { gebucht: string | null; abweichung: string | null } {
+  if (p.quelle !== 'buchungen' || !p.herkunft) return { gebucht: null, abweichung: null }
+  const h = p.herkunft as { summe_gebucht?: unknown; abweichung?: { betrag?: unknown } | null }
+  const gebucht = typeof h.summe_gebucht === 'string' ? h.summe_gebucht : null
+  const abw = h.abweichung && typeof h.abweichung === 'object' && typeof h.abweichung.betrag === 'string' ? h.abweichung.betrag : null
+  return { gebucht, abweichung: abw }
+}
+export const hatAbweichung = (abweichung: string | null): boolean => abweichung !== null && cent(abweichung) !== 0
+
+export const ABWEICHUNG_HINWEIS =
+  'Gebuchter Aufwand weicht vom Beleg ab, z. B. wegen nicht abziehbarer Vorsteuer; umgelegt wird der Belegwert.'
+
+export const istExternePosition = (p: Pick<BKKostenposition, 'schluessel'>): boolean => p.schluessel === 'extern' || p.schluessel === 'verbrauch'
+
+/** Gespeicherte externe Verteilung einer Position (`herkunft.externe_verteilung.je_vertrag`), sonst null. */
+export function gespeicherteExterneVerteilung(
+  p: Pick<BKKostenposition, 'herkunft'>,
+): { jeVertrag: Record<string, { betrag_netto: string; betrag_brutto: string }>; begruendung: string } | null {
+  const ev = (p.herkunft as { externe_verteilung?: { je_vertrag?: unknown; begruendung?: unknown } | null } | null)?.externe_verteilung
+  if (!ev || typeof ev !== 'object' || !ev.je_vertrag || typeof ev.je_vertrag !== 'object') return null
+  return { jeVertrag: ev.je_vertrag as Record<string, { betrag_netto: string; betrag_brutto: string }>, begruendung: typeof ev.begruendung === 'string' ? ev.begruendung : '' }
+}
+
+/** Zusammenfassung der Eingaben der externen Verteilung: Summe brutto und Rest (= Vermieteranteil) gegen den Positionsbetrag. */
+export function externeVerteilungSumme(zeilen: ExterneVerteilungZeile[], positionBrutto: string | number): { summe: number; rest: number } {
+  const summeCent = zeilen.reduce((s, z) => {
+    const b = bkBetragEingabe(z.brutto, { nullErlaubt: true })
+    return s + (b === null ? 0 : cent(b))
+  }, 0)
+  return { summe: summeCent / 100, rest: (cent(positionBrutto) - summeCent) / 100 }
+}
+
+export interface PositionWerte {
+  kostenart: string; quelle: Exclude<BKQuelle, 'buchungen'>; konto: string; bezeichnung: string; netto: string; ust: string
+  schluessel: BKSchluesselArt; begruendung: string
+}
+
+/** Eingabe der manuellen Kostenposition -> API-Payload oder Fehlertexte je Feld. Netto > 0, USt optional (leer = 0), Begründung ab 10 Zeichen. */
+export function baueKostenposition(w: PositionWerte): { payload: BKKostenpositionEingabe } | { fehler: Record<string, string> } {
+  const fehler: Record<string, string> = {}
+  if (!w.kostenart) fehler.kostenart = 'Bitte eine Kostenart wählen.'
+  if (!w.bezeichnung.trim()) fehler.bezeichnung = 'Bitte eine Bezeichnung angeben.'
+  const konto = w.konto.trim()
+  if (konto && !(/^\d{5}$/.test(konto) && Number(konto) >= 50000 && Number(konto) <= 55999)) {
+    fehler.kontonummer = 'Bitte ein Kostenkonto aus dem Bereich 50000 bis 55999 angeben (oder leer lassen).'
+  }
+  const netto = bkBetragEingabe(w.netto)
+  if (netto === null) fehler.betrag_netto = 'Bitte den Nettobetrag angeben (größer 0).'
+  const ust = w.ust.trim() ? bkBetragEingabe(w.ust, { nullErlaubt: true }) : '0.00'
+  if (ust === null) fehler.ust_beleg = 'Bitte die Umsatzsteuer laut Beleg als Betrag angeben (0 ist erlaubt).'
+  if (w.begruendung.trim().length < MIN_BEGRUENDUNG) fehler.begruendung = `Bitte eine Begründung mit mindestens ${MIN_BEGRUENDUNG} Zeichen angeben.`
+  if (Object.keys(fehler).length > 0 || netto === null || ust === null) return { fehler }
+  return {
+    payload: {
+      kostenart: w.kostenart, kontonummer: konto || undefined, bezeichnung: w.bezeichnung.trim(), betrag_netto: netto, ust_beleg: ust,
+      schluessel: w.schluessel, begruendung: w.begruendung.trim(), quelle: w.quelle,
+    },
+  }
+}
+
+/** Brutto der Position aus Netto + USt (nur Anzeige im Dialog); null bei ungültiger Eingabe. */
+export function positionBruttoAnzeige(netto: string, ust: string): string | null {
+  const n = bkBetragEingabe(netto)
+  const u = ust.trim() ? bkBetragEingabe(ust, { nullErlaubt: true }) : '0.00'
+  return n === null || u === null ? null : ((cent(n) + cent(u)) / 100).toFixed(2)
+}
+
+/**
+ * Altsystem-Vorauszahlung: Netto und USt (steuerfrei: USt immer 0), Begründung ab 10 Zeichen, außer beide Beträge sind 0 (Eintrag entfernen).
+ */
+export function baueAltsystemVz(
+  w: { netto: string; ust: string; begruendung: string; steuerpflichtig: boolean },
+): { netto: string; ust: string; begruendung: string } | { fehler: string } {
+  const netto = w.netto.trim() ? bkBetragEingabe(w.netto, { nullErlaubt: true }) : '0.00'
+  const ust = w.steuerpflichtig && w.ust.trim() ? bkBetragEingabe(w.ust, { nullErlaubt: true }) : '0.00'
+  if (netto === null) return { fehler: 'Bitte den Betrag als Zahl angeben (0 ist erlaubt).' }
+  if (ust === null) return { fehler: 'Bitte die Umsatzsteuer als Zahl angeben (0 ist erlaubt).' }
+  const null0 = cent(netto) === 0 && cent(ust) === 0
+  const begruendung = null0 ? '' : w.begruendung.trim()
+  if (!null0 && begruendung.length < MIN_BEGRUENDUNG) return { fehler: `Bitte eine Begründung mit mindestens ${MIN_BEGRUENDUNG} Zeichen angeben.` }
+  return { netto, ust, begruendung }
+}
+
+/** Betrag für ein Eingabefeld: 0 oder leer -> '' , sonst deutsches Format ohne Tausenderpunkt ("1234,50"). */
+export function betragFeld(v: string | number | null | undefined): string {
+  const n = Number(v ?? 0)
+  return n === 0 ? '' : n.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false })
 }

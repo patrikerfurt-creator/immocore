@@ -3,7 +3,8 @@ import {
   HINWEIS_AKTION, HINWEIS_GRUPPE, aktiveVersion, baueExterneVerteilung, bkAktionen, bkBetragEingabe, bkDatum, bkFehler, bkFehlerText,
   ergebnisText, fristAmpel, gruppiereHinweise, gruppiereListe, kette, kostenAnzeige, nurHindernisse, nurInfos, nurWarnungen, offeneVersion,
   schrittStatus, standardWirtschaftsjahr, startSchritt, stornoFreigabe, ustSatzText, verbuchenFreigabe, vzAnzeige, zeitraumAusMonaten,
-  zeitraumText, wirtschaftsjahrEnde,
+  zeitraumText, wirtschaftsjahrEnde, baueAltsystemVz, baueKostenposition, betragFeld, externeVerteilungSumme, gespeicherteExterneVerteilung,
+  hatAbweichung, istExternePosition, positionAbweichung, positionBruttoAnzeige, ueberlappendeAbrechnung, vermieterGruende,
 } from './bkMieter'
 import { abrechnung, detail, hinweis, mieter, schalter, verbuchungsvorschau } from './bkMieter.testdaten'
 import type { BKStatus } from '../../../api/mietBkAbrechnung'
@@ -327,5 +328,79 @@ describe('startSchritt und schrittStatus', () => {
     }))
     expect(ok).toMatchObject({ kosten: 'ok', extern: 'ok', vorschau: 'ok' })
     expect(schrittStatus(detail({ status: 'verbucht' }))).toMatchObject({ kosten: 'gesperrt', pruefen: 'gesperrt', verbuchen: 'ok', versand: 'offen' })
+  })
+})
+
+
+describe('Stufe 6e-2: Liste und Dialoge (rein)', () => {
+  it('ueberlappendeAbrechnung: überlappender Zeitraum, storniert/ersetzt zählen nicht', () => {
+    const l = [
+      abrechnung({ id: 'a1', status: 'storniert' }),
+      abrechnung({ id: 'a2', status: 'ersetzt', version: 1 }),
+      abrechnung({ id: 'a3', status: 'berechnet', version: 2 }),
+      abrechnung({ id: 'a4', zeitraum_von: '2025-01-01', zeitraum_bis: '2025-12-31' }),
+    ]
+    expect(ueberlappendeAbrechnung(l, '2026-06-01', '2026-06-30')?.id).toBe('a3')
+    expect(ueberlappendeAbrechnung(l, '2025-12-31', '2026-01-01')?.id).toBe('a3')
+    expect(ueberlappendeAbrechnung(l, '2027-01-01', '2027-12-31')).toBeNull()
+  })
+
+  it('vermieterGruende: Text, Objekt (Grund -> Beträge), Liste und unbekannte Schlüssel', () => {
+    expect(vermieterGruende('leerstand')).toEqual(['Leerstand'])
+    expect(norm(vermieterGruende({ leerstand: { netto: '10.00', brutto: '11.90' } })[0])).toBe('Leerstand: 11,90 €')
+    expect(vermieterGruende({ etwas_neues: {} })).toEqual(['etwas_neues'])
+    expect(vermieterGruende(['leerstand', 'extern_rest'])).toEqual(['Leerstand', 'Rest der Messdienst-Verteilung'])
+    expect(vermieterGruende(null)).toEqual([])
+  })
+
+  it('positionAbweichung: nur bei Quelle „buchungen“; hatAbweichung ignoriert 0,00', () => {
+    const p = { quelle: 'buchungen', herkunft: { summe_gebucht: '90.00', abweichung: { betrag: '10.00', gruende: ['vorsteuer_voll'] } } } as never
+    expect(positionAbweichung(p)).toEqual({ gebucht: '90.00', abweichung: '10.00' })
+    expect(positionAbweichung({ quelle: 'manuell', herkunft: { summe_gebucht: '1.00' } } as never)).toEqual({ gebucht: null, abweichung: null })
+    expect(hatAbweichung('10.00')).toBe(true)
+    expect(hatAbweichung('0.00')).toBe(false)
+    expect(hatAbweichung(null)).toBe(false)
+  })
+
+  it('externe Verteilung: Lesen, Summe und Rest, Position mit Messdienst-Schlüssel', () => {
+    const p = { herkunft: { externe_verteilung: { je_vertrag: { mv1: { betrag_netto: '10.00', betrag_brutto: '11.90' } }, begruendung: 'Abrechnung Techem' } } } as never
+    expect(gespeicherteExterneVerteilung(p)).toEqual({ jeVertrag: { mv1: { betrag_netto: '10.00', betrag_brutto: '11.90' } }, begruendung: 'Abrechnung Techem' })
+    expect(gespeicherteExterneVerteilung({ herkunft: {} } as never)).toBeNull()
+    expect(gespeicherteExterneVerteilung({ herkunft: null } as never)).toBeNull()
+    expect(externeVerteilungSumme([{ mietvertrag: 'a', netto: '', brutto: '40,00' }, { mietvertrag: 'b', netto: '', brutto: 'x' }], '100.00'))
+      .toEqual({ summe: 40, rest: 60 })
+    expect(istExternePosition({ schluessel: 'verbrauch' })).toBe(true)
+    expect(istExternePosition({ schluessel: 'flaeche' })).toBe(false)
+  })
+
+  it('baueKostenposition: Pflichtangaben, Konto 50000 bis 55999, Begründung ab 10 Zeichen', () => {
+    const ok = { kostenart: 'ka1', quelle: 'manuell', konto: '', bezeichnung: ' Hausmeister ', netto: '1.000,50', ust: '', schluessel: 'flaeche', begruendung: 'Rechnung liegt vor.' } as const
+    expect(baueKostenposition(ok)).toEqual({
+      payload: {
+        kostenart: 'ka1', kontonummer: undefined, bezeichnung: 'Hausmeister', betrag_netto: '1000.50', ust_beleg: '0.00', schluessel: 'flaeche',
+        begruendung: 'Rechnung liegt vor.', quelle: 'manuell',
+      },
+    })
+    const f = baueKostenposition({ ...ok, kostenart: '', konto: '49999', netto: '0', ust: 'x', begruendung: 'kurz' })
+    expect('fehler' in f && Object.keys(f.fehler).sort()).toEqual(['begruendung', 'betrag_netto', 'kontonummer', 'kostenart', 'ust_beleg'])
+    expect('payload' in baueKostenposition({ ...ok, konto: '50100', ust: '190,00' })).toBe(true)
+    expect(positionBruttoAnzeige('1000,00', '190,00')).toBe('1190.00')
+    expect(positionBruttoAnzeige('', '')).toBeNull()
+  })
+
+  it('baueAltsystemVz: steuerfrei ohne USt, 0/0 ohne Begründung erlaubt, sonst Begründung ab 10 Zeichen', () => {
+    expect(baueAltsystemVz({ netto: '120,00', ust: '22,80', begruendung: 'Altsystem Januar bis März', steuerpflichtig: true }))
+      .toEqual({ netto: '120.00', ust: '22.80', begruendung: 'Altsystem Januar bis März' })
+    expect(baueAltsystemVz({ netto: '120,00', ust: '22,80', begruendung: 'Altsystem Januar bis März', steuerpflichtig: false }))
+      .toEqual({ netto: '120.00', ust: '0.00', begruendung: 'Altsystem Januar bis März' })
+    expect(baueAltsystemVz({ netto: '', ust: '', begruendung: '', steuerpflichtig: true })).toEqual({ netto: '0.00', ust: '0.00', begruendung: '' })
+    expect(baueAltsystemVz({ netto: '5', ust: '', begruendung: 'zu kurz', steuerpflichtig: true })).toHaveProperty('fehler')
+    expect(baueAltsystemVz({ netto: 'abc', ust: '', begruendung: '', steuerpflichtig: true })).toHaveProperty('fehler')
+  })
+
+  it('betragFeld: 0 -> leer, sonst deutsches Format ohne Tausenderpunkt', () => {
+    expect(betragFeld('0.00')).toBe('')
+    expect(betragFeld('1234.5')).toBe('1234,50')
+    expect(betragFeld(null)).toBe('')
   })
 })
