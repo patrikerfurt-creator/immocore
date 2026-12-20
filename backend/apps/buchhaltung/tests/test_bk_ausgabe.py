@@ -145,7 +145,7 @@ class Test2SteuerpflichtigTest(AusgabeBasis):
         abr = self.verbuchte()
         self.assertEqual(self.erzeuge(abr).status_code, 200)
         t = self.text_final(abr, self.v1)
-        for erwartet in ('200,00', '38,00', '238,00', '19', 'Steuernummer: 12/345/67890', f'BK2027-{self.v1.vertragsnummer}-V1', 'Leistungs- und Abrechnungszeitraum',
+        for erwartet in ('200,00', '38,00', '238,00', '19', 'Steuernummer: 12/345/67890', f'BK2027-{self.v1.vertragsnummer}-1-V1', 'Leistungs- und Abrechnungszeitraum',
                          '01.01.2027 – 31.12.2027', 'Haus Verwaltung GmbH', 'Hauptstraße 1', 'Abrechnungsdatum 15.01.2028', 'Nachzahlung von 238,00 €'):
             self.assertIn(erwartet, t)
         self.assertIn(IBAN[:4] + ' ' + IBAN[4:8], t)
@@ -162,7 +162,7 @@ class Test2SteuerpflichtigTest(AusgabeBasis):
         abr = self.verbuchte()
         r = self.client.get(f'{API}/abrechnungen/{abr.pk}/').data
         je_vertrag = {str(m['mietvertrag']): m['rechnungsnummer'] for m in r['mieterabrechnungen']}
-        self.assertEqual(je_vertrag, {str(self.v1.pk): f'BK2027-{self.v1.vertragsnummer}-V1', str(self.v2.pk): None})
+        self.assertEqual(je_vertrag, {str(self.v1.pk): f'BK2027-{self.v1.vertragsnummer}-1-V1', str(self.v2.pk): None})
 
 
 class Test3RundungsausgleichTest(AusgabeBasis):
@@ -506,7 +506,7 @@ class Test9InhalteTest(AusgabeBasis):
         t = self.text_entwurf(abr, self.v2)
         self.assertIn('innerhalb von 30 Tagen nach Zugang dieser Abrechnung', t)
         self.assertIn('IBAN DE02 1203 0000 0000 2020 51', t)
-        self.assertIn(f'Verwendungszweck Vertrag {self.v2.vertragsnummer} BK 2027', t)
+        self.assertIn(f'Verwendungszweck Betriebskostenabrechnung Vertrag {self.v2.vertragsnummer}', t)
         self.assertNotRegex(t, r'fällig am|zahlbar bis')
 
     def test_ergebnis_null_ausgeglichen(self):
@@ -552,7 +552,7 @@ class Test10KorrekturTest(KorrekturBasis):
         with dokument.datei.open('rb') as f:
             t = text_von(f.read())
         for erwartet in ('Korrektur (Version 2) der Abrechnung vom 15.01.2028', 'Bisher abgerechnet', 'Nachzahlung 238,00 €', 'Neues Ergebnis', '357,00 €', 'Differenz',
-                         '119,00 €', '100,00 €', '19,00 €', f'BK2027-{self.v1.vertragsnummer}-V2', 'Nachzahlung von 119,00 €'):
+                         '119,00 €', '100,00 €', '19,00 €', f'BK2027-{self.v1.vertragsnummer}-1-V2', 'Nachzahlung von 119,00 €'):
             self.assertIn(erwartet, t)
         self.assertEqual(dokument.dateiname, f'BK_990601_2027_{self.v1.vertragsnummer}_V2.pdf')
 

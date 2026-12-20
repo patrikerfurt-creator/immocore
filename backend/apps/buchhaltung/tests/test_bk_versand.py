@@ -911,8 +911,8 @@ class Test20RegistryKontextTest(VersandBasis):
 # Test 21: Threads - Versand gegen Storno
 # ===========================================================================
 
-class Test21VersandGegenStornoTest(VerbuchenRaceBasis):
-    """Versenden (Schreiben -> Objekt/Abrechnung beim Vermerken) parallel zum Storno (Objekt -> ...): kein Deadlock, beide Wege enden konsistent."""
+class VersandRaceBasis(VerbuchenRaceBasis):
+    """Race-Basis fuer Versand-Tests: verbuchte Abrechnung mit finalen PDFs, freigegebenes Anschreiben fuer V1 (E-Mail), Mailversand gemockt (``self.mail``)."""
 
     def setUp(self):
         super().setUp()
@@ -949,6 +949,10 @@ class Test21VersandGegenStornoTest(VerbuchenRaceBasis):
         versand.bereite_versand_vor(self.abr, self.user, ids=[MietBKMieterabrechnung.objects.get(abrechnung=self.abr, mietvertrag=self.v1).pk])
         self.schreiben = Schreiben.objects.get(bk_mieterabrechnung__mietvertrag=self.v1)
         schreiben_service.freigeben(self.schreiben, self.user)
+
+
+class Test21VersandGegenStornoTest(VersandRaceBasis):
+    """Versenden (Schreiben -> Objekt/Abrechnung beim Vermerken) parallel zum Storno (Objekt -> ...): kein Deadlock, beide Wege enden konsistent."""
 
     def test_versenden_parallel_zum_storno_kein_deadlock(self):
         def versenden():

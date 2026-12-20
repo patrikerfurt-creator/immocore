@@ -96,6 +96,17 @@ def _set_once_verletzt(geaendert: set, bereits_gesetzt) -> set:
     return {f for f in MIETERABRECHNUNG_SET_ONCE if f in geaendert and bereits_gesetzt(f)}
 
 
+def _meldung_nachweis_journal(sammel: bool = False) -> str:
+    art = 'Sammel-Update unzulässig' if sammel else 'geändert'
+    return (f'Das Nachweis-Journal der Mieterabrechnung (zugang_nachweis) wird nur ergänzt und kann nicht überschrieben oder gekürzt werden ({art}). '
+            'Ein neuer Eintrag wird an den bisherigen Text angehängt.')
+
+
+def _nachweis_nur_angehaengt(alt, neu) -> bool:
+    """Das Journal ``zugang_nachweis`` darf nur wachsen: der neue Wert muss mit dem alten beginnen (leer -> beliebig)."""
+    return not alt or (isinstance(neu, str) and neu.startswith(alt))
+
+
 def _meldung_set_once(felder: set, sammel: bool = False) -> str:
     art = 'Sammel-Update unzulässig' if sammel else 'geändert'
     return (f'Dokument und Versandangaben der Mieterabrechnung werden nur einmal gesetzt und sind danach unveränderlich ({art}: {", ".join(sorted(felder))}). '
@@ -135,6 +146,8 @@ def pruefe_bk_mieterabrechnung_aenderung(mieterabrechnung: MietBKMieterabrechnun
     verletzt = _set_once_verletzt(geaendert, lambda f: getattr(gespeichert, f + '_id' if f == 'dokument' else f) not in (None, ''))
     if verletzt:
         raise BKAbrechnungKonflikt(_meldung_set_once(verletzt))
+    if 'zugang_nachweis' in geaendert and not _nachweis_nur_angehaengt(gespeichert.zugang_nachweis, mieterabrechnung.zugang_nachweis):
+        raise BKAbrechnungKonflikt(_meldung_nachweis_journal())
 
 
 def _hat_gesetzte_zeilen(queryset, feld: str) -> bool:
@@ -155,6 +168,11 @@ def pruefe_bk_mieterabrechnung_update(queryset, felder: dict) -> None:
         verletzt = {f for f in MIETERABRECHNUNG_SET_ONCE if f in geaendert and _hat_gesetzte_zeilen(queryset, f)}
         if verletzt:
             raise BKAbrechnungKonflikt(_meldung_set_once(verletzt, sammel=True))
+        if 'zugang_nachweis' in geaendert:
+            neu = felder.get('zugang_nachweis')
+            alte = queryset.filter(abrechnung__status=kopf_status).values_list('zugang_nachweis', flat=True)
+            if not all(_nachweis_nur_angehaengt(alt, neu) for alt in alte):       # Ausdruecke (F/Concat) sind nicht pruefbar und gelten als Ueberschreiben
+                raise BKAbrechnungKonflikt(_meldung_nachweis_journal(sammel=True))
 
 
 def _pruefe_bearbeitbar(abrechnung: MietBKAbrechnung) -> None:

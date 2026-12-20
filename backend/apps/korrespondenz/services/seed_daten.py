@@ -387,6 +387,9 @@ _BK_GUTHABEN_KORREKTUR = (
     'Wir haben es Ihrem Mieterkonto gutgeschrieben. Über Auszahlung oder Verrechnung informieren wir Sie gesondert.'
 )
 _BK_AUSGEGLICHEN = 'Die Abrechnung ist ausgeglichen: Es ergibt sich weder eine Nachzahlung noch ein Guthaben.'
+_BK_AUSGEGLICHEN_KORREKTUR = (
+    'Gegenüber unserer bisherigen Abrechnung ergibt sich keine Änderung; die bisherige Forderung bzw. das bisherige Guthaben bleibt bestehen.'
+)
 _BK_ABSCHLUSS = (
     'Die Einzelheiten der Berechnung entnehmen Sie bitte der Anlage. Die Belege zu den Betriebskosten können Sie nach Terminvereinbarung bei uns einsehen.'
 )
@@ -409,7 +412,8 @@ BK_ABRECHNUNG_MIETER = dict(
         {'typ': 'bedingt', 'bedingung': 'bk.ist_nachzahlung and bk.ist_korrektur', 'inhalt': _BK_NACHZAHLUNG_KORREKTUR},
         {'typ': 'bedingt', 'bedingung': 'bk.ist_guthaben and not bk.ist_korrektur', 'inhalt': _BK_GUTHABEN},
         {'typ': 'bedingt', 'bedingung': 'bk.ist_guthaben and bk.ist_korrektur', 'inhalt': _BK_GUTHABEN_KORREKTUR},
-        {'typ': 'bedingt', 'bedingung': 'bk.ist_ausgeglichen', 'inhalt': _BK_AUSGEGLICHEN},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_ausgeglichen and not bk.ist_korrektur', 'inhalt': _BK_AUSGEGLICHEN},
+        {'typ': 'bedingt', 'bedingung': 'bk.ist_ausgeglichen and bk.ist_korrektur', 'inhalt': _BK_AUSGEGLICHEN_KORREKTUR},
         {'typ': 'text', 'inhalt': _BK_ABSCHLUSS},
         {'typ': 'text', 'inhalt': _RUECKFRAGEN},
     ],

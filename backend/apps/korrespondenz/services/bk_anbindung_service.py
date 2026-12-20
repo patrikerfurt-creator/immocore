@@ -5,8 +5,9 @@ Je Mieterabrechnung entsteht EIN Einzelschreiben (Anschreiben, Vorlage mit Anlas
 
 * ``erstelle_schreiben(ma, user, kanal=...)``  legt das gerenderte Schreiben an (``zur_pruefung``); nicht erzeugbar -> ``ValidationError``.
 * ``anlagen_fuer(schreiben)``                  die BK-Abrechnung (gespeichertes PDF aus dem DMS, sha256-Abgleich) als Anlage; ohne Dokument ``RenderFehler``.
-* ``pruefe_versand_erlaubt(schreiben)``        Hook in ``schreiben_service.versenden`` (explizit, kein Signal): Schalter, Kopfstatus verbucht/versendet, Dokument gesetzt.
-* ``nach_versand(schreiben, user)``            Hook in ``schreiben_service._schliesse_ab_wenn_fertig``: vermerkt den Versand an der Mieterabrechnung.
+* ``pruefe_versand_erlaubt(schreiben)``        Hook in ``schreiben_service.versenden``/``_freigeben`` und im Druckstapel (explizit, kein Signal): Schalter, Kopfstatus verbucht/versendet,
+                                               Dokument gesetzt; sperrt Objekt und Abrechnung (Race gegen Storno). ``ist_versandfaehig`` = dieselbe Pruefung als Ja/Nein.
+* ``nach_versand(schreiben, user)``            Hook in ``schreiben_service._schliesse_ab_wenn_fertig``: vermerkt den Versand an der Mieterabrechnung (Savepoint, wirft nie; Fehler -> Aufgabe).
 * ``behandle_storno(abrechnung_ids, user)``    nach dem Commit von Storno/Ersetzen: offene Schreiben verwerfen, versendete/freigegebene -> Frontoffice-Aufgabe.
 
 Sperrreihenfolge: ``schreiben_service`` sperrt zuerst das Schreiben; die Folgebuchung (``bk_versand_service.vermerke_versand``) sperrt danach Objekt -> Abrechnung -> ...
@@ -15,7 +16,7 @@ Damit daraus kein Deadlock gegen Storno/Verbuchen (Objekt -> ...) entsteht, laeu
 import logging
 
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 from apps.korrespondenz.models import Schreiben
 
@@ -48,9 +49,11 @@ def _kopfstatus(ma) -> str:
     return MietBKAbrechnung.objects.filter(pk=ma.abrechnung_id).values_list('status', flat=True).first()
 
 
-def _pruefe_ma_versandfaehig(ma) -> None:
-    """Kopfstatus verbucht/versendet UND Dokument gesetzt - sonst ``ValidationError`` (kein Versand einer stornierten/ersetzten/noch nicht erzeugten Abrechnung)."""
-    status = _kopfstatus(ma)
+def _pruefe_ma_versandfaehig(ma, status=None) -> None:
+    """Kopfstatus verbucht/versendet UND Dokument gesetzt - sonst ``ValidationError`` (kein Versand einer stornierten/ersetzten/noch nicht erzeugten Abrechnung).
+
+    ``status``: der Kopfstatus, den der Aufrufer unter Sperre gelesen hat; ohne Angabe wird er ungesperrt aus der Datenbank gelesen."""
+    status = status if status is not None else _kopfstatus(ma)
     if status not in STATUS_KOPF_VERSENDBAR:
         raise ValidationError(
             f'Die Betriebskostenabrechnung (Vertrag {ma.mietvertrag.vertragsnummer}) hat den Status „{status}“ und wird nicht versendet '
@@ -114,19 +117,67 @@ def anlagen_fuer(schreiben):
 
 
 def pruefe_versand_erlaubt(schreiben) -> None:
-    """Hook in ``schreiben_service.versenden`` (vor dem Mailversand): ``pruefe_bk_aktiv()`` (Schalter UND harte Code-Sperre), Kopfstatus verbucht/versendet,
-    Dokument gesetzt. Sonst ``ValidationError`` - gesendet wird nichts."""
+    """Hook im Schreiben-Pfad (``schreiben_service.versenden``, ``_freigeben``, Druckstapel): ``pruefe_bk_aktiv()`` (Schalter UND harte Code-Sperre), Kopfstatus
+    verbucht/versendet, Dokument gesetzt. Sonst ``ValidationError`` - gesendet/gedruckt wird nichts.
+
+    Muss in einer Transaktion laufen: Objekt und Abrechnung werden gesperrt (Reihenfolge Schreiben -> Objekt -> Abrechnung wie ``vermerke_versand``, das Schreiben haelt der
+    Aufrufer schon) und die Sperre haelt bis zum Ende der Transaktion. Ein paralleler Storno/Ersetzen wartet damit, bis Mail und Statusuebergang committet sind, und sieht dann
+    ein versendetes Schreiben (-> Frontoffice-Aufgabe); umgekehrt sieht der Versand einen schon committeten Storno."""
     from apps.buchhaltung.services import bk_verbuchung_service as verbuchung
 
     verbuchung.pruefe_bk_aktiv()
-    _pruefe_ma_versandfaehig(_lade(schreiben.bk_mieterabrechnung_id))
+    ma = _lade(schreiben.bk_mieterabrechnung_id)
+    abrechnung = verbuchung._sperre_objekt_und_abrechnung(ma.abrechnung_id)
+    _pruefe_ma_versandfaehig(ma, abrechnung.status)
+
+
+def ist_versandfaehig(schreiben) -> bool:
+    """Wie ``pruefe_versand_erlaubt`` (gleiche Sperren), aber als Ja/Nein: ``False`` statt ``ValidationError``. Fuer den Druckstapel, der nicht versendbare Briefe auslaesst."""
+    try:
+        pruefe_versand_erlaubt(schreiben)
+    except ValidationError:
+        return False
+    return True
+
+
+def melde_versandvermerk_fehlt(schreiben, user) -> None:
+    """Frontoffice-Aufgabe: das Anschreiben ist versendet, der Versand konnte aber nicht an der Mieterabrechnung vermerkt werden (Nachtrag per ``erfasse_versand_manuell``)."""
+    from apps.buchhaltung.models import FrontofficeAufgabe
+
+    ma = schreiben.bk_mieterabrechnung
+    if FrontofficeAufgabe.objects.filter(objekt=schreiben.objekt, aufgabe_typ='schreiben_zur_pruefung',
+                                         beschreibung__contains=f'Das Schreiben {schreiben.nummer} wurde versendet').exists():
+        return
+    FrontofficeAufgabe.objects.create(
+        objekt=schreiben.objekt, aufgabe_typ='schreiben_zur_pruefung',
+        beschreibung=(
+            f'Versandvermerk nachtragen: Das Schreiben {schreiben.nummer} wurde versendet (Betriebskostenabrechnung Vertrag {ma.mietvertrag.vertragsnummer} '
+            f'an {schreiben.empfaenger.name}), der Versand konnte aber nicht an der Mieterabrechnung vermerkt werden. Bitte den Versand '
+            'ueber "Versand ausserhalb des Systems erfassen" (Versandweg, Datum, Nachweis) nachtragen; das Schreiben nicht erneut versenden.'
+        ),
+        einheit_nr=schreiben.einheit.einheit_nr if schreiben.einheit_id else '',
+        erstellt_von=user,
+    )
 
 
 def nach_versand(schreiben, user) -> None:
-    """Hook in ``schreiben_service._schliesse_ab_wenn_fertig``: das Schreiben ist ``versendet`` -> Versand an der Mieterabrechnung vermerken."""
+    """Hook in ``schreiben_service._schliesse_ab_wenn_fertig``: das Schreiben ist ``versendet`` -> Versand an der Mieterabrechnung vermerken.
+
+    Laeuft in einem Savepoint und wirft nie: die Mail ist zu diesem Zeitpunkt schon raus, ein Fehler hier darf den Statusuebergang ``versendet`` nicht zurueckrollen (sonst
+    koennte ``versenden`` ein zweites Mal senden). Im Fehlerfall: Log + ``FrontofficeAufgabe`` (Nachtrag ueber ``erfasse_versand_manuell``; ein ``versendet``es Schreiben zaehlt dort
+    nicht als offen)."""
     from apps.buchhaltung.services import bk_versand_service
 
-    bk_versand_service.vermerke_versand(schreiben, user)
+    try:
+        with transaction.atomic():
+            bk_versand_service.vermerke_versand(schreiben, user)
+    except Exception:  # noqa: BLE001 - die Mail ist schon raus; Fehler melden statt den Versandstatus zurueckzurollen
+        logger.exception('Versand des BK-Anschreibens %s konnte nicht an der Mieterabrechnung vermerkt werden.', schreiben.nummer)
+        try:
+            with transaction.atomic():
+                melde_versandvermerk_fehlt(schreiben, user)
+        except Exception:  # noqa: BLE001
+            logger.exception('Frontoffice-Aufgabe zum fehlenden Versandvermerk (Schreiben %s) konnte nicht angelegt werden.', schreiben.nummer)
 
 
 # --------------------------------------------------------------------------
@@ -152,7 +203,8 @@ def melde_korrekturschreiben(schreiben, user, abrechnung=None) -> None:
         return                                                  # je Schreiben nur eine Aufgabe (z. B. Ersetzen, spaeter Storno der Kette)
     stand = {
         'versendet': 'bereits versendet',
-    }.get(schreiben.status, 'bereits freigegeben (PDF vorhanden) und kann nicht mehr verworfen werden; der Versand wird unterbunden')
+    }.get(schreiben.status, 'bereits freigegeben (PDF vorhanden) und kann nicht mehr verworfen werden; es wird weder per E-Mail versendet noch in einen Druckstapel '
+                            'aufgenommen (ein schon gedruckter Brief muss zurueckgehalten werden)')
     FrontofficeAufgabe.objects.create(
         objekt=schreiben.objekt, aufgabe_typ='schreiben_zur_pruefung',
         beschreibung=(
@@ -163,6 +215,13 @@ def melde_korrekturschreiben(schreiben, user, abrechnung=None) -> None:
         einheit_nr=schreiben.einheit.einheit_nr if schreiben.einheit_id else '',
         erstellt_von=user,
     )
+
+
+def melde_wenn_abrechnung_inaktiv(schreiben, user) -> None:
+    """Ist die Abrechnung des Schreibens storniert/ersetzt: Frontoffice-Aufgabe "Korrekturschreiben" sicherstellen (je Schreiben nur eine); sonst nichts."""
+    abrechnung = Schreiben.objects.select_related('bk_mieterabrechnung__abrechnung').get(pk=schreiben.pk).bk_mieterabrechnung.abrechnung
+    if abrechnung.status in ('storniert', 'ersetzt'):
+        melde_korrekturschreiben(schreiben, user, abrechnung)
 
 
 def _behandle(schreiben, user) -> str:
@@ -180,7 +239,7 @@ def behandle_storno(abrechnung_ids, user) -> dict:
 
     * ``entwurf``/``zur_pruefung`` (nichts ging raus, kein PDF): verworfen (damit wird auch der Teil-Unique-Index frei).
     * ``freigegeben``/``versand_fehlgeschlagen``/``versendet``: das Schreiben bleibt (revisionssicheres PDF, GoBD) und es entsteht eine ``FrontofficeAufgabe``
-      (Typ ``schreiben_zur_pruefung``, "Korrekturschreiben ..."). Ein noch nicht versendetes Schreiben wird von ``pruefe_versand_erlaubt`` nicht mehr versendet.
+      (Typ ``schreiben_zur_pruefung``, "Korrekturschreiben ..."). Ein noch nicht versendetes Schreiben wird von ``pruefe_versand_erlaubt`` nicht mehr versendet/freigegeben und vom Druckstapel ausgelassen.
 
     Aufruf NACH dem Commit (``transaction.on_commit``), nie in der Transaktion des Stornos. Wirft nie: ein Fehler je Schreiben wird protokolliert und gezaehlt.
     """

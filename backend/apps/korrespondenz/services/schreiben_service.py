@@ -396,6 +396,9 @@ def _anlagen_fuer(schreiben: Schreiben):
 def _freigeben(schreiben: Schreiben, user) -> Schreiben:
     _sperre(schreiben)
     _erwarte_status(schreiben, ('zur_pruefung',), 'freigegeben')
+    if schreiben.bk_mieterabrechnung_id:
+        from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert dieses Modul
+        bk_anbindung_service.pruefe_versand_erlaubt(schreiben)       # explizit im Pfad: ein liegengebliebenes Anschreiben zu storniert/ersetzt wird nicht mehr freigegeben
     kontext, ergebnis, briefbogen = _rekonstruiere(schreiben)
     pdf_service.erzeuge_schreiben_dokument(
         schreiben, kontext, briefbogen, ergebnis, user, anlagen=_anlagen_fuer(schreiben),
@@ -556,8 +559,21 @@ def bestaetige_druckstapel(stapel: Druckstapel, user) -> Druckstapel:
     # Feste Sperrreihenfolge (Deadlock-Schutz): ein BK-Versand sperrt nach dem Schreiben das Objekt (Objekt -> Abrechnung ...), parallele Stapel
     # duerfen die Zeilen daher nur in derselben Reihenfolge anfassen.
     for schreiben in stapel.schreiben.select_for_update(of=('self',)).select_related('druckstapel').order_by('objekt_id', 'pk'):
+        if schreiben.bk_mieterabrechnung_id and not _bk_schreiben_versandfaehig(schreiben, user):
+            continue                                                  # BK-Abrechnung inzwischen storniert/ersetzt: nicht als versendet buchen (Aufgabe liegt vor)
         _schliesse_ab_wenn_fertig(schreiben, user)
     return stapel
+
+
+def _bk_schreiben_versandfaehig(schreiben: Schreiben, user) -> bool:
+    """Prueft ein BK-Anschreiben in einem zu bestaetigenden Druckstapel (explizit, kein Signal). ``False``: bleibt ``freigegeben`` (nicht versendet, die Mieterabrechnung
+    bleibt unveraendert); ist die Abrechnung storniert/ersetzt, ist die Frontoffice-Aufgabe "Korrekturschreiben" sichergestellt."""
+    from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert dieses Modul
+
+    if bk_anbindung_service.ist_versandfaehig(schreiben):
+        return True
+    bk_anbindung_service.melde_wenn_abrechnung_inaktiv(schreiben, user)
+    return False
 
 
 # --------------------------------------------------------------------------

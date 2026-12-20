@@ -27,6 +27,7 @@ from . import kanal_service
 
 DRUCKBEREIT_STATUS = ('freigegeben', 'versand_fehlgeschlagen')
 DOKUMENT_KATEGORIE = 'Korrespondenz'
+BK_KOPF_VERSENDBAR = ('verbucht', 'versendet')            # = bk_anbindung_service.STATUS_KOPF_VERSENDBAR (kein Import: Zyklus)
 
 
 def druckbereite_schreiben(objekt=None):
@@ -39,6 +40,10 @@ def druckbereite_schreiben(objekt=None):
         | Q(vorlage_version__vorlage__anlass=kanal_service.STUFE_3_ANLASS)
         | Q(mahnung__mahnstufe__gte=kanal_service.STUFE_3)
         | Q(mahnung__mahnstufe=F('mahnung__personenkonto__objekt__mahn_einstellung__anzahl_mahnstufen'))
+    ).filter(
+        # BK-Anschreiben (6d-2) nur, solange die Abrechnung versendbar ist (Kopf verbucht/versendet, finales PDF); Schalter/Sperre prueft ``erzeuge`` je Schreiben.
+        Q(bk_mieterabrechnung__isnull=True)
+        | Q(bk_mieterabrechnung__abrechnung__status__in=BK_KOPF_VERSENDBAR, bk_mieterabrechnung__dokument__isnull=False)
     ).select_related('objekt', 'empfaenger', 'einheit', 'dokument', 'vorlage_version__vorlage')
     if objekt is not None:
         qs = qs.filter(objekt=objekt)
@@ -54,6 +59,18 @@ def _pruefe_druckbereit(schreiben) -> None:
         raise ValidationError(f'{schreiben.nummer} hat noch kein PDF.')
     if not kanal_service.braucht_brief(schreiben):
         raise ValidationError(f'{schreiben.nummer} wird nicht als Brief versendet.')
+    if schreiben.bk_mieterabrechnung_id:
+        from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert schreiben_service
+        try:
+            bk_anbindung_service.pruefe_versand_erlaubt(schreiben)       # explizit im Pfad: storniert/ersetzt/Schalter aus => kein Druck
+        except ValidationError as exc:
+            raise ValidationError(f'{schreiben.nummer}: {exc.messages[0]}') from exc
+
+
+def _bk_versandfaehig(schreiben) -> bool:
+    from . import bk_anbindung_service  # lazy: bk_anbindung_service importiert schreiben_service
+
+    return bk_anbindung_service.ist_versandfaehig(schreiben)
 
 
 def sortierschluessel(schreiben) -> tuple:
@@ -113,12 +130,14 @@ def erzeuge(user, schreiben_ids=None, objekt=None) -> Druckstapel:
     """Erzeugt einen Druckstapel samt Sammel-PDF.
 
     ``schreiben_ids``: bestimmte Schreiben; ohne Angabe alle druckbereiten
-    (optional eingeschränkt auf ``objekt``). Ein nicht druckbereites Schreiben
-    in der Auswahl ist ein Fehler (nichts wird stillschweigend ausgelassen).
+    (optional eingeschränkt auf ``objekt``; BK-Briefe zu einer nicht mehr versendbaren
+    Abrechnung - storniert/ersetzt/Schalter aus - lässt diese Sammelauswahl aus). Ein nicht
+    druckbereites Schreiben in einer ausdrücklichen Auswahl ist ein Fehler (nichts wird
+    stillschweigend ausgelassen).
     """
     if schreiben_ids:
         auswahl = list(
-            Schreiben.objects.select_for_update(of=("self",)).filter(pk__in=schreiben_ids)
+            Schreiben.objects.select_for_update(of=("self",)).filter(pk__in=schreiben_ids).order_by('objekt_id', 'pk')
             .select_related('objekt', 'empfaenger', 'einheit', 'dokument',
                             'vorlage_version__vorlage', 'mahnung')
         )
@@ -128,10 +147,11 @@ def erzeuge(user, schreiben_ids=None, objekt=None) -> Druckstapel:
     else:
         ids = list(druckbereite_schreiben(objekt).values_list('pk', flat=True))
         auswahl = list(
-            Schreiben.objects.select_for_update(of=("self",)).filter(pk__in=ids)
+            Schreiben.objects.select_for_update(of=("self",)).filter(pk__in=ids).order_by('objekt_id', 'pk')
             .select_related('objekt', 'empfaenger', 'einheit', 'dokument',
                             'vorlage_version__vorlage', 'mahnung')
         )
+        auswahl = [s for s in auswahl if not s.bk_mieterabrechnung_id or _bk_versandfaehig(s)]    # nicht versendbare BK-Briefe werden ausgelassen
     if not auswahl:
         raise ValidationError('Keine druckbereiten Briefe vorhanden.')
     for schreiben in auswahl:

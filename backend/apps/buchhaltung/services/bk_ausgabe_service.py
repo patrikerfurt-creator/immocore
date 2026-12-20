@@ -9,7 +9,7 @@ und steuerfrei (EINE Betragsspalte, NIE Steuerbegriffe oder Prozentsaetze - § 1
   ``vermieter_steuerangaben_fehlen`` (steuerpflichtig), ``bankkonto_fehlt`` (Nachzahlung). ``BKAusgabeHindernisse`` (REST 400).
 * ``entwurf_pdf(ma)`` - PDF mit Wasserzeichen "ENTWURF" (Kopfstatus berechnet/geprueft, oder verbucht ohne Dokument); schreibt NIE etwas, nie ins DMS, immer erlaubt.
 * ``pdf_bytes(ma)`` - ``(bytes, 'final'|'entwurf')``: das gespeicherte PDF (sha256-Abgleich) oder der Entwurf.
-* ``erzeuge_final_pdf(ma, user)`` / ``erzeuge_final_pdfs`` - finales PDF als revisionssicheres ``Dokument`` (sha256, Kontext nur ``person`` = Mieter), idempotent,
+* ``erzeuge_final_pdf(ma, user)`` / ``erzeuge_final_pdfs`` - finales PDF als revisionssicheres ``Dokument`` (sha256, Kontext nur ``person`` = Mieter), idempotent (je Zeile atomar, ``erzeuge_final_pdfs`` nicht atomar ueber alle),
   nur ab Kopfstatus 'verbucht'/'versendet' UND nur wenn ``pruefe_bk_aktiv()`` (Schalter UND harte Code-Sperre ``_FOLGESTELLEN_6C4_FERTIG``).
   Sperrreihenfolge: Objekt (no_key) -> MietBKAbrechnung -> MietBKMieterabrechnung (wie das Verbuchen).
 * ``sammel_pdf(abrechnung)`` - alle Mieterabrechnungen einer Version in einem PDF (nur intern, nie im DMS). ``belegliste_pdf(abrechnung)`` - Herkunft der Kostenpositionen.
@@ -115,11 +115,35 @@ def _satz_text(satz) -> str:
     return text.replace('.', ',')
 
 
+def _laufende_nummer_kette(ma) -> int:
+    """Laufende Nummer (ab 1) der Abrechnungskette (V1 samt Korrekturen) dieses Mietvertrags: Rang der Ketten-Wurzeln nach ``verbucht_am`` (dann pk).
+
+    Stabil: eine Kette bekommt ihren Rang mit dem Verbuchen der V1; spaeter verbuchte Ketten (auch ein Storno mit neuer V1 desselben Zeitraums, ein Rumpfjahr im selben
+    Jahr) haengen sich hinten an, stornierte/ersetzte Ketten zaehlen weiter mit. Eine noch nicht verbuchte Kette (Entwurf) bekommt vorlaeufig die naechste freie Nummer."""
+    eigene = _erste_version(ma.abrechnung)
+    wurzeln = {eigene.pk: eigene}
+    for abr in MietBKAbrechnung.objects.filter(mieterabrechnungen__mietvertrag_id=ma.mietvertrag_id).distinct():
+        wurzel = _erste_version(abr)
+        wurzeln[wurzel.pk] = wurzel
+    eigener_schluessel = (eigene.verbucht_am, str(eigene.pk)) if eigene.verbucht_am is not None else None
+    davor = [w for w in wurzeln.values() if w.pk != eigene.pk and w.verbucht_am is not None
+             and (eigener_schluessel is None or (w.verbucht_am, str(w.pk)) < eigener_schluessel)]
+    return len(davor) + 1
+
+
 def rechnungsnummer(ma) -> Optional[str]:
-    """``BK{Jahr des Zeitraumendes}-{Vertragsnummer}-V{Version}`` (N58) - nur bei steuerpflichtigen Mieterabrechnungen (Pflichtangabe § 14 Abs. 4 UStG), sonst None."""
+    """``BK{Jahr des Zeitraumendes}-{Vertragsnummer}-{lfd. Kette}-V{Version}`` (N58) - nur bei steuerpflichtigen Mieterabrechnungen (Pflichtangabe § 14 Abs. 4 UStG), sonst None.
+
+    Eindeutig auch bei Storno + neuer V1 desselben Zeitraums und bei Rumpfjahren im selben Jahr (``_laufende_nummer_kette``). Nichts wird gespeichert: die Nummer steht beim Erzeugen
+    im revisionssicheren PDF (wird nie neu gerendert) und ergibt sich aus unveraenderlichen Daten (``verbucht_am`` der Ketten-Wurzeln) immer gleich."""
     if not ma.umsatzsteuer_option:
         return None
-    return f'BK{ma.abrechnung.zeitraum_bis:%Y}-{ma.mietvertrag.vertragsnummer}-V{ma.abrechnung.version}'
+    return f'BK{ma.abrechnung.zeitraum_bis:%Y}-{ma.mietvertrag.vertragsnummer}-{_laufende_nummer_kette(ma)}-V{ma.abrechnung.version}'
+
+
+def verwendungszweck(vertragsnummer: str) -> str:
+    """Verwendungszweck der Nachzahlung - derselbe Text im Anschreiben (Seed-Vorlage) und im PDF."""
+    return f'Betriebskostenabrechnung Vertrag {vertragsnummer}'
 
 
 def _dokument_dateiname(ma) -> str:
@@ -162,14 +186,23 @@ def _bankdaten(objekt) -> Optional[dict]:
     return {'kontoinhaber': konto.kontoinhaber or objekt.bezeichnung, 'iban': konto.iban, 'bic': konto.bic or ''}
 
 
-def _anschrift(person) -> list:
+def _anschrift_zeilen_von(person) -> list:
     from apps.korrespondenz.services import anschrift_service
 
-    adressat = person.zustell_adressat()
     try:
-        return anschrift_service.anschrift_zeilen(adressat)
+        return anschrift_service.anschrift_zeilen(person)
     except anschrift_service.AnschriftZuLang:
-        return [z for z in (adressat.name or '').splitlines() if z.strip()] or [str(adressat)]
+        return [z for z in (person.name or '').splitlines() if z.strip()] or [str(person)]
+
+
+def _anschrift(person) -> list:
+    """Anschriftenblock des Dokuments: IMMER der Mieter selbst (Name und Anschrift - Leistungsempfaenger, bei Eheleuten beide Namen). Hat der Mieter einen
+    Zustellungsbevollmaechtigten, steht dieser nur zusaetzlich als Zeile "zu Haenden von ..." darunter (die Zustellung selbst traegt das Anschreiben)."""
+    zeilen = _anschrift_zeilen_von(person)
+    adressat = person.zustell_adressat()
+    if adressat.pk != person.pk:
+        zeilen.append(f'zu Händen von {(adressat.name or str(adressat)).strip()}')
+    return zeilen
 
 
 # ---------------------------------------------------------------------------
@@ -440,14 +473,15 @@ def _ergebnis_absatz(f, daten: dict) -> dict:
     if art == 'nachzahlung':
         text = (f'Es ergibt sich {"aus der Korrektur " if korrektur else ""}eine Nachzahlung von {f.euro(betrag)}. Bitte überweisen Sie den Betrag innerhalb von '
                 f'{daten["faelligkeit_tage"]} Tagen nach Zugang dieser Abrechnung auf das folgende Konto.')
-        zweck = f'Vertrag {daten["vertragsnummer"]}'
-        zweck += f' {daten["rechnungsnummer"]}' if daten['rechnungsnummer'] else f' BK {daten["zeitraum_bis"][:4]}'
+        zweck = verwendungszweck(daten['vertragsnummer'])
         bank = daten['bank']
         zahlung = {'kontoinhaber': bank['kontoinhaber'], 'iban': f.iban(bank['iban']), 'bic': bank['bic'], 'zweck': zweck} if bank else {'fehlt': True, 'zweck': zweck}
         return {'art': art, 'text': text, 'zahlung': zahlung}
     if art == 'guthaben':
         text = (f'Das Guthaben von {f.euro(betrag)} haben wir Ihrem Mieterkonto gutgeschrieben. Über Auszahlung oder Verrechnung informieren wir Sie gesondert.')
         return {'art': art, 'text': text, 'zahlung': None}
+    if korrektur:               # Differenz 0: "ausgeglichen" waere irrefuehrend (die Version davor hat ja ein Ergebnis); steuerfrei wie steuerpflichtig ohne Steuerbegriff
+        return {'art': art, 'zahlung': None, 'text': 'Gegenüber der bisherigen Abrechnung ergibt sich keine Änderung; die bisherige Forderung bzw. das bisherige Guthaben bleibt bestehen.'}
     return {'art': art, 'text': 'Die Abrechnung ist ausgeglichen: Es ergibt sich weder eine Nachzahlung noch ein Guthaben.', 'zahlung': None}
 
 
@@ -616,7 +650,9 @@ def erzeuge_final_pdf(ma, user):
 
 def erzeuge_final_pdfs(abrechnung, user, mieterabrechnung_ids=None) -> list:
     """Finale PDFs fuer alle (oder die genannten) Mieterabrechnungen der Abrechnung. Alle Pruefungen laufen VOR dem ersten Schreiben: Schalter, Status und die
-    Hindernisse ALLER Mieter (eine Liste, nichts wird teilweise erzeugt); danach je Mieterabrechnung ``erzeuge_final_pdf`` (idempotent)."""
+    Hindernisse ALLER Mieter (eine Liste; bei einem Hindernis wird nichts erzeugt). Danach je Mieterabrechnung ``erzeuge_final_pdf``: je Zeile atomar und idempotent,
+    NICHT atomar ueber alle. Bricht der Lauf mittendrin ab (z. B. paralleler Storno), bleiben die schon erzeugten Dokumente bestehen (revisionssicher, keine verwaisten
+    Dateien) und ein erneuter Aufruf ergaenzt nur den Rest."""
     abrechnung = MietBKAbrechnung.objects.get(pk=getattr(abrechnung, 'pk', abrechnung))
     zeilen = list(MietBKMieterabrechnung.objects.filter(abrechnung=abrechnung).select_related('mietvertrag').order_by('von', 'mietvertrag__vertragsnummer', 'pk'))
     if mieterabrechnung_ids is not None:

@@ -4,6 +4,22 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
+def noop(apps, schema_editor):
+    pass
+
+
+def pruefe_rueckbau_ohne_bk_schreiben(apps, schema_editor):
+    """Rueckwaerts (laeuft als ERSTES): bricht mit RuntimeError ab, wenn es Anschreiben zu einer BK-Mieterabrechnung gibt - die Spalte ``bk_mieterabrechnung`` ginge mit
+    der Verknuepfung zur Abrechnung verloren (GoBD: Nachweis, welches Schreiben zu welcher Abrechnung gehoert). Nur lesend."""
+    Schreiben = apps.get_model('korrespondenz', 'Schreiben')
+    anzahl = Schreiben.objects.filter(bk_mieterabrechnung__isnull=False).count()
+    if anzahl:
+        raise RuntimeError(
+            f'Die Migration korrespondenz 0010 (BK-Abrechnung Mieter) kann nicht zurückgenommen werden: {anzahl} Anschreiben sind einer BK-Mieterabrechnung zugeordnet '
+            '(die Verknüpfung ginge verloren). Bitte zuerst manuell klären.'
+        )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -30,4 +46,6 @@ class Migration(migrations.Migration):
             model_name='schreiben',
             constraint=models.UniqueConstraint(condition=models.Q(('bk_mieterabrechnung__isnull', False), ('status__in', ['entwurf', 'zur_pruefung', 'freigegeben', 'versand_fehlgeschlagen'])), fields=('bk_mieterabrechnung',), name='uniq_korr_schreiben_bk_offen'),
         ),
+        # Rueckbau-Guard (rueckwaerts als erstes)
+        migrations.RunPython(noop, pruefe_rueckbau_ohne_bk_schreiben),
     ]
