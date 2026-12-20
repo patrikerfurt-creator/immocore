@@ -1,5 +1,5 @@
-"""Phase 6c-4: Folgestellen mit Typlisten - Kontoauszug, OP-Liste (+CSV), Serializer/REST, Mahn-Info-Zeile (KeyError-Schutz) sowie die AUSSCHLUESSE (BK-Nachzahlung ist nie
-Hauptforderung): Mahnkandidat, Verzugszinsen, Kuendigungsschwelle, Lastschrift, Mietlauf; Tilgung (TILGUNGSSTUFE_JE_TYP).
+"""Phase 6c-4: Folgestellen mit Typlisten - Kontoauszug, OP-Liste (+CSV), Serializer/REST, Mahn-Info-Zeile (KeyError-Schutz) sowie die AUSSCHLUESSE: ohne vermerkten Versand
+kein Mahnkandidat (mit Versand und ueberfaellig ist die Nachzahlung mahnbar - siehe ``test_bk_mahnbarkeit``), nie Verzugszinsen, Kuendigungsschwelle, Lastschrift; Mietlauf; Tilgung (TILGUNGSSTUFE_JE_TYP).
 
 Jede Fundstelle der Typliste (``saldovortrag|TYP_MIETE|typ__in|typ='miete'|NEBENFORDERUNG_BA|nebenforderung_text``) hat hier mindestens einen Test.
 """
@@ -173,7 +173,7 @@ class MahnInfoZeileTest(TypBasis):
         self.verbuchte_v1()
         zeilen = mahnwesen.offene_posten_zeilen(self.v1.personenkonto, date(2028, 3, 1))
         self.assertEqual(len(zeilen), 1)
-        self.assertEqual(zeilen[0]['bezeichnung'], 'BK-Nachzahlung 15.01.2028 (nur zur Information)')
+        self.assertEqual(zeilen[0]['bezeichnung'], 'BK-Nachzahlung 15.01.2028 (nur zur Information)')       # ohne Versandvermerk (mit: 'Nachzahlung Betriebskostenabrechnung <Zeitraum>')
         self.assertEqual((zeilen[0]['betrag_ursprung'], zeilen[0]['betrag_offen']), (D('238.00'), D('238.00')))
 
     def test_nicht_nebenforderung_nicht_saldovortrag(self):
@@ -187,7 +187,8 @@ class MahnInfoZeileTest(TypBasis):
 
 
 class MahnAusschlussTest(TypBasis):
-    """N22: eine BK-Nachzahlung ist nie Hauptforderung - kein Mahnkandidat, keine Zinsen, keine Kuendigungsschwelle, keine Lastschrift, blockiert den Mietlauf nicht."""
+    """Ausschluesse (Nutzerentscheidung ersetzt N22 teilweise): ohne Versandvermerk kein Mahnkandidat; weiter keine Zinsen, keine Kuendigungsschwelle, keine Lastschrift, blockiert den Mietlauf nicht.
+    Die Mahnbarkeit MIT Versandvermerk und ueberschrittener Faelligkeit prueft ``test_bk_mahnbarkeit``."""
 
     def setUp(self):
         super().setUp()
@@ -203,12 +204,12 @@ class MahnAusschlussTest(TypBasis):
         gate.enable()
         self.addCleanup(gate.disable)
 
-    def test_nur_bk_nachzahlung_offen_kein_kandidat_und_kein_fehler(self):
+    def test_nur_bk_nachzahlung_offen_ohne_versandvermerk_kein_kandidat_und_kein_fehler(self):
         self.verbuchte_v1()
         plan = mahnwesen.plane_mahnlauf(self.objekt, date(2028, 6, 30))
         self.assertEqual((plan.kandidaten, plan.fehler, plan.ohne_lauf), ([], [], []))
 
-    def test_miete_und_bk_offen_posten_nur_miete_und_schwelle_nicht_durch_bk(self):
+    def test_miete_und_unversendete_bk_offen_posten_nur_miete_und_schwelle_nicht_durch_bk(self):
         miete = self.miete(date(2027, 12, 1))                          # 595 brutto, Monatsbrutto 595
         self.verbuchte_v1()                                            # BK-NZ 238, Periode 01/2028 (folgt auf 12/2027)
         plan = mahnwesen.plane_mahnlauf(self.objekt, date(2028, 3, 1))

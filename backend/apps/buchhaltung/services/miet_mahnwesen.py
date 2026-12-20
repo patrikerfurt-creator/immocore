@@ -17,8 +17,8 @@ Ablauf (eine Funktion = eine Aufgabe):
 Mahnstand: Quelle der Wahrheit ist ``MahnungMietPosten`` (Hauptforderung x Mahnung x Stufe); die Caches
 ``MietSollstellung.mahnstufe/letzte_mahnung_am`` werden ausschliesslich hier geschrieben bzw. neu berechnet.
 
-Stufenlogik (Design M8), je Vertrag, auf Basis der Hauptforderungen (typ 'miete') mit Rest > 0 UND Verzug
-(``verzug_ab <= stichtag``, § 556b Abs. 1 BGB, Bundesland des Objekts):
+Stufenlogik (Design M8), je Vertrag, auf Basis der Hauptforderungen (typ 'miete' und die BK-Nachzahlung typ 'bk_abrechnung',
+Letztere nur unter den Bedingungen unten) mit Rest > 0 UND Verzug (``verzug_ab <= stichtag``, § 556b Abs. 1 BGB, Bundesland des Objekts):
 
 * Stufe 1: es gibt eine Hauptforderung ohne Mahnung mit ``stichtag >= verzug_ab + 7 Tage``; Frist 14 Tage.
 * Stufe 2: hoechste bisherige Stufe der offenen Hauptforderungen = 1 und ``stichtag > Fristende`` der letzten
@@ -27,6 +27,12 @@ Stufenlogik (Design M8), je Vertrag, auf Basis der Hauptforderungen (typ 'miete'
   KEIN Statuswechsel auf Forderungsfall, KEINE Kuendigungsandrohung.
 * Mindest-Rueckstand: offene Hauptforderungen im Verzug zusammen >= 5,00 EUR.
 * Alle einbezogenen Posten erhalten die Stufe der Mahnung (ein neuer Monat kann in eine Stufe-2-Mahnung eingehen).
+
+BK-Nachzahlung (Nutzerentscheidung, ersetzt N22): Hauptforderung wie die Miete (gleiche Stufen, Gebuehren, Karenz), ABER nur mahnbar, wenn die
+zugehoerige Mieterabrechnung (``MietBKMieterabrechnung.sollstellung``, Abrechnung nicht storniert/ersetzt) als versendet vermerkt ist
+(``versendet_am`` gesetzt, nicht nach dem Stichtag) UND ``faellig_am`` vor dem Stichtag liegt (die Faelligkeit D + Frist wird erst beim
+Versand/Zugang nach hinten verschoben - vor dem Versand wird nie gemahnt). Storniert/ersetzt/bezahlt/verrechnet (Rest 0) ist nie ein Kandidat.
+Die Kuendigungsschwelle (§ 543/569 BGB) rechnet NUR mit Mieten. Verzugszinsen: weiter nur auf typ 'miete' (``miet_verzugszins_service``).
 
 Die Fristende-Berechnung nutzt ``werktage`` (Feiertage je Jahr, harter Fehler ohne Bundesland), NICHT
 ``fristen_service.berechne_frist`` (``sepa_fristen_service``: Feiertage nur um *heute*, Design D7).
@@ -63,6 +69,7 @@ from apps.buchhaltung.services.werktage import ist_werktag, pruefe_bundesland, v
 
 QUELLE_MIETE = 'miete'
 TYP_HAUPTFORDERUNG = 'miete'
+TYP_BK_NACHZAHLUNG = ss_service.TYP_BK_ABRECHNUNG   # 'bk_abrechnung': Hauptforderung NUR mit vermerktem Versand und ueberschrittener Faelligkeit
 MIETOBJEKT_TYPEN = ss_service.MIETOBJEKT_TYPEN
 
 # Staffel Miete (Design 5): Fristen identisch zu ``mahnwesen.MAHNSTUFEN`` (kontext_service._mahnfrist bleibt gueltig).
@@ -312,15 +319,53 @@ def _monatsbrutto(mietvertrag, rueckstaendige) -> Decimal:
     return max((ss.summe_brutto for ss in rueckstaendige), default=_NULL)
 
 
-def _bezeichnung(ss) -> str:
+def _bk_versendete_abrechnungen(sollstellungen) -> dict:
+    """{ss_id: MietBKMieterabrechnung} der BK-Nachzahlungen (typ 'bk_abrechnung'), deren Mieterabrechnung als versendet vermerkt ist.
+
+    Nur aktive Abrechnungsversionen (nicht 'storniert'/'ersetzt') mit gesetztem ``versendet_am``; ohne Versandvermerk fehlt die Nachzahlung im Ergebnis
+    (= nicht mahnbar, die Faelligkeit D + Frist wird erst beim Versand/Zugang nach hinten verschoben). Rein lesend.
+    """
+    from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
+
+    ids = [ss.id for ss in sollstellungen if ss.typ == TYP_BK_NACHZAHLUNG]
+    if not ids:
+        return {}
+    qs = (
+        MietBKMieterabrechnung.objects
+        .filter(sollstellung_id__in=ids, versendet_am__isnull=False)
+        .exclude(abrechnung__status__in=MietBKAbrechnung.STATUS_INAKTIV)
+        .select_related('abrechnung').order_by('versendet_am', 'id')
+    )
+    return {ma.sollstellung_id: ma for ma in qs}
+
+
+def _ist_mahnbare_hauptforderung(ss, bk_versendet: dict, stichtag: date) -> bool:
+    """Miete: immer Hauptforderung. BK-Nachzahlung: nur mit vermerktem Versand (nicht nach dem Stichtag) und ``faellig_am < stichtag``."""
+    if ss.typ == TYP_HAUPTFORDERUNG:
+        return True
+    if ss.typ != TYP_BK_NACHZAHLUNG:
+        return False
+    ma = bk_versendet.get(ss.id)
+    return ma is not None and ss.faellig_am < stichtag and timezone.localdate(ma.versendet_am) <= stichtag
+
+
+def _bk_nachzahlung_bezeichnung(ma) -> str:
+    """'Nachzahlung Betriebskostenabrechnung 01.01.2027–31.12.2027' (Zeitraum der Abrechnung)."""
+    return f'Nachzahlung Betriebskostenabrechnung {ma.abrechnung.zeitraum_von:%d.%m.%Y}–{ma.abrechnung.zeitraum_bis:%d.%m.%Y}'
+
+
+def _bezeichnung(ss, bk_ma=None) -> str:
+    """Posten-Text. ``bk_ma`` = die Mieterabrechnung einer BK-Nachzahlung mit vermerktem Versand (``_bk_versendete_abrechnungen``)."""
     if ss.typ == TYP_HAUPTFORDERUNG:
         return f'Miete {ss.periode:%m/%Y}'
     if ss.typ == 'mahngebuehr' and ss.mahnung is not None:
         return f'Mahngebühr {ss.mahnung.mahnstufe}. Mahnung {ss.faellig_am:%d.%m.%Y}'
     if ss_service.ist_saldovortrag(ss):
         return f'Saldovortrag (Altbestand) zum {ss.faellig_am:%d.%m.%Y} (nur zur Information)'
-    if ss.typ == ss_service.TYP_BK_ABRECHNUNG:
-        # BK-Nachzahlung (6c-4): nicht mahnbar (N22), steht nur als Info-Zeile im Live-OP-Stand (kein KeyError ueber NEBENFORDERUNG_BA).
+    if ss.typ == TYP_BK_NACHZAHLUNG:
+        # BK-Nachzahlung: mit vermerktem Versand eine Forderung der Mahnung, davor nur Info-Zeile im Live-OP-Stand (kein KeyError ueber NEBENFORDERUNG_BA).
+        if bk_ma is not None:
+            return _bk_nachzahlung_bezeichnung(bk_ma)
         return f'{ss_service.bk_nachzahlung_text(ss.leistung_von)} (nur zur Information)'
     return ss_service.nebenforderung_text(ss.typ, ss.faellig_am)
 
@@ -356,7 +401,12 @@ def offene_posten_zeilen(personenkonto, stichtag: date) -> list:
         mietvertrag_id=personenkonto.mietvertrag_id, storniert_am__isnull=True, ist_betrag__lt=F('summe_brutto'),
         faellig_am__lte=stichtag,
     ).select_related('mahnung').order_by('faellig_am', 'periode', 'opos_nr', 'id')
-    return [_zeile_aus(ss.faellig_am, _bezeichnung(ss), ss.summe_brutto, ss.summe_brutto - ss.ist_betrag) for ss in qs]
+    offene = list(qs)
+    bk_versendet = _bk_versendete_abrechnungen(offene)
+    return [
+        _zeile_aus(ss.faellig_am, _bezeichnung(ss, bk_versendet.get(ss.id)), ss.summe_brutto, ss.summe_brutto - ss.ist_betrag)
+        for ss in offene
+    ]
 
 
 def _ohne_ausgeschlossene(ergebnis: VerzugszinsErgebnis, ausgeschlossen) -> VerzugszinsErgebnis:
@@ -389,7 +439,8 @@ def _bewerte_vertrag(personenkonto, konfig, stichtag: date, ausgeschlossen=froze
         return None, None
 
     offene = _lade_offene(mv, fuer_update)
-    haupt = [ss for ss in offene if ss.typ == TYP_HAUPTFORDERUNG and ss.id not in ausgeschlossen]
+    bk_versendet = _bk_versendete_abrechnungen(offene)
+    haupt = [ss for ss in offene if _ist_mahnbare_hauptforderung(ss, bk_versendet, stichtag) and ss.id not in ausgeschlossen]
     if not any(ss.faellig_am <= stichtag for ss in haupt):
         return None, None          # nichts faellig: weder Bundesland noch Schuldnertyp noetig
 
@@ -409,8 +460,11 @@ def _bewerte_vertrag(personenkonto, konfig, stichtag: date, ausgeschlossen=froze
     hoechste = max(stufe_von.values())
     max_stufe = konfig.anzahl_mahnstufen
 
-    monat = _monatsbrutto(mv, imverzug)
-    kuendigung = kuendigungsschwelle_erreicht(hauptforderung_offen, monat, [ss.periode for ss in imverzug])
+    # Kuendigungsschwelle: nur Mieten (eine BK-Nachzahlung zaehlt nicht als Mietrueckstand, § 543 Abs. 2 Nr. 3 BGB).
+    imverzug_miete = [ss for ss in imverzug if ss.typ == TYP_HAUPTFORDERUNG]
+    rueckstand_miete = sum((rest[ss.id] for ss in imverzug_miete), _NULL)
+    monat = _monatsbrutto(mv, imverzug_miete)
+    kuendigung = kuendigungsschwelle_erreicht(rueckstand_miete, monat, [ss.periode for ss in imverzug_miete])
 
     if hoechste >= max_stufe:
         hinweise = [HINWEIS_MAX_STUFE] + ([HINWEIS_KUENDIGUNGSSCHWELLE] if kuendigung else [])
@@ -431,13 +485,14 @@ def _bewerte_vertrag(personenkonto, konfig, stichtag: date, ausgeschlossen=froze
 
     posten = [
         MahnPosten(
-            quelle=QUELLE_MIETE, ref_id=ss.id, opos_nr=ss.opos_nr, art='hauptforderung', bezeichnung=_bezeichnung(ss),
+            quelle=QUELLE_MIETE, ref_id=ss.id, opos_nr=ss.opos_nr, art='hauptforderung', bezeichnung=_bezeichnung(ss, bk_versendet.get(ss.id)),
             faellig_am=ss.faellig_am, verzug_ab=verzugs_ab[ss.id], betrag_ursprung=ss.summe_brutto,
             betrag_offen=rest[ss.id], mahnstufe=stufe_von[ss.id],
         ) for ss in imverzug
     ]
     # Nebenposten = Kosten/Zinsen; ein Saldovortrag (Altbestand, 4f-4a) ist weder Haupt- noch Nebenposten:
-    # nicht mahnbar (D5), taucht nur als Info-Zeile in ``offene_posten_zeilen`` auf.
+    # nicht mahnbar (D5), taucht nur als Info-Zeile in ``offene_posten_zeilen`` auf. Eine BK-Nachzahlung ohne Versandvermerk bzw. vor
+    # Faelligkeit ist ebenfalls kein Posten (nur Info-Zeile).
     neben = [ss for ss in offene if ss.typ in _NEBEN_ART]
     posten += [
         MahnPosten(
@@ -699,7 +754,7 @@ def gebe_frei(lauf, user, abgewaehlte_personenkonto_ids=None, abgewaehlte_posten
         raise ValidationError('Abgewählte Posten gehören nicht zu diesem Mahnlauf: '
                               + ', '.join(sorted(abw_posten - set(art_je_posten))))
     if any(art_je_posten[x] != 'hauptforderung' for x in abw_posten):
-        raise ValidationError('Abgewählt werden können nur Hauptforderungen (Mieten), keine Gebühren oder Zinsen.')
+        raise ValidationError('Abgewählt werden können nur Hauptforderungen (Mieten, BK-Nachzahlungen), keine Gebühren oder Zinsen.')
 
     neu = []
     for e in eintraege:

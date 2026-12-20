@@ -10,6 +10,7 @@ from unittest import mock
 
 from django.apps import apps as django_apps
 from django.db import IntegrityError, connection, transaction
+from django.db.models import QuerySet
 from django.db.migrations.executor import MigrationExecutor
 from django.test import override_settings
 from django.utils import timezone
@@ -140,7 +141,8 @@ class VersandManuellTest(ZugangBasis):
         self.assertEqual(r.data['versandstand'], {'gesamt': 2, 'mit_pdf': 2, 'versendet': 2, 'zugegangen': 0})
 
     def test_versand_nach_erfasstem_zugang_400(self):
-        self.ok(self.zugang(am=date(2028, 2, 1), art='persoenlich', nachweis='Übergabe gegen Unterschrift'))
+        # Seit W3 ist ein Zugang ohne Versand ueber die API nicht mehr erfassbar; der Guard bleibt fuer Bestandsdaten (Zugang direkt gesetzt) bestehen.
+        MietBKMieterabrechnung.objects.filter(pk=self.ma().pk).update(zugang_am=date(2028, 2, 1), zugang_art='persoenlich')
         r = self.manuell(am=date(2028, 2, 5))
         self.assertEqual(r.status_code, 400)
         self.assertIn('nach dem erfassten Zugang', r.data['error'])
@@ -177,13 +179,32 @@ class Test14ZugangTest(ZugangBasis):
         self.assertEqual(self.faellig(), date(2028, 2, 20) + timedelta(days=30))                       # 21.03.2028: nach hinten verschoben
         self.assertEqual(self.faellig(self.v1), date(2028, 2, 14))
 
-    def test_zugang_vor_dem_versand_ist_erlaubt_nicht_aber_vor_dem_versandtag_wenn_versendet(self):
+    def test_zugang_nicht_vor_dem_versandtag_und_ohne_versand_409(self):
         r = self.zugang(am=date(2028, 2, 9))                                                            # vor dem Brief vom 10.02.
         self.assertEqual(r.status_code, 400)
         self.assertIn('vor dem Versand', r.data['error'])
-        r = self.zugang(self.v1, am=date(2028, 2, 1), art='persoenlich', nachweis='Übergabe an den Mieter')   # V1 ist nicht versendet: ohne Versand erlaubt
+        r = self.zugang(self.v1, am=date(2028, 2, 1), art='persoenlich', nachweis='Übergabe an den Mieter')   # V1 ist nicht versendet: W3 -> 409
+        self.assertEqual((r.status_code, r.data['code']), (409, 'zugang_ohne_versand'))
+        ma = self.ma(self.v1)
+        self.assertEqual((ma.zugang_am, ma.zugang_art, ma.zugang_nachweis, ma.zugang_erfasst_von_id), (None, '', '', None))
+        self.assertEqual(self.faellig(self.v1), date(2028, 2, 14))                                        # nichts verschoben
+
+    def test_zugang_ohne_finales_pdf_409_vor_dem_versandcheck(self):
+        QuerySet.update(MietBKMieterabrechnung.objects.filter(pk=self.ma(self.v1).pk), dokument=None)        # am Set-once-Guard vorbei (Bestandsdaten ohne PDF)
+        r = self.zugang(self.v1, am=date(2028, 2, 20), art='persoenlich', nachweis='Übergabe an den Mieter')
+        self.assertEqual((r.status_code, r.data['code']), (409, 'zugang_ohne_pdf'))
+        self.assertIsNone(self.ma(self.v1).zugang_am)
+
+    def test_service_zugang_ohne_versand_wirft_konflikt_mit_code(self):
+        with self.assertRaises(versand.BKVersandKonflikt) as ctx:
+            versand.erfasse_zugang(self.ma(self.v1).pk, self.user, zugang_am=date(2028, 2, 20), zugang_art='bote', nachweis='Boten-Quittung')
+        self.assertEqual(ctx.exception.fehlercode, 'zugang_ohne_versand')
+
+    def test_versand_manuell_dann_zugang_geht(self):
+        self.ok(self.manuell(self.v1, weg='persoenlich', am=date(2028, 2, 1)))
+        r = self.zugang(self.v1, am=date(2028, 2, 1), art='persoenlich', nachweis='Übergabe an den Mieter')
         self.assertEqual(r.status_code, 200, r.data)
-        self.assertEqual(self.ma(self.v1).zugang_art, 'persoenlich')
+        self.assertEqual((self.ma(self.v1).zugang_art, self.ma(self.v1).zugang_am), ('persoenlich', date(2028, 2, 1)))
 
     def test_ungueltige_daten_400_nichts_geschrieben(self):
         for am in (HEUTE + timedelta(days=1), date(2028, 1, 14), date(2028, 2, 9)):                   # Zukunft / vor Abrechnungsdatum / vor Versand
@@ -234,6 +255,7 @@ class Test14ZugangTest(ZugangBasis):
         self.assertEqual(self.faellig(), date(2028, 2, 20) + timedelta(days=30))
 
     def test_gewerbe_zugang_erfassbar_und_schiebt_dessen_faelligkeit(self):
+        self.ok(self.manuell(self.v1, weg='brief', am=date(2028, 2, 10)))                               # W3: erst der vermerkte Versand
         r = self.zugang(self.v1, am=date(2028, 2, 20), art='sonstig', nachweis='E-Mail-Lesebestätigung des Mieters')
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(self.faellig(self.v1), date(2028, 2, 20) + timedelta(days=30))
@@ -305,10 +327,18 @@ class ZugangVorschlagTest(ZugangBasis):
         self.ok(self.manuell(self.v2, weg='email', am=date(2028, 2, 10)))                               # V1: kein Versand -> kein Vorschlag
         r = self.uebernehmen(self.v2, self.v1)
         self.assertEqual(r.status_code, 400)
-        self.assertEqual([h['code'] for h in r.data['hindernisse']], ['kein_zugang_vorschlag'])
+        self.assertEqual([h['code'] for h in r.data['hindernisse']], ['zugang_ohne_versand'])             # W3: ohne vermerkten Versand kein Zugang
         self.assertIsNone(self.ma(self.v2).zugang_am)                                                    # auch der gueltige Mieter bleibt unberuehrt
         self.assertEqual(self.uebernehmen().status_code, 400)                                            # ohne ids: kein Massenlauf
         self.assertEqual(self.client.post(self.url(self.abr, 'zugang-uebernehmen'), {'mieterabrechnung_ids': []}, format='json').status_code, 400)
+
+    def test_uebernahme_ohne_pdf_hindernis_zugang_ohne_pdf(self):
+        self.ok(self.manuell(self.v2, weg='email', am=date(2028, 2, 10)))
+        QuerySet.update(MietBKMieterabrechnung.objects.filter(pk=self.ma(self.v2).pk), dokument=None)        # am Set-once-Guard vorbei (Bestandsdaten ohne PDF)
+        r = self.uebernehmen(self.v2)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual([h['code'] for h in r.data['hindernisse']], ['zugang_ohne_pdf'])
+        self.assertIsNone(self.ma(self.v2).zugang_am)
 
     def test_fremde_ids_400(self):
         import uuid
@@ -349,6 +379,7 @@ class Test15FristampelTest(ZugangBasis):
 
     def test_wohnraum_zugang_in_der_frist_gruen_danach_rot(self):
         self.heute.return_value = FRIST + timedelta(days=5)
+        self.ok(self.manuell(weg='persoenlich', am=date(2028, 2, 10)))                                  # W3: Zugang nur nach vermerktem Versand
         r = self.ok(self.zugang(am=FRIST, art='persoenlich', nachweis='Übergabe gegen Unterschrift'))
         self.assertEqual({k: self.detail(r)['fristampel'][k] for k in ('zustand', 'code')}, {'zustand': 'gruen', 'code': 'zugang_fristgerecht'})
         r = self.ok(self.zugang(am=FRIST + timedelta(days=1), nachweis='Rückschein belegt Zugang erst im Januar', client=self.super_client))
@@ -404,6 +435,7 @@ class Test15FristampelTest(ZugangBasis):
         self.heute.return_value = date(2028, 12, 30)                                                     # + 4 Tage > frist_bis
         v = self.vorschau(self.abr)
         self.assertIn('zugang_vor_frist_unsicher', self.codes(self.zeile(v, self.v2)['warnungen']))
+        self.ok(self.manuell(weg='persoenlich', am=date(2028, 2, 10)))                                  # W3: Zugang nur nach vermerktem Versand
         self.ok(self.zugang(am=date(2028, 12, 1), art='persoenlich', nachweis='Übergabe gegen Unterschrift'))
         v = self.vorschau(self.abr)
         self.assertNotIn('zugang_vor_frist_unsicher', self.codes(self.zeile(v, self.v2)['warnungen']))
@@ -435,6 +467,7 @@ class Test15ErstattungTest(ZugangBasis):
         self.assertEqual(versand.fristampel_abrechnung(self.abr, None, FRIST + timedelta(days=30))['zustand'], 'keine')
 
     def test_zugang_bei_erstattung_erfassbar_ohne_wirkung_auf_buchungen(self):
+        self.ok(self.manuell(self.v2, weg='persoenlich', am=date(2028, 2, 10)))                         # W3: Zugang nur nach vermerktem Versand
         r = self.zugang(self.v2, am=date(2028, 2, 20), art='persoenlich', nachweis='Übergabe gegen Unterschrift')
         self.assertEqual(r.status_code, 200, r.data)
         ma = self.ma()

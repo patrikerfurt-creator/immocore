@@ -126,7 +126,7 @@ class StornoGuardTest(BKTypenBasis):
 
     def test_aktive_mahnung_blockiert_auch_mit_bk_erlaubt(self):
         ss = self.bk_ss()
-        # Mahnstand ohne Constraint auf den Typ (Mahnwesen nimmt BK-Nachzahlung nicht auf; der Guard ist trotzdem scharf)
+        # Mahnstand ohne Constraint auf den Typ (das Mahnwesen mahnt die BK-Nachzahlung nur nach vermerktem Versand und ueberschrittener Faelligkeit; der Guard schuetzt die gemahnte Nachzahlung vor dem Storno)
         MahnungMietPosten.objects.create(mahnung=self.neue_mahnung(), miet_sollstellung=ss, mahnstufe=1, betrag_offen_snapshot=D('238.00'))
         with self.assertRaisesMessage(ValidationError, 'zuerst die Mahnung stornieren'):
             storniere_miet_sollstellung(ss, self.user, 'x', bk_erlaubt=True)

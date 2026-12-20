@@ -15,6 +15,10 @@ Harte Regeln:
 * Zugang und Frist (6d-3): ``erfasse_zugang``/``uebernimm_zugang_vorschlag``/``erfasse_versand_manuell`` schreiben nur hinter ``pruefe_bk_aktiv()``; ``zugang_am`` wird NIE automatisch
   gesetzt (nur per Benutzeraktion bzw. ausdruecklicher Uebernahme des Vorschlags), ein gesetztes ``zugang_am`` aendert nur ein Superuser mit Nachweis (der alte Wert bleibt im
   Nachweis-Journal ``zugang_nachweis``). ``fristampel`` ist rein lesend (Zustandsmatrix 4.6; leere Mietverhaeltnisart gilt wie Wohnraum, N29).
+* Zugang nur nach Versand (W3): ``erfasse_zugang``/``uebernimm_zugang_vorschlag`` verlangen das finale PDF (``dokument``) UND einen vermerkten Versand (``versendet_am``) - sonst
+  ``BKVersandKonflikt`` (REST 409, ``code`` 'zugang_ohne_pdf'/'zugang_ohne_versand') bzw. bei der Sammel-Uebernahme ein Hindernis mit diesem Code (400). ``erfasse_versand_manuell`` bleibt der
+  Weg fuer persoenliche Uebergabe/Bote: dort wird der Versand vermerkt (finales PDF Pflicht); ein Zugang folgt danach ueber ``erfasse_zugang``.
+* Mahnwesen: die Nachzahlung ist erst mahnbar, wenn ``versendet_am`` vermerkt ist und ``faellig_am`` ueberschritten ist (``miet_mahnwesen``); die Faelligkeit wird hier nur nach hinten verschoben.
 * Faelligkeit (``_verschiebe_faelligkeit``): relativ zum Zugang (N53) - die Nachzahlung wird beim Verbuchen mit Abrechnungsdatum + ``bk_faelligkeit_tage`` angelegt und bei Versand
   nur nach HINTEN verschoben (nie vor), nur fuer eine offene, nicht stornierte Sollstellung ohne Mahnung/Verzinsung; E-Mail: Versandtag, Brief: Versandtag + ``ZUGANG_BRIEF_PUFFER_TAGE``.
 """
@@ -381,8 +385,8 @@ def _verschiebe_faelligkeit(ma, bezug: date) -> bool:
     """Verschiebt die Faelligkeit der Nachzahlung auf ``bezug`` + ``bk_faelligkeit_tage`` - NUR nach hinten und nur, wenn die Sollstellung noch etwas offen hat.
 
     Voraussetzungen: die Mieterabrechnung hat eine Sollstellung (Nachzahlung dieser Version; eine Vorversion bleibt unberuehrt), sie ist nicht storniert, ``ist_betrag`` < ``summe_brutto``
-    (nicht voll bezahlt) und ohne aktive Mahnung/Verzinsung (deren Verzug beruht auf der bisherigen Faelligkeit); das neue Datum liegt NACH dem bisherigen. Keine Mahnwirkung (N22):
-    es entstehen weder Mahnung noch Verzugszinsen. Der Aufrufer haelt die Sperre auf der Sollstellung. Rueckgabe: ob verschoben wurde."""
+    (nicht voll bezahlt) und ohne aktive Mahnung/Verzinsung (deren Verzug beruht auf der bisherigen Faelligkeit); das neue Datum liegt NACH dem bisherigen. Keine Mahnwirkung hier:
+    gemahnt wird erst der Mahnlauf (``miet_mahnwesen``), und zwar nur nach vermerktem Versand und ueberschrittener Faelligkeit. Der Aufrufer haelt die Sperre auf der Sollstellung. Rueckgabe: ob verschoben wurde."""
     if ma.sollstellung_id is None:
         return False
     ss = MietSollstellung.objects.get(pk=ma.sollstellung_id)
@@ -479,6 +483,17 @@ def _pruefe_zugang_datum(ma, abrechnung, datum, heute: date) -> None:
         raise ValidationError(f'Das Zugangsdatum ({datum:%d.%m.%Y}) liegt vor dem Versand ({tag:%d.%m.%Y}).')
 
 
+def _zugang_hindernis(ma) -> Optional[tuple]:
+    """``(Code, Meldung)``, wenn fuer ``ma`` noch kein Zugang erfasst werden darf (W3): erst finales PDF (``zugang_ohne_pdf``), dann vermerkter Versand (``zugang_ohne_versand``); sonst ``None``."""
+    nr = ma.mietvertrag.vertragsnummer
+    if ma.dokument_id is None:
+        return 'zugang_ohne_pdf', f'Vertrag {nr}: Ein Zugang kann nur erfasst werden, wenn das finale PDF der Abrechnung vorliegt.'
+    if ma.versendet_am is None:
+        return 'zugang_ohne_versand', (f'Vertrag {nr}: Ein Zugang kann nur erfasst werden, wenn der Versand vermerkt ist. '
+                                       'Bitte zuerst den Versand durchführen bzw. manuell vermerken (z. B. persönliche Übergabe, Bote).')
+    return None
+
+
 def _sperre_mieterabrechnung(mieterabrechnung) -> tuple:
     """``(Abrechnung, Mieterabrechnung)`` gesperrt in der Reihenfolge Objekt (no_key) -> Abrechnung -> Mieterabrechnung -> Personenkonto -> Sollstellung (frisch gelesen)."""
     ma_id = getattr(mieterabrechnung, 'pk', mieterabrechnung)
@@ -520,7 +535,8 @@ def erfasse_zugang(mieterabrechnung, user, *, zugang_am, zugang_art, nachweis: s
     """Erfasst den Zugang der Abrechnung beim Mieter (manuell, mit Nachweis). Rueckgabe: die Mieterabrechnung.
 
     Reihenfolge: (1) ``pruefe_bk_aktiv()``, (2) Art manuell (``einschreiben``/``bote``/``persoenlich``/``sonstig``; ``*_vermutet`` nur per Uebernahme des Vorschlags),
-    (3) Sperren Objekt -> Abrechnung -> Mieterabrechnung -> Konto -> Sollstellung, Kopfstatus verbucht/versendet (``BKVersandKonflikt``), (4) ein schon gesetzter Zugang: unveraendert
+    (3) Sperren Objekt -> Abrechnung -> Mieterabrechnung -> Konto -> Sollstellung, Kopfstatus verbucht/versendet (``BKVersandKonflikt``), Zugang NUR mit finalem PDF und vermerktem
+    Versand (``BKVersandKonflikt`` 'zugang_ohne_pdf'/'zugang_ohne_versand', REST 409, W3), (4) ein schon gesetzter Zugang: unveraendert
     erneut gesendet = nichts zu tun; sonst nur ein Superuser (``PermissionDenied``, REST 403) mit Nachweis >= ``MIN_NACHWEIS_AENDERUNG`` Zeichen - der alte Wert bleibt im
     Nachweis-Journal erhalten, (5) Datum gueltig (``abrechnungsdatum <= zugang_am <= heute``, nicht vor dem Versandtag; ``ValidationError``), Erstsetzen braucht einen Nachweis,
     (6) speichern und die Faelligkeit der Nachzahlung nur nach hinten auf ``zugang_am + bk_faelligkeit_tage`` verschieben."""
@@ -531,6 +547,9 @@ def erfasse_zugang(mieterabrechnung, user, *, zugang_am, zugang_art, nachweis: s
         raise ValidationError(f'Die Zugangsart muss eine von {", ".join(ZUGANG_ARTEN_MANUELL)} sein (ein vermuteter Zugang wird nur über die Übernahme des Vorschlags gesetzt).')
     nachweis = (nachweis or '').strip()
     abrechnung, ma = _sperre_mieterabrechnung(mieterabrechnung)
+    hindernis = _zugang_hindernis(ma)
+    if hindernis is not None:
+        raise BKVersandKonflikt(hindernis[1], hindernis[0])
     if ma.zugang_am is not None:
         if (ma.zugang_am, ma.zugang_art) == (zugang_am, zugang_art):
             return ma
@@ -554,7 +573,7 @@ def uebernimm_zugang_vorschlag(abrechnung, user, ids) -> list:
     """Uebernimmt den Zugangsvorschlag (``zugang_vorschlag``) fuer die ausdruecklich genannten Mieterabrechnungen. Rueckgabe: die Mieterabrechnungen.
 
     Alles oder nichts: (1) ``pruefe_bk_aktiv()``, (2) Sperren Objekt -> Abrechnung -> Mieterabrechnungen (nach id), Kopfstatus verbucht/versendet, (3) Hindernisse ALLER gewaehlten
-    Zeilen vor dem ersten Schreiben (``kein_zugang_vorschlag``: kein Versand vermerkt, anderer Versandweg oder schon ein Zugang; ``zugang_vorschlag_in_zukunft``: der vermutete Zugang
+    Zeilen vor dem ersten Schreiben (``zugang_ohne_pdf``/``zugang_ohne_versand`` (W3: finales PDF und vermerkter Versand sind Pflicht), ``kein_zugang_vorschlag``: anderer Versandweg oder schon ein Zugang; ``zugang_vorschlag_in_zukunft``: der vermutete Zugang
     liegt noch nach heute; ``BKVersandHindernisse``), (4) je Zeile ``zugang_art`` = ``email_vermutet``/``brief_vermutet`` und Faelligkeit nur nach hinten. ``ids`` ist Pflicht
     (nie ein automatischer Massenlauf)."""
     if user is None:
@@ -572,7 +591,10 @@ def uebernimm_zugang_vorschlag(abrechnung, user, ids) -> list:
         z.abrechnung = abr
         vorschlag = zugang_vorschlag(z, heute)
         nr = z.mietvertrag.vertragsnummer
-        if vorschlag is None:
+        voraussetzung = _zugang_hindernis(z)
+        if voraussetzung is not None:
+            fehler.append(_hindernis(voraussetzung[0], voraussetzung[1], mietvertrag_id=z.mietvertrag_id))
+        elif vorschlag is None:
             fehler.append(_hindernis('kein_zugang_vorschlag', f'Vertrag {nr}: Es gibt keinen Zugangsvorschlag (der Versand per E-Mail oder Brief ist nicht vermerkt oder der Zugang ist schon erfasst).',
                                      mietvertrag_id=z.mietvertrag_id))
         elif not vorschlag['uebernehmbar']:

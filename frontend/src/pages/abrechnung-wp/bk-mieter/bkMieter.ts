@@ -474,6 +474,8 @@ const CODE_ZUSATZ: Record<string, string> = {
   schreiben_offen: 'Das offene Anschreiben bitte erst versenden oder in der Korrespondenz verwerfen.',
   schreiben_fehlt: 'Bitte zuerst den Versand vorbereiten.',
   versand_vorhanden: 'Ein bereits vermerkter Versand lässt sich nicht mehr ändern.',
+  zugang_ohne_pdf: 'Bitte zuerst die finalen PDFs erzeugen.',
+  zugang_ohne_versand: 'Der Zugang kann erst nach dem vermerkten Versand erfasst werden.',
 }
 
 /**
