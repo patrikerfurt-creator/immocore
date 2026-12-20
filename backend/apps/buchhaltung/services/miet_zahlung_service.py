@@ -1293,7 +1293,8 @@ def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
     Stand zum ``stichtag``: beruecksichtigt werden Zahlungen mit Zahlungsdatum <= Stichtag, die
     zum Stichtag noch nicht storniert waren; Zuordnungen zaehlen ab ihrem Wirksamkeitsdatum
     (``verrechnet_am`` bzw. Zahlungsdatum) und entfallen, wenn sie am Stichtag schon storniert waren.
-    Liefert nur Zahlungen mit Guthaben > 0, sortiert nach Zahlungsdatum.
+    Liefert nur Zahlungen mit Guthaben > 0, sortiert nach Zahlungsdatum. Gutschriften aus der BK-Abrechnung (quelle 'bk_erstattung', 6c-4) fehlen
+    bewusst: ihre Umsatzsteuer ist bereits zum Abrechnungsdatum gemindert (kein J2-Guthaben).
     """
     from apps.buchhaltung.models import MietZahlung
 
@@ -1301,6 +1302,7 @@ def miet_guthaben_uebersicht(objekt, stichtag: date) -> list[MietGuthaben]:
         MietZahlung.objects.filter(
             objekt=objekt, zahlungsdatum__lte=stichtag, mietvertrag__umsatzsteuer_option=True,
         )
+        .exclude(quelle='bk_erstattung')    # 6c-4: die USt der BK-Gutschrift ist zu D gemindert (Annahme Q52/S9), kein J2-Guthaben (auch stornierte/Korrekturgutschriften)
         .select_related('personenkonto', 'mietvertrag__mieter')
         .prefetch_related('zuordnungen')
         .order_by('zahlungsdatum', 'erstellt_am')

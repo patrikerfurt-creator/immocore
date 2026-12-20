@@ -101,7 +101,7 @@ GRUND_TEXTE = {
     'ls_einzel': 'Einzelgutschrift einer bereits verbuchten Lastschrift',
     'guthaben': 'Es würde Guthaben entstehen (Überzahlung oder keine passende Sollstellung)',
     'teilzahlung': 'Teilzahlung: eine Sollstellung würde nicht voll ausgeglichen',
-    'nicht_miete_typ': 'Die Tilgung berührt eine Forderung, die keine Miete ist (Saldovortrag, Mahngebühr, Zinsen, Rücklastschriftgebühr)',
+    'nicht_miete_typ': 'Die Tilgung berührt eine Forderung, die keine Miete ist (Saldovortrag, BK-Abrechnung, Mahngebühr, Zinsen, Rücklastschriftgebühr)',
     'ust_gesperrt': 'Steuerpflichtiger Vertrag: Auto-Buchung mit Umsatzsteuer ist nicht freigeschaltet',
     'va_zeitraum_verbucht': 'Das Zahlungsdatum liegt in einem per Umsatzsteuer-Voranmeldung abgeschlossenen Zeitraum',
     'wj_fehlt': 'Für das Zahlungsdatum existiert kein Wirtschaftsjahr',

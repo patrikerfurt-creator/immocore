@@ -227,9 +227,25 @@ class Objekt(models.Model):
                 )
                 for feld in geaendert:
                     fehler.setdefault(feld, meldung)
+            elif geaendert and self._hat_verbuchte_bk_abrechnung():
+                # Verbuchte BK-Abrechnung Mieter (Stufe 6c-4): Methode (Soll/Ist) und Steuerstatus stecken in Nachzahlung/Gutschrift und im Differenzverfahren der Korrektur.
+                meldung = (
+                    'Steuerpflicht und Versteuerungsart können nicht mehr geändert werden, '
+                    'weil in diesem Objekt eine verbuchte Betriebskostenabrechnung existiert. Zum Ändern '
+                    'muss zuerst die Abrechnung storniert werden.'
+                )
+                for feld in geaendert:
+                    fehler.setdefault(feld, meldung)
 
         if fehler:
             raise ValidationError(fehler)
+
+    def _hat_verbuchte_bk_abrechnung(self) -> bool:
+        """True, wenn im Objekt eine aktive feste (verbuchte/versendete) BK-Abrechnung Mieter existiert."""
+        if self._state.adding:
+            return False
+        from apps.buchhaltung.models import MietBKAbrechnung
+        return MietBKAbrechnung.objects.filter(objekt=self, status__in=('verbucht', 'versendet')).exists()
 
     def _hat_miet_sollstellungen(self) -> bool:
         """True, wenn im Objekt eine nicht stornierte Miet-Sollstellung existiert."""

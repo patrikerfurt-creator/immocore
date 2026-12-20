@@ -319,6 +319,9 @@ def _bezeichnung(ss) -> str:
         return f'Mahngebühr {ss.mahnung.mahnstufe}. Mahnung {ss.faellig_am:%d.%m.%Y}'
     if ss_service.ist_saldovortrag(ss):
         return f'Saldovortrag (Altbestand) zum {ss.faellig_am:%d.%m.%Y} (nur zur Information)'
+    if ss.typ == ss_service.TYP_BK_ABRECHNUNG:
+        # BK-Nachzahlung (6c-4): nicht mahnbar (N22), steht nur als Info-Zeile im Live-OP-Stand (kein KeyError ueber NEBENFORDERUNG_BA).
+        return f'{ss_service.bk_nachzahlung_text(ss.leistung_von)} (nur zur Information)'
     return ss_service.nebenforderung_text(ss.typ, ss.faellig_am)
 
 

@@ -101,6 +101,8 @@ class MietvertragAdmin(admin.ModelAdmin):
         felder = list(super().get_readonly_fields(request, obj))
         if obj is not None and obj.pk is not None and bk_vertrag.ist_in_bk_abrechnung(obj):
             felder += list(bk_vertrag.GESPERRTE_FELDER_IN_ABRECHNUNG) + ['bk_kostenarten']
+        if obj is not None and bk_vertrag.hat_verbuchte_bk_abrechnung(obj):
+            felder += list(bk_vertrag.GESPERRTE_FELDER_NACH_VERBUCHUNG)      # Stufe 6c-4; das Vertragsende bleibt aenderbar (clean() prueft die Sonderregel)
         return felder
 
     def save_model(self, request, obj, form, change):

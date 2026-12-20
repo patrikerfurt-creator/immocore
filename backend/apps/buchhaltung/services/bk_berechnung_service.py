@@ -466,7 +466,9 @@ def _hinweise_zur_berechnung(ctx: _Kontext, verteilungen: list, mieter: list) ->
                 mietvertrag_id=v.pk,
             ))
     for m in mieter:
-        if m.vorher is not None and (m.vorher.umsatzsteuer_option, m.vorher.ust_satz, m.vorher.buchungsmethode) != (m.umsatzsteuer_option, m.ust_satz, m.buchungsmethode):
+        # Nur wenn die Vorversion fuer diesen Vertrag tatsaechlich etwas verbucht hat (Netto oder USt <> 0): ohne Buchung gibt es nichts zu korrigieren.
+        if (m.vorher is not None and (m.vorher.netto or m.vorher.ust)
+                and (m.vorher.umsatzsteuer_option, m.vorher.ust_satz, m.vorher.buchungsmethode) != (m.umsatzsteuer_option, m.ust_satz, m.buchungsmethode)):
             hinweise.append(_hindernis(
                 'bk_korrektur_steuerstatus_geaendert',
                 f'Vertrag {m.mietvertrag.vertragsnummer}: Der Steuerstatus (Umsatzsteuer-Option, Satz oder Buchungsmethode) hat sich seit der verbuchten '

@@ -25,7 +25,7 @@ from typing import Optional
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from apps.buchhaltung.models import MietBKAbrechnung, MietBKMieterabrechnung
@@ -421,6 +421,42 @@ def _hindernisse_entfallen(abrechnung: MietBKAbrechnung, rows: list) -> list:
     ]
 
 
+def _korrektur_warnungen(abrechnung: MietBKAbrechnung, m: MieterPlan, mv_nr: str) -> list:
+    """Warnungen (kein Blocker, keine automatische Verrechnung - N11) einer Korrekturversion, die fuer den Vertrag etwas bucht:
+
+    * ``korrektur_offene_vorversion_ist``: Methode 'ist', steuerpflichtiger Vertrag, die Korrektur erzeugt eine Gutschrift, aber BK-Sollstellungen der Vorversionen sind noch offen -
+      die USt-Minderung der Gutschrift entsteht zu D fuer eine nie versteuerte Forderung (Ist: USt erst bei Zahlung); eine Verrechnung ist noetig.
+    * ``korrektur_gegenposten_offen``: Gegenposten - bei einer Gutschrift ist eine alte Nachzahlung noch offen, bei einer Nachzahlung eine alte Gutschrift
+      noch unverrechnet; Nachzahlung und Guthaben bestehen dann nebeneinander (bitte verrechnen).
+    """
+    from apps.buchhaltung.models import MietSollstellung, MietZahlung
+
+    if abrechnung.ersetzt_id is None or m.art not in ('nachzahlung', 'erstattung'):
+        return []
+    vorversionen = [a.pk for a in _kette(abrechnung) if a.version < abrechnung.version]
+    zeilen = list(MietBKMieterabrechnung.objects.filter(abrechnung_id__in=vorversionen, mietvertrag_id=m.mieterabrechnung.mietvertrag_id))
+    ss_ids = [z.sollstellung_id for z in zeilen if z.sollstellung_id is not None]
+    gs_ids = [z.gutschrift_id for z in zeilen if z.gutschrift_id is not None]
+    offene_ss = list(MietSollstellung.objects.filter(pk__in=ss_ids, storniert_am__isnull=True, ist_betrag__lt=models.F('summe_brutto')))
+    offene_gs = list(MietZahlung.objects.filter(pk__in=gs_ids, status='aktiv', betrag_zugeordnet__lt=models.F('betrag')))
+    mv_id = m.mieterabrechnung.mietvertrag_id
+    warnungen = []
+    if m.art == 'erstattung' and m.methode == 'ist' and m.steuerpflichtig and offene_ss:
+        warnungen.append(_warnung(
+            'korrektur_offene_vorversion_ist',
+            f'Vertrag {mv_nr}: Die Korrektur erzeugt eine Gutschrift, die BK-Nachzahlung der Vorversion ist aber noch offen (Ist-Versteuerung): die Umsatzsteuer-Minderung '
+            'der Gutschrift entsteht zum Abrechnungsdatum für eine nie versteuerte Forderung. Eine Verrechnung von Gutschrift und offener Nachzahlung ist nötig; '
+            'bitte mit dem Steuerberater klären.', mietvertrag_id=mv_id))
+    if (m.art == 'erstattung' and offene_ss) or (m.art == 'nachzahlung' and offene_gs):
+        gegen = ('die Korrektur erzeugt eine Gutschrift, eine alte BK-Nachzahlung ist aber noch offen' if m.art == 'erstattung'
+                 else 'die Korrektur erzeugt eine Nachzahlung, eine alte BK-Gutschrift ist aber noch nicht verrechnet')
+        warnungen.append(_warnung(
+            'korrektur_gegenposten_offen',
+            f'Vertrag {mv_nr}: Gegenposten offen - {gegen}. Bitte Nachzahlung und Guthaben am Mieterkonto verrechnen (es wird nichts automatisch verrechnet).',
+            mietvertrag_id=mv_id))
+    return warnungen
+
+
 def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[date] = None, *, frist_ausnahme: bool = False) -> VerbuchungsPlan:
     """Prueft ALLES, was das Verbuchen verhindert, und liefert die Buchungszeilen je Mieter - ohne etwas zu schreiben (Basis von ``verbuche_abrechnung``
     und ``verbuchungsvorschau``). Gelesen werden die gespeicherten Mieterabrechnungen (``buchung_*``); ihre Aktualitaet sichert der Vorschau-Hash.
@@ -429,7 +465,8 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
     ``personenkonto_fehlt``/``personenkonto_falsch``, ``rundung_inkonsistent``, ``wj_fehlt``/``wj_geschlossen``, ``konto_fehlt`` (41610, bei USt-Option 1776,
     streng im Wirtschaftsjahr von D), ``va_zeitraum_verbucht`` (Voranmeldung des Zeitraums von D verbucht und Gutschrift bzw. Soll-Nachzahlung),
     ``frist_abgelaufen`` (Wohnraum-Nachzahlung nach ``frist_bis``; ``frist_ausnahme`` hebt sie auf). Warnungen: ``frist_abgelaufen_gewerbe``, ``frist_knapp``,
-    ``personenkonto_archiviert``. Ohne Abrechnungsdatum gilt heute.
+    ``personenkonto_archiviert``, bei Korrekturen ``korrektur_offene_vorversion_ist`` und ``korrektur_gegenposten_offen`` (6c-4, kein Blocker). Ohne Abrechnungsdatum
+    gilt heute.
     """
     from apps.konten.models import Personenkonto
 
@@ -468,6 +505,7 @@ def plane_verbuchung(abrechnung: MietBKAbrechnung, abrechnungsdatum: Optional[da
         h, w = _frist_eintraege(abrechnung, datum, m, nr, frist_ausnahme)
         plan.hindernisse += h
         plan.warnungen += w
+        plan.warnungen += _korrektur_warnungen(abrechnung, m, nr)
     if zu_buchen:
         plan.hindernisse += _hindernisse_konten(objekt, datum, plan, any(m.steuerpflichtig for m in zu_buchen))
         if plan.hat_gutschrift or plan.hat_soll_nachzahlung:
@@ -488,6 +526,8 @@ def _zeile_json(m: MieterPlan) -> dict:
         'mieter_name': ma.mietvertrag.mieter.name, 'personenkonto': m.personenkonto.pk if m.personenkonto is not None else None,
         'personenkonto_nummer': m.personenkonto.kontonummer if m.personenkonto is not None else None,
         'art': m.art, 'netto': m.netto, 'ust': m.ust, 'brutto': m.brutto, 'umsatzsteuer_option': m.steuerpflichtig, 'ust_satz': m.satz,
+        'ergebnis_netto': ma.ergebnis_netto, 'ergebnis_ust': ma.ergebnis_ust, 'ergebnis_brutto': ma.ergebnis_brutto,
+        'vorher_verbucht_netto': ma.vorher_verbucht_netto, 'vorher_verbucht_ust': ma.vorher_verbucht_ust, 'vorher_verbucht_brutto': ma.vorher_verbucht_brutto,
         'methode': m.methode, 'faellig_am': m.faellig_am, 'zeilen': m.zeilen,
     }
 

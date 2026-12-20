@@ -611,13 +611,20 @@ def saldovortrag_text(datum: date, vertragsnr: str = '') -> str:
     return f'Saldovortrag zum {datum:%d.%m.%Y} {vertragsnr}'.strip()
 
 
+def bk_nachzahlung_text(datum: date, vertragsnr: str = '') -> str:
+    """Kurztext einer BK-Nachzahlung mit Abrechnungsdatum, z. B. 'BK-Nachzahlung 15.01.2028 V-1' (Kontoauszug, Mahn-Info, OP-Liste)."""
+    return f'{ba_text(BA_BK_NACHZAHLUNG)} {datum:%d.%m.%Y} {vertragsnr}'.strip()
+
+
 def nebenforderung_text(typ: str, datum: date, vertragsnr: str = '') -> str:
     """Text einer Nebenforderung mit Entstehungsdatum (statt Periode), z. B. 'Mahngebühr 14.06.2027 V-1'.
 
-    Fuer typ 'saldovortrag' (4f-4a, kein KeyError) der Text des Saldovortrags.
+    Fuer typ 'saldovortrag' (4f-4a, kein KeyError) der Text des Saldovortrags, fuer typ 'bk_abrechnung' (6c-4, kein KeyError) der Text der BK-Nachzahlung.
     """
     if typ == TYP_SALDOVORTRAG:
         return saldovortrag_text(datum, vertragsnr)
+    if typ == TYP_BK_ABRECHNUNG:
+        return bk_nachzahlung_text(datum, vertragsnr)
     return f'{ba_text(NEBENFORDERUNG_BA[typ])} {datum:%d.%m.%Y} {vertragsnr}'.strip()
 
 

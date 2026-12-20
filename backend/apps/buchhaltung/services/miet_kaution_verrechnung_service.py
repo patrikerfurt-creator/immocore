@@ -3,7 +3,9 @@ Mietkaution: Verrechnung/Einbehalt gegen offene Mieten (Stufe 4f-8b). FINANZWIRK
 
 Die Kaution wird ausschliesslich gegen VORHANDENE offene Miet-Sollstellungen des Vertrags verrechnet (Miete, Nebenkosten-Vorauszahlung,
 Saldovortrag, Mahngebuehr, Verzugszinsen, Ruecklastschriftgebuehr — alles, was die Tilgungs-Engine kennt) und nur in der Phase
-'abrechnung'. Kein Einbehalt fuer Schaeden/Betriebskostennachzahlung (braucht eine manuelle Einzel-Sollstellung, noch nicht vorhanden).
+'abrechnung'. Die Nachzahlung aus der BK-Abrechnung (typ 'bk_abrechnung', Stufe 6c) ist dabei ein normaler Zielposten der Tilgungs-Engine
+(``TILGUNGSSTUFE_JE_TYP``); steuerpflichtige Nachzahlungen nur mit ``MIET_KAUTION_VERRECHNUNG_UST_AKTIV`` (409 sonst). Kein Einbehalt fuer Schaeden
+(braucht eine manuelle Einzel-Sollstellung, noch nicht vorhanden).
 
 Technik: die bestehende Zahlungs-/Tilgungs-Engine (``erfasse_miet_zahlung``) mit ``quelle='kaution'``:
 
@@ -76,6 +78,7 @@ class _VerrechnungPlan:
     steuerpflichtig: bool
     ids: Optional[list] = None
     hinweise: list = field(default_factory=list)
+    warnungen_extra: list = field(default_factory=list)        # zusaetzlich zu den Kautions-Warnungen (z. B. unverrechnete BK-Gutschrift, 6c-4)
 
     @property
     def text(self) -> str:
@@ -111,7 +114,7 @@ class _VerrechnungPlan:
                 'Die Verrechnung tilgt die gewählten offenen Posten (Mietsaldo und Offene-Posten-Liste ändern sich); Methode „Ist“: zusätzlich '
                 'Erlös-/USt-Teilbuchungen, steuerfreie Verträge mit Schlüssel „steuerfrei § 4 Nr. 12“; Methode „Soll“: nur Tilgung.'
             ] + self.hinweise,
-            'warnungen': ks.warnungen_der_kaution(k), 'bestaetigung_text': BESTAETIGUNG_VERRECHNUNG, 'vorschau_hash': self.hash(),
+            'warnungen': ks.warnungen_der_kaution(k) + self.warnungen_extra, 'bestaetigung_text': BESTAETIGUNG_VERRECHNUNG, 'vorschau_hash': self.hash(),
         }
 
 
@@ -140,6 +143,27 @@ def _faellige(sollstellungen, datum: date, sollstellungs_ids) -> list:
     if not faellig:
         raise ValidationError('Es gibt keine zum Verrechnungsdatum fällige offene Miet-Sollstellung, gegen die verrechnet werden könnte.')
     return faellig
+
+
+MSG_BK_GUTSCHRIFT_UNVERRECHNET = (
+    'Der Mieter hat ein unverrechnetes Guthaben aus einer Betriebskostenabrechnung ({betrag} €), während die Kaution gegen eine BK-Nachzahlung verrechnet würde. '
+    'Bitte zuerst prüfen, ob das Guthaben mit der Nachzahlung verrechnet werden soll (Mieterkonto, Guthaben verrechnen).'
+)
+
+
+def _bk_gutschrift_warnung(kaution, zuordnung) -> list:
+    """WARNUNG (kein Blocker, 6c-4): Die Verrechnung tilgt eine BK-Nachzahlung (auch aus einer Vorversion), obwohl fuer denselben Vertrag eine aktive, nicht
+    vollstaendig verrechnete BK-Gutschrift (quelle 'bk_erstattung') besteht - der Mieter koennte sein Guthaben stattdessen verrechnen lassen."""
+    from django.db.models import F, Sum
+
+    from apps.buchhaltung.models import MietZahlung
+
+    if not any(ss.typ == 'bk_abrechnung' for ss, _v in zuordnung):
+        return []
+    offen = MietZahlung.objects.filter(
+        mietvertrag_id=kaution.mietvertrag_id, quelle='bk_erstattung', status='aktiv', betrag_zugeordnet__lt=F('betrag'),
+    ).aggregate(s=Sum(F('betrag') - F('betrag_zugeordnet')))['s']
+    return [MSG_BK_GUTSCHRIFT_UNVERRECHNET.format(betrag=offen)] if offen else []
 
 
 def _plane(kaution, betrag, datum, sollstellungs_ids, sollstellungen) -> _VerrechnungPlan:
@@ -174,6 +198,7 @@ def _plane(kaution, betrag, datum, sollstellungs_ids, sollstellungen) -> _Verrec
     )
     if steuerpflichtig:
         plan.hinweise.append('Steuerpflichtiger Vertrag: Verrechnung nach der freigeschalteten Steuerberater-Regelung (SB2).')
+    plan.warnungen_extra += _bk_gutschrift_warnung(kaution, plan.zuordnung)
     return plan
 
 

@@ -8,7 +8,7 @@ from django.db import models, transaction
 from django.db.models import Q
 from apps.objekte.models import Einheit, Objekt
 from .services.mietvertrag_warnungen import mietvertrag_vertragswarnungen
-from .services.bk_vertrag import bk_sperrfehler
+from .services.bk_vertrag import bk_sperrfehler, bk_verbucht_sperrfehler
 from .services.miet_sperren import (
     staffel_loeschsperre, staffel_sperrfehler, vertrag_sperrfehler,
 )
@@ -747,6 +747,9 @@ class Mietvertrag(models.Model):
             fehler.setdefault(feld, meldung)
         # Sperre nach Aufnahme in eine BK-Abrechnung (Phase 6a: Hook, ab 6b mit Tabelle).
         for feld, meldung in bk_sperrfehler(self).items():
+            fehler.setdefault(feld, meldung)
+        # Sperre nach VERBUCHTER BK-Abrechnung (Stufe 6c-4): Einheit, Beginn, USt-Option/-Satz, Vertragsende (Serializer und Admin laufen ueber clean()).
+        for feld, meldung in bk_verbucht_sperrfehler(self).items():
             fehler.setdefault(feld, meldung)
         if fehler:
             raise ValidationError(fehler)

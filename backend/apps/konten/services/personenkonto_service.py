@@ -217,6 +217,17 @@ def saldi_je_personenkonto(personenkonten, *, wirtschaftsjahr_id: str | None = N
     return ergebnis
 
 
+def _bk_text(art: str, abrechnung, fallback_datum) -> str:
+    """Kontoauszugs-Text zu einer BK-Abrechnung: 'BK-Nachzahlung 01.01.2027–31.12.2027' bzw. 'BK-Erstattung ...'; Korrekturversion mit Zusatz.
+
+    Ohne zugehoerige Abrechnung (darf nicht vorkommen) steht nur das Datum.
+    """
+    if abrechnung is None:
+        return f'{art} {fallback_datum:%d.%m.%Y}'
+    korrektur = f' (Korrektur v{abrechnung.version})' if abrechnung.ersetzt_id is not None else ''
+    return f'{art} {abrechnung.zeitraum_von:%d.%m.%Y}–{abrechnung.zeitraum_bis:%d.%m.%Y}{korrektur}'
+
+
 def _miet_eintraege(ss_qs) -> list[dict]:
     """Kontoauszug-Zeilen eines Mieterkontos: je Miet-Sollstellung eine Zeile (Brutto im Soll).
 
@@ -242,6 +253,11 @@ def _miet_eintraege(ss_qs) -> list[dict]:
             text = f'Saldovortrag (Altbestand) zum {ss.faellig_am:%d.%m.%Y}'
             if ss.vortrag_referenz:
                 text += f' — {ss.vortrag_referenz}'
+        elif ss.typ == 'bk_abrechnung':
+            # BK-Nachzahlung (6c-4): Abrechnungsdatum (= leistung_von) statt Periode, Zeitraum der Abrechnung im Text.
+            datum = ss.leistung_von
+            ma = next(iter(ss.bk_mieterabrechnungen.all()), None)
+            text = _bk_text('BK-Nachzahlung', ma.abrechnung if ma is not None else None, ss.leistung_von)
         else:
             datum, text = ss.periode, f"Miete {ss.periode.strftime('%m/%Y')}"
         eintraege.append({
@@ -281,13 +297,19 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
     """
     from apps.buchhaltung.models import MietZahlung
 
-    qs = MietZahlung.objects.filter(personenkonto=pk_obj).select_related('buchung')
+    qs = MietZahlung.objects.filter(personenkonto=pk_obj).select_related('buchung').prefetch_related('bk_mieterabrechnungen_gs__abrechnung')
     if wj_jahr is not None:
         qs = qs.filter(zahlungsdatum__year=wj_jahr)
     eintraege = []
     for z in qs.order_by('zahlungsdatum', 'erstellt_am'):
         aktiv = z.status == 'aktiv'
         text = z.buchung.buchungstext or ''
+        if z.quelle == 'bk_erstattung':
+            # Gutschrift aus der BK-Abrechnung (6c-4): Guthaben des Mieters (Haben = Bruttobetrag ``z.betrag``; die Kopfbuchung traegt bei USt nur den Netto-Anteil).
+            ma = next(iter(z.bk_mieterabrechnungen_gs.all()), None)
+            zahlungstext = _bk_text('BK-Erstattung', ma.abrechnung if ma is not None else None, z.zahlungsdatum)
+        else:
+            zahlungstext = f'Zahlung {text}'.strip() if text and text != 'Mietzahlung' else 'Zahlung'
         eintraege.append({
             '_datum': z.zahlungsdatum,
             '_sort2': z.erstellt_am,
@@ -296,7 +318,7 @@ def _miet_zahlungs_eintraege(pk_obj, wj_jahr: int | None) -> list[dict]:
             'opos_nr': None,
             'bu_nr': z.buchung.belegnr or f'BU-{str(z.buchung_id)[:8].upper()}',
             'buchungsdatum': str(z.zahlungsdatum),
-            'buchungstext': f'Zahlung {text}'.strip() if text and text != 'Mietzahlung' else 'Zahlung',
+            'buchungstext': zahlungstext,
             'soll': None,
             'haben': float(z.betrag),
             'hat_detail': z.zuordnungen.exists(),
@@ -347,7 +369,7 @@ def baue_kontoauszug(pk_obj, *, wirtschaftsjahr_id: str | None = None) -> dict:
     # --- Soll-Seite: Sollstellungen aus Nebenbuch (inkl. Storni) ---
     ss_qs = sollstellungen_fuer(pk_obj)
     if ist_mieter:
-        ss_qs = ss_qs.prefetch_related('positionen').order_by('periode', 'erstellt_am')
+        ss_qs = ss_qs.prefetch_related('positionen', 'bk_mieterabrechnungen__abrechnung').order_by('periode', 'erstellt_am')
     else:
         ss_qs = (
             ss_qs

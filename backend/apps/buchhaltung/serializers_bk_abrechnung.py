@@ -12,6 +12,7 @@ from .models import (
     BKKostenart, BKKostenzuordnung, MietBKAbrechnung, MietBKKostenposition, MietBKMieterabrechnung, MietBKMieterposition, MietBKNutzungsabschnitt,
 )
 from .services import bk_abrechnung_service as service
+from .services import bk_abstimmung_service as abstimmung
 from .services import bk_berechnung_service as berechnung
 
 
@@ -122,12 +123,17 @@ class BKAbrechnungDetailSerializer(BKAbrechnungListeSerializer):
     hindernisse = serializers.SerializerMethodField()
     warnungen = serializers.SerializerMethodField()
     berechenbar = serializers.SerializerMethodField()
+    abstimmung = serializers.SerializerMethodField()
 
     class Meta(BKAbrechnungListeSerializer.Meta):
         fields = BKAbrechnungListeSerializer.Meta.fields + [
-            'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise',
+            'kostenpositionen', 'nutzungsabschnitte', 'mieterabrechnungen', 'altsystem_vz', 'hindernisse', 'warnungen', 'berechenbar', 'hinweise', 'abstimmung',
         ]
         read_only_fields = fields
+
+    def get_abstimmung(self, obj):
+        """Abstimmung A-BK1/A-BK2 (nur Hinweise; leer, solange die Abrechnung nicht die aktive verbuchte Version ist)."""
+        return abstimmung.bk_abstimmung(obj)
 
     def _eintraege(self, obj):
         if not hasattr(obj, '_bk_eintraege'):

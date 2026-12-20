@@ -34,6 +34,11 @@ tragen den Schluessel ``vorsteuer`` und gehen in Kz 66 ein; ihr Aufwandsbein zae
 Diese Beine zaehlen weder als USt (1776) noch als Bemessungsgrundlage. Kz 83 = USt - Kz 66. Abstimmungen 7a-7g (nur 7a sperrt
 das Verbuchen; 7e/7g Warnung, 7f Hinweis) siehe ``_abstimmungen_vorsteuer``.
 
+BK-Abrechnung Mieter (Stufe 6c-4): Nachzahlung (BA 017) und Erstattung (BA 018, ``MietZahlung quelle='bk_erstattung'``) laufen unveraendert durch die Kennzahlen
+(Erloes 41610 und USt 1776 mit Schluessel ust_pflichtig bzw. ust_frei_4_12). Zusaetzlich: je Kennzahl eine Zeile ``art='davon'`` „davon BK-Abrechnung“ (Kennzahlen selbst
+unveraendert; offene Fragen S8/S9), und die USt-Beine einer BK-GUTSCHRIFT zaehlen NICHT in die Abstimmung 4b (sie haben ``miet_zahlung``, aber keine Zuordnung),
+sondern in die eigene Abstimmung 4d (gegen ``MietBKMieterabrechnung.buchung_ust``). Eine Gegenbuchung (Storno, BA 098) zaehlt ueber die BA ihres Originals mit.
+
 Zeitliche Zuordnung (kein eigener Periodenschluessel): maßgeblich ist das Buchungsdatum — bei der
 Soll-Methode ``leistung_von`` der Sollstellung, bei der Ist-Methode Zahlungs- bzw. Verrechnungsdatum
 (Lastschrift: Faelligkeit), bei Stornos/Ruecklastschriften das Datum der Gegenbuchung.
@@ -139,6 +144,8 @@ OFFENE_FRAGEN_STEUERBERATER = (
     'Zahlung, im Zahlungsmonat, anteilig, mit dem Satz zum Leistungszeitpunkt; Soll-Objekt: bereits angemeldet, keine '
     'erneute USt) wie gebucht in Kz 81/86 bzw. 35/36 — und ist die Zeile „davon Saldovortrag“ korrekt?',
     'J2: Entsteht Umsatzsteuer schon auf Vorauszahlungen/Guthaben (Ist) bzw. auf Zahlungen vor Leistungsbeginn (Soll)?',
+    'S8: Entsteht die Umsatzsteuer einer BK-Nachzahlung (Soll-Versteuerung) im Voranmeldungszeitraum des Abrechnungsdatums D (und nicht im Zeitraum der Leistung)?',
+    'S9: Wird die Umsatzsteuer einer BK-Erstattung (Gutschrift) auch bei Ist-Versteuerung zum Abrechnungsdatum D gemindert (und nicht erst bei der Auszahlung/Verrechnung)?',
 )
 
 
@@ -371,6 +378,10 @@ class _Summen:
     kz48: list = field(default_factory=list)            # (Basis-Id, Betrag) steuerfreie Erloesbeine
     pflichtig_netto: list = field(default_factory=list) # (Basis-Id, Satz, Betrag) Erloesbeine 'ust_pflichtig' aus Mietzahlungen
     pflichtig_ust: list = field(default_factory=list)   # (Basis-Id, Satz, Betrag) USt-Beine 'ust_pflichtig' aus Mietzahlungen
+    bk_bmg: dict = field(default_factory=dict)          # (steuer_kz, satz) -> Bemessungsgrundlage der BK-Beine (BA 017/018, auch Gegenbuchungen); Teilmenge von bmg
+    bk_ust: dict = field(default_factory=dict)          # satz -> USt der BK-Beine; Teilmenge von ust
+    bk_gs_ust: Decimal = _NULL                          # USt-Bewegung der Beine von BK-GUTSCHRIFTEN (BA 018, mit Gegenbuchungen); NICHT in z_haupt (Abstimmung 4d)
+    bk_n: int = 0                                       # Anzahl BK-Beine (Bemessungsgrundlage oder USt)
 
 
 def _addiere(mapping: dict, schluessel, betrag: Decimal) -> None:
@@ -426,6 +437,32 @@ def _aus_mietzahlung(b) -> bool:
     return b.storno_von_id is not None and b.storno_von.miet_zahlung_id is not None
 
 
+BA_BK_NACHZAHLUNG = ss_service.BA_BK_NACHZAHLUNG        # '017'
+BA_BK_ERSTATTUNG = ss_service.BA_BK_ERSTATTUNG          # '018'
+
+
+def _ba_effektiv(b):
+    """Buchungsart der Buchung; eine Gegenbuchung (Storno, BA 098) zaehlt mit der Buchungsart ihres Originals (``storno_von``). ``None``, wenn keine gesetzt ist."""
+    if b.storno_von_id is not None and b.storno_von is not None:
+        return b.storno_von.buchungsart
+    return b.buchungsart
+
+
+def _ba_nr(b) -> str:
+    ba = _ba_effektiv(b)
+    return ba.nr if ba is not None else ''
+
+
+def _ist_bk_bein(b) -> bool:
+    """Bein einer BK-Nachzahlung (BA 017) oder BK-Erstattung (BA 018), auch deren Gegenbuchungen."""
+    return _ba_nr(b) in (BA_BK_NACHZAHLUNG, BA_BK_ERSTATTUNG)
+
+
+def _ist_bk_gutschrift_bein(b) -> bool:
+    """Bein einer BK-Gutschrift (BA 018, auch Gegenbuchung) MIT Mietzahlung: ihre USt-Beine haben keine Zuordnung (Abstimmung 4d statt 4b)."""
+    return _ba_nr(b) == BA_BK_ERSTATTUNG and (b.miet_zahlung_id is not None)
+
+
 def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
     """Ein Durchlauf ueber alle Buchungen des Zeitraums (ohne Entwuerfe); sammelt alle Summen."""
     s = _Summen()
@@ -467,6 +504,9 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
                 s.ust_n[satz] = s.ust_n.get(satz, 0) + 1
                 if _aus_mietzahlung(b):
                     s.pflichtig_ust.append((b.storno_von_id or b.id, satz, bewegung))
+                if _ist_bk_bein(b):
+                    _addiere(s.bk_ust, satz, bewegung)
+                    s.bk_n += 1
             else:
                 s.ust_ohne_schluessel += bewegung
                 s.ust_ohne_schluessel_n += 1
@@ -474,6 +514,8 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
                 s.ss_haupt += bewegung
                 if b.storno_von_id is not None:
                     s.ss_gegen += bewegung
+            elif _ist_bk_gutschrift_bein(b):
+                s.bk_gs_ust += bewegung          # Gutschrift (und ihre Gegenbuchung) aus der BK-Abrechnung: keine Zuordnung, Abstimmung 4d
             elif b.miet_zahlung_id:
                 s.z_haupt += bewegung
                 if b.storno_von_id is not None:
@@ -492,6 +534,9 @@ def _klassifiziere(buchungen, ust_konten: frozenset) -> _Summen:
         if kz in (STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI, STEUER_KZ_NICHT_STEUERBAR):
             gruppe = (kz, satz if kz == STEUER_KZ_PFLICHTIG else None)
             _addiere(s.bmg, gruppe, bewegung)
+            if _ist_bk_bein(b) and kz in (STEUER_KZ_PFLICHTIG, STEUER_KZ_FREI):
+                _addiere(s.bk_bmg, gruppe, bewegung)
+                s.bk_n += 1
             if kz == STEUER_KZ_FREI:
                 s.kz48.append((b.storno_von_id or b.id, bewegung))
             elif kz == STEUER_KZ_PFLICHTIG and _aus_mietzahlung(b):
@@ -586,12 +631,29 @@ def _zeilen_bemessung(summen: _Summen, davon_je_satz: Optional[dict] = None) -> 
                        'typ „saldovortrag“ (steuerpflichtiger Vertrag, Ist-Methode) zugeordnet sind. Soll-Methode '
                        '(bereits versteuert): nie in den Kennzahlen.',
             ))
+        if satz in _bk_saetze(summen):
+            zeilen.append(UStZeile(
+                kz=kz, bezeichnung=TEXT_DAVON_BK, art='davon', bemessungsgrundlage=_volle_euro(summen.bk_bmg.get((STEUER_KZ_PFLICHTIG, satz), _NULL)),
+                bemessungsgrundlage_exakt=summen.bk_bmg.get((STEUER_KZ_PFLICHTIG, satz), _NULL), steuer=summen.bk_ust.get(satz, _NULL),
+                steuer_elster=None, ust_satz=satz, quelle=QUELLE_DAVON_BK,
+            ))
     return zeilen
+
+
+TEXT_DAVON_BK = 'davon BK-Abrechnung (Nachzahlung/Erstattung; offene Frage S8)'
+QUELLE_DAVON_BK = (
+    'Hauptbuch: Beine der Buchungsarten 017 (BK-Nachzahlung) und 018 (BK-Erstattung) einschliesslich ihrer Storno-Gegenbuchungen; Erstattungen mindern '
+    '(Annahme: USt zum Abrechnungsdatum gemindert, offene Frage S9). Die Kennzahl selbst enthaelt diese Betraege bereits.'
+)
+
+
+def _bk_saetze(summen: _Summen) -> set:
+    return {satz for (kz, satz) in summen.bk_bmg if kz == STEUER_KZ_PFLICHTIG} | set(summen.bk_ust)
 
 
 def _zeilen_steuerfrei(summen: _Summen, davon_saldovortrag: Decimal) -> list:
     bmg = summen.bmg.get((STEUER_KZ_FREI, None), _NULL)
-    return [
+    zeilen = [
         UStZeile(
             kz=KZ_STEUERFREI, bezeichnung=KZ_BEZEICHNUNG[KZ_STEUERFREI], art='kennzahl',
             bemessungsgrundlage=_volle_euro(bmg), bemessungsgrundlage_exakt=bmg, steuer=None, steuer_elster=None,
@@ -606,6 +668,13 @@ def _zeilen_steuerfrei(summen: _Summen, davon_saldovortrag: Decimal) -> list:
                    'typ „saldovortrag“ zugeordnet sind (Ist-Methode). Soll-Methode: nie in Kz 48.',
         ),
     ]
+    if (STEUER_KZ_FREI, None) in summen.bk_bmg:
+        bk = summen.bk_bmg[(STEUER_KZ_FREI, None)]
+        zeilen.append(UStZeile(
+            kz=KZ_STEUERFREI, bezeichnung=TEXT_DAVON_BK, art='davon', bemessungsgrundlage=_volle_euro(bk), bemessungsgrundlage_exakt=bk, steuer=None,
+            steuer_elster=None, ust_satz=None, quelle=QUELLE_DAVON_BK,
+        ))
+    return zeilen
 
 
 def _vorsteuer_kz66(summen: _Summen) -> Decimal:
@@ -818,6 +887,7 @@ def _abstimmung_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> lis
          f'+ Storno-/Rücklastschrift-Gegenbuchungen {ist_gegen} = {ist_erwartet}; Hauptbuch (Buchungen mit '
          f'Mietzahlung) {summen.z_haupt}; Differenz {ist_diff}.'), ist_diff,
     ))
+    ergebnis += _abstimmung_bk_gutschriften(objekte, von, bis, summen)
     if summen.fremd_ust_n:
         ergebnis.append(UStAbstimmung(
             4, '4c', titel, STATUS_WARNUNG,
@@ -825,6 +895,45 @@ def _abstimmung_nebenbuch(objekte, von: date, bis: date, summen: _Summen) -> lis
             '(Fremdbuchungen haben kein Nebenbuch).',
         ))
     return ergebnis
+
+
+def _erwartete_bk_gutschrift_ust(objekte, von: date, bis: date) -> Decimal:
+    """Erwartete USt-Bewegung der BK-Gutschriften (Nebenbuch) im Zeitraum, mit dem Vorzeichen der Hauptbuch-Bewegung (Haben +, Soll -).
+
+    * Gutschriften mit Zahlungsdatum (= Abrechnungsdatum) im Zeitraum: ``MietBKMieterabrechnung.buchung_ust`` (die gebuchte Differenz dieser Version, negativ);
+    * Storno-Gegenbuchungen: eine stornierte Gutschrift bucht ihre USt am STORNODATUM (Datum der Kopf-Gegenbuchung, ``MietZahlung.storno_buchung``) zurueck,
+      kann also in einem anderen Zeitraum liegen als die Gutschrift: ``-buchung_ust``.
+    """
+    from apps.buchhaltung.models import MietBKMieterabrechnung
+
+    erwartet = _NULL
+    gutschriften = MietBKMieterabrechnung.objects.filter(
+        gutschrift__objekt__in=objekte, gutschrift__zahlungsdatum__gte=von, gutschrift__zahlungsdatum__lte=bis,
+    ).exclude(gutschrift__buchung__status='entwurf').only('buchung_ust')
+    erwartet += sum((m.buchung_ust for m in gutschriften), _NULL)
+    stornos = MietBKMieterabrechnung.objects.filter(
+        gutschrift__objekt__in=objekte, gutschrift__status='storniert',
+        gutschrift__storno_buchung__buchungsdatum__gte=von, gutschrift__storno_buchung__buchungsdatum__lte=bis,
+    ).only('buchung_ust')
+    erwartet -= sum((m.buchung_ust for m in stornos), _NULL)
+    return erwartet
+
+
+def _abstimmung_bk_gutschriften(objekte, von: date, bis: date, summen: _Summen) -> list:
+    """(4d) USt der BK-Gutschriften (Hauptbuch, ``summen.bk_gs_ust``) gegen ``buchung_ust`` der Mieterabrechnungen mit Gutschrift im Zeitraum plus Storno-Gegenbuchungen.
+
+    Nur, wenn der Zeitraum BK-Buchungen oder BK-Gutschriften enthaelt (reine Miete: unveraendert, keine Zeile). FEHLER bei Differenz (sperrt das Verbuchen
+    der Voranmeldung nicht).
+    """
+    erwartet = _erwartete_bk_gutschrift_ust(objekte, von, bis)
+    if not (summen.bk_n or summen.bk_gs_ust or erwartet):
+        return []
+    diff = summen.bk_gs_ust - erwartet
+    return [UStAbstimmung(
+        4, '4d', 'Nebenbuch (BK-Gutschrift) gegen Hauptbuch', STATUS_OK if diff == 0 else STATUS_FEHLER,
+        (f'BK-Gutschriften: USt-Anteil der Mieterabrechnungen mit Gutschrift im Zeitraum plus Storno-Gegenbuchungen (Stornodatum im Zeitraum) = {erwartet}; '
+         f'Hauptbuch (USt-Beine der Buchungsart 018 samt Gegenbuchungen) {summen.bk_gs_ust}; Differenz {diff}.'), diff,
+    )]
 
 
 def _abstimmung_entwuerfe(objekte, von: date, bis: date, ust_konten: frozenset) -> UStAbstimmung:
@@ -1251,7 +1360,9 @@ def _j2_vorauszahlung_zeilen(objekt, stichtag: date) -> list:
     zuordnungen = MietZahlungZuordnung.objects.filter(
         zahlung__objekt=objekt, sollstellung__buchungsmethode='soll', sollstellung__umsatzsteuer_option=True,
         sollstellung__leistung_von__gt=stichtag, ust_teil__gt=0,
-    ).exclude(sollstellung__vortrag_ust_behandlung='bereits_versteuert').select_related('zahlung__mietvertrag__mieter', 'sollstellung')
+    ).exclude(sollstellung__vortrag_ust_behandlung='bereits_versteuert').exclude(
+        sollstellung__typ=ss_service.TYP_BK_ABRECHNUNG,           # BK-Nachzahlung ist keine Vorauszahlung auf kuenftige Leistung (6c-4)
+    ).select_related('zahlung__mietvertrag__mieter', 'sollstellung')
     je_vertrag: dict = {}
     for zu in zuordnungen:
         if _wirksam(zu) > stichtag:
@@ -1513,7 +1624,7 @@ def _berechne(objekte, von: date, bis: date, mit_nachmeldungen: bool = True) -> 
             ust_voranmeldung__isnull=True,      # Verrechnungsbuchungen einer verbuchten Voranmeldung zaehlen nicht mit
         )
         .exclude(status='entwurf')     # NICHT exclude(status='storniert'): Storno saldiert sich ueber die Gegenbuchung
-        .select_related('soll_konto', 'haben_konto', 'storno_von')
+        .select_related('soll_konto', 'haben_konto', 'storno_von', 'buchungsart', 'storno_von__buchungsart')
         .order_by('buchungsdatum', 'erstellt_am', 'id')
     )
     summen = _klassifiziere(buchungen, ust_konten)
