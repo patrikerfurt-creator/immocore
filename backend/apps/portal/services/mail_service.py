@@ -224,7 +224,7 @@ def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> Non
 # ---------------------------------------------------------------------------
 
 def portal_url() -> str:
-    return f'{settings.FRONTEND_BASE_URL.rstrip("/")}/portal'
+    return f'{settings.FRONTEND_BASE_URL.rstrip("/")}/portal/dokumente'
 
 
 def _zustellung_kontext(zustellung) -> dict:

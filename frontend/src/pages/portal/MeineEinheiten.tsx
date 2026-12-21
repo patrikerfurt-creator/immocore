@@ -6,6 +6,7 @@ import {
 } from '../../api/portal'
 import { findNaechsteFaelligkeit, findSaldoFuerEinheit, formatDatum, formatGeld, KontoReiter } from './KontoReiter'
 import { VorgaengeReiter } from './VorgaengeReiter'
+import { DokumenteListe } from './DokumenteListe'
 import { usePortalKontext } from './PortalKontextContext'
 
 /**
@@ -18,7 +19,7 @@ import { usePortalKontext } from './PortalKontextContext'
  *
  * Stammdaten je Einheit (Spec 1a, Kap. 6.1) sowie Personenkonto und
  * Vorgänge (Spec 1, Kap. 8) sind hier mit echten Daten gefüllt; der
- * Dokumente-Reiter bleibt bewusst Platzhalter (folgt separat).
+ * Dokumente-Reiter zeigt das Portal-Postfach der Einheit.
  */
 const NUTZUNGSART_LABEL: Record<string, string> = {
   Wohnung: 'Wohnung',
@@ -163,15 +164,6 @@ function EinheitDetails({ einheit, mitEigentuemer }: { einheit: PortalEinheit; m
         </div>
       ))}
     </dl>
-  )
-}
-
-/** Gestrichelte Platzhalterfläche aus dem Mockup (.placeholder). */
-function Platzhalter({ text }: { text: string }) {
-  return (
-    <div className="mt-[18px] px-6 py-[26px] text-center text-[13.5px] text-portal-soft bg-white border border-dashed border-portal-line rounded-[10px]">
-      {text}
-    </div>
   )
 }
 
@@ -336,7 +328,7 @@ export function MeineEinheiten() {
             </>
           )}
           {reiter === 'dokumente' && (
-            <Platzhalter text="Dokumente zu dieser Einheit erscheinen hier." />
+            <DokumenteListe einheitId={einheit.einheit_id} />
           )}
           {reiter === 'vorgaenge' && (
             <VorgaengeReiter

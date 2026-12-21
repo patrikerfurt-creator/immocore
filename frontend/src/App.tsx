@@ -85,6 +85,8 @@ import { PortalSepaMandatBestaetigen } from './pages/portal/PortalSepaMandatBest
 import { PortalWillkommen } from './pages/portal/PortalWillkommen'
 import { MeineEinheiten } from './pages/portal/MeineEinheiten'
 import { MeineDaten } from './pages/portal/MeineDaten'
+import { PortalDokumenteSeite } from './pages/portal/DokumenteListe'
+import { PortoStaffelPage } from './pages/stammdaten/PortoStaffelPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -114,6 +116,7 @@ export default function App() {
             <Route index element={<Navigate to="/portal/einheiten" replace />} />
             <Route path="einheiten" element={<MeineEinheiten />} />
             <Route path="daten" element={<MeineDaten />} />
+            <Route path="dokumente" element={<PortalDokumenteSeite />} />
           </Route>
 
           <Route
@@ -135,6 +138,7 @@ export default function App() {
             <Route path="stammdaten/abrechnungsarten" element={<AbrechnungsartenPage />} />
             <Route path="stammdaten/verteilerschluessel" element={<VerteilerschluesselPage />} />
             <Route path="stammdaten/kontenplan" element={<KontenplanPage />} />
+            <Route path="stammdaten/porto-staffel" element={<PortoStaffelPage />} />
             <Route path="kataloge/versammlungsorte" element={<VersammlungsortePage />} />
             <Route path="buchhaltung" element={<Buchungsjournal />} />
             <Route path="buchhaltung/bankimport" element={<BankImport />} />

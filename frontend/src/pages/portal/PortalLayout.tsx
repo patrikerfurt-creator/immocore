@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { abmelden, getPortalToken, portalKontext, sepaMandatStatus } from '../../api/portal'
+import { abmelden, getPortalToken, meineDokumente, portalKontext, sepaMandatStatus } from '../../api/portal'
 import { Button } from '../../components/ui/Button'
 import { SepaMandatDialog } from './SepaMandatDialog'
 import { baueKontextWert, PortalKontextContext } from './PortalKontextContext'
@@ -40,6 +40,14 @@ export function PortalLayout() {
     queryFn: () => sepaMandatStatus(istBevollmaechtigter ? wirksamerEigentuemerId : null),
     enabled: sepaMoeglich,
   })
+
+  // Zähler neuer Dokumente für die Navigation; Fehler (z. B. fehlende Einwilligung) bleiben still.
+  const neueDokumente = useQuery({
+    queryKey: ['portal', 'dokumente', 'neu', kontextWert.eigentuemerId],
+    queryFn: () => meineDokumente({ eigentuemerId: kontextWert.eigentuemerId, ungelesen: true }),
+    enabled: angemeldet,
+  })
+  const anzahlNeu = Array.isArray(neueDokumente.data) ? neueDokumente.data.length : 0
 
   if (!angemeldet) {
     return <Navigate to="/portal/login" replace />
@@ -84,6 +92,18 @@ export function PortalLayout() {
           <div className="flex items-center gap-4">
             <nav className="flex gap-1">
               <NavLink to="/portal/einheiten" className={linkClass}>Meine Einheiten</NavLink>
+              <NavLink to="/portal/dokumente" className={linkClass}>
+                Dokumente
+                {anzahlNeu > 0 && (
+                  <span
+                    data-testid="neue-dokumente-zaehler"
+                    aria-label={`${anzahlNeu} neue Dokumente`}
+                    className="ml-1.5 px-1.5 py-0.5 rounded-full bg-portal-brand text-white text-[11px]"
+                  >
+                    {anzahlNeu}
+                  </span>
+                )}
+              </NavLink>
               <NavLink to="/portal/daten" className={linkClass}>Meine Daten</NavLink>
             </nav>
             {sepaMoeglich && (

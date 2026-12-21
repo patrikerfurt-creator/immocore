@@ -716,3 +716,171 @@ export async function portalZugangEntsperren(zugangId: string): Promise<PortalZu
   const { data } = await client.post(`/portal-verwaltung/zugaenge/${zugangId}/entsperren/`)
   return data
 }
+
+// ---------------------------------------------------------------------------
+// Portal-Postfach (P3b): Dokumente im Portal, Verwaltung der Zustellungen, Porto-Staffel
+// ---------------------------------------------------------------------------
+
+export interface PortalDokument {
+  id: string
+  titel: string
+  kategorie: string
+  bereitgestellt_am: string
+  eigentuemer_id: string
+  eigentuemer_name: string
+  objekt_bezeichnung: string
+  einheit_id: string | null
+  einheit_bezeichnung: string
+  zuerst_abgerufen_am: string | null
+  neu: boolean
+}
+
+export interface DokumenteFilter {
+  eigentuemerId?: string | null
+  einheitId?: string | null
+  ungelesen?: boolean
+}
+
+export async function meineDokumente(filter: DokumenteFilter = {}): Promise<PortalDokument[]> {
+  const params: Record<string, string> = {}
+  if (filter.eigentuemerId) params.eigentuemer = filter.eigentuemerId
+  if (filter.einheitId) params.einheit = filter.einheitId
+  if (filter.ungelesen) params.ungelesen = 'true'
+  const { data } = await portalClient.get<PortalDokument[]>('/dokumente/', { params })
+  return data
+}
+
+/** Datei als Blob; läuft über den Portal-Client, damit der Authorization-Header mitgeht. */
+export async function dokumentLaden(id: string, art: 'ansicht' | 'download'): Promise<Blob> {
+  const { data } = await portalClient.get<Blob>(`/dokumente/${id}/datei/`, {
+    params: { art }, responseType: 'blob',
+  })
+  return data
+}
+
+export type ZustellungStatus =
+  'bereitgestellt' | 'benachrichtigt' | 'benachrichtigung_fehlgeschlagen' | 'abgerufen' | 'zurueckgezogen'
+
+export interface ZustellungAbruf {
+  zeitpunkt: string
+  art: string
+  ip: string
+}
+
+export interface PortalZustellung {
+  id: string
+  person: string
+  person_name: string
+  zusteller_id: string | null
+  zusteller_name: string
+  zu_haenden: boolean
+  quelle: 'serienlauf' | 'einzelschreiben' | 'versammlung' | 'manuell'
+  objekt_bezeichnung: string
+  einheit_bezeichnung: string
+  dokument: string
+  titel: string
+  kategorie: string
+  schreiben: string | null
+  serienlauf: string | null
+  ev: string | null
+  status: ZustellungStatus
+  bereitgestellt_am: string
+  benachrichtigt_am: string | null
+  benachrichtigung_fehler: string
+  erinnert_am: string | null
+  erinnerung_fehler: string
+  zuerst_abgerufen_am: string | null
+  zuletzt_abgerufen_am: string | null
+  abruf_anzahl: number
+  abrufe: ZustellungAbruf[]
+  kopie_kanal: 'keine' | 'email' | 'post'
+  kopie_status: 'nicht_noetig' | 'offen' | 'erledigt' | 'fehlgeschlagen'
+  kopie_fehler: string
+  post_kostenfrei: boolean
+  seiten: number | null
+  blatt: number | null
+  doppelseitig: boolean
+  porto_stufe_bezeichnung: string
+  porto_cent: number | null
+  seitenpreis_cent: number | null
+  kosten_cent: number | null
+  porto_fehlt: boolean
+  zurueckgezogen_am: string | null
+  zurueckgezogen_grund: string
+  zurueckgezogen_von_name: string
+}
+
+export async function zustellungenLaden(
+  filter: { person?: string; nichtAbgerufen?: boolean; benachrichtigungFehlgeschlagen?: boolean } = {},
+): Promise<PortalZustellung[]> {
+  const params: Record<string, string> = {}
+  if (filter.person) params.person = filter.person
+  if (filter.nichtAbgerufen) params.nicht_abgerufen = 'true'
+  if (filter.benachrichtigungFehlgeschlagen) params.benachrichtigung_fehlgeschlagen = 'true'
+  const { data } = await client.get<PortalZustellung[]>('/portal-verwaltung/zustellungen/', { params })
+  return data
+}
+
+export async function zustellungDetail(id: string): Promise<PortalZustellung> {
+  const { data } = await client.get<PortalZustellung>(`/portal-verwaltung/zustellungen/${id}/`)
+  return data
+}
+
+export async function zustellungZurueckziehen(id: string, grund: string): Promise<PortalZustellung> {
+  const { data } = await client.post<PortalZustellung>(
+    `/portal-verwaltung/zustellungen/${id}/zurueckziehen/`, { grund },
+  )
+  return data
+}
+
+export async function zustellungBenachrichtigungWiederholen(id: string): Promise<PortalZustellung> {
+  const { data } = await client.post<PortalZustellung>(
+    `/portal-verwaltung/zustellungen/${id}/benachrichtigung-wiederholen/`,
+  )
+  return data
+}
+
+export async function zustellungBereitstellen(personId: string, dokumentId: string): Promise<PortalZustellung> {
+  const { data } = await client.post<PortalZustellung>(
+    '/portal-verwaltung/zustellungen/bereitstellen/', { person_id: personId, dokument_id: dokumentId },
+  )
+  return data
+}
+
+export interface PortoStufe {
+  id: string
+  bezeichnung: string
+  bis_blatt: number
+  preis_cent: number
+  gueltig_ab: string
+  erstellt_am: string
+  benutzt: boolean
+}
+
+export interface PortoStufeNeu {
+  bezeichnung: string
+  bis_blatt: number
+  preis_cent: number
+  gueltig_ab: string
+}
+
+export async function portoStaffelLaden(): Promise<PortoStufe[]> {
+  const { data } = await client.get<PortoStufe[]>('/portal-verwaltung/porto-staffel/')
+  return data
+}
+
+export async function portoStufeAnlegen(werte: PortoStufeNeu): Promise<PortoStufe> {
+  const { data } = await client.post<PortoStufe>('/portal-verwaltung/porto-staffel/', werte)
+  return data
+}
+
+export async function portoStufeLoeschen(id: string): Promise<void> {
+  await client.delete(`/portal-verwaltung/porto-staffel/${id}/`)
+}
+
+export async function portoStaffelKopieren(gueltigAb: string, vonGueltigAb?: string): Promise<PortoStufe[]> {
+  const { data } = await client.post<PortoStufe[]>('/portal-verwaltung/porto-staffel/kopieren/', {
+    gueltig_ab: gueltigAb, ...(vonGueltigAb ? { von_gueltig_ab: vonGueltigAb } : {}),
+  })
+  return data
+}

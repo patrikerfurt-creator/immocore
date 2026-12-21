@@ -15,6 +15,7 @@ const stammdatenItems: NavItemDef[] = [
   { to: '/stammdaten/abrechnungsarten',    label: 'Abrechnungsarten',   icon: '📊', objektAware: true },
   { to: '/stammdaten/verteilerschluessel', label: 'Verteilerschlüssel', icon: '🔑', objektAware: true },
   { to: '/stammdaten/kontenplan',          label: 'Kontenplan',         icon: '📈', objektAware: true },
+  { to: '/stammdaten/porto-staffel',       label: 'Porto-Staffel',      icon: '✉️' },
 ]
 
 const buchhaltungItems: NavItemDef[] = [

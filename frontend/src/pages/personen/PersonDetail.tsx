@@ -5,6 +5,7 @@ import { personenApi } from '../../api/personen'
 import { PersonForm } from './PersonForm'
 import { Button } from '../../components/ui/Button'
 import { PortalZugangKarte } from './PortalZugangKarte'
+import { PortalPostfachKarte } from './PortalPostfachKarte'
 import { ZustellbevollmaechtigterKarte } from './ZustellbevollmaechtigterKarte'
 import { SchreibenErstellenButton } from '../korrespondenz/schreiben/SchreibenErstellenDialog'
 
@@ -139,6 +140,8 @@ export function PersonDetail() {
                 : null}
             />
           )}
+          {['100', '500'].includes((person as unknown as Record<string, string>).person_typ)
+            && id && <PortalPostfachKarte personId={id} />}
 
           {/* Zustellungsbevollmächtigter — nur für Eigentümer/Mieter (100/200).
               Eine Typ-500-Person selbst bekommt keinen eigenen Bevollmächtigten. */}
