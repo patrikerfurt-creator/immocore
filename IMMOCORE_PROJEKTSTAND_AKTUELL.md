@@ -2256,6 +2256,7 @@ Legende: ✅ vollständig · ⚠️ teilweise · 🔧 fertig, aber Konfiguration
 | KI-Antwortvorschlag | ohne Spec (Folgeauftrag) | ✅ Fertig, live | Benötigt `ANTHROPIC_API_KEY`; Modell aus `ANTHROPIC_MODEL` |
 | Interne Kommentare / Portal-Trennung | ohne Spec (Folgeauftrag) | ✅ Fertig, live | Nur Datengrundlage + Vorschau. Dateifreigabe für Eigentümer bewusst nicht enthalten |
 | Handwerkerauftrag | v1.0 (`..._HANDWERKERAUFTRAG_v1_0.md`) | 🔧 Fertig, live — inaktiv | `.env.prod` ohne `EMAIL_BACKEND`/`EMAIL_HOST`/`FRONTEND_BASE_URL` → Versand wird bewusst verweigert. Kein Kreditor hat `ist_handwerker=True`. Spec-Phase E (Rechnungsverkettung per Mail-Intake) durch manuelle Zuordnung ersetzt |
+| epostbox-Postversand (SFTP) | ohne Spec, PR 40 (`docs/EPOSTBOX_SFTP_BETRIEB.md`) | ✅ Fertig, live, scharf seit 21.12.2026 | SFTP-Adresse `printing.epostbox.de:2222` ist **Voreinstellung im Code** (`config/settings.py:288-294`), überschreibbar per `EPOSTBOX_SFTP_HOST`/`_PORT`/`_VERZEICHNIS` in `.env.prod`; bei Hostwechsel auch `EPOSTBOX_SFTP_HOSTKEY` anpassen. Jeder Upload ist ein echter, kostenpflichtiger Brief |
 | Jahresabrechnung | v1.0 (`..._JAHRESABRECHNUNG_v1_0.md`) | ✅ Fertig | 7 Services vorhanden (Einzelabrechnung, Verteilerschlüssel, Rücklagen, Kostenstellen, Freigabe, PDF, Wizard) |
 | Wirtschaftsplan-Beschluss | v1.2 | ✅ Fertig (Phasen A+B) | Frontend-Ausbau nicht Teil der Spec-Phasen A/B |
 | Wirtschaftsplan (abrechnung_wp) | ohne eigene Spec | ✅ Fertig | Keine |
@@ -2333,8 +2334,9 @@ erst bei Bedarf lädt — daher die Erhebung aus dem Quellcode.)
 | `handwerker.versende_auftragsmail` | `apps/handwerker/tasks.py:60` | Rendert und versendet die Auftragsmail mit den Token-Links; verbucht Erfolg bzw. Versandfehler | ereignisgesteuert (Anlage und erneuter Versand) |
 | `handwerker.benachrichtige_intern` | `apps/handwerker/tasks.py:238` | Informiert intern über Zusage oder Ablehnung durch den Handwerker | ereignisgesteuert (Token-Einlösung) |
 | `handwerker.pruefe_abgelaufene_auftraege` | `apps/handwerker/tasks.py:316` | Setzt versendete Aufträge mit abgelaufenem Token auf `abgelaufen` | Beat, täglich 07:00 |
+| `epostbox.abgleich` | `apps/epostbox/tasks.py:16` | Lädt E-Post-Briefe per SFTP zur epostbox hoch (Adresse: Voreinstellung `printing.epostbox.de:2222` in `config/settings.py:288`, per `.env` überschreibbar) und wertet `import.csv`/`problems/` aus; No-op ohne `EPOSTBOX_AKTIV=True`. Siehe `docs/EPOSTBOX_SFTP_BETRIEB.md` | Beat, alle 2 min (`EPOSTBOX_INTERVALL_SEC`, 120 s) |
 
-**Summe: 11 Tasks**, davon 8 im Beat-Schedule und 3 ereignisgesteuert.
+**Summe: 12 Tasks**, davon 9 im Beat-Schedule und 3 ereignisgesteuert.
 
 ### 5.2 Beat-Schedule (`CELERY_BEAT_SCHEDULE`)
 
@@ -2379,6 +2381,7 @@ CELERY_BEAT_SCHEDULE = {
 
 | Uhrzeit / Intervall | Task |
 |---|---|
+| alle 2 Minuten | `epostbox.abgleich` |
 | alle 5 Minuten | `rechnungen.ordner_scan`, `dokumente.ordner_scan` (stillgelegt) |
 | alle 2 Stunden | `buchhaltung.camt_ordner_scan` |
 | täglich 02:00 | `buchhaltung.auto_hausgeld_pipeline` |
