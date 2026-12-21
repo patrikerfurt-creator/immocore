@@ -10,7 +10,9 @@
 >
 > **Stand:** 2026-12-21 · **Status:** Spezifikationsentwurf, nichts gebaut.
 > Fachliche Vorgaben vom Nutzer: Gespräche 2026-12-04 und 2026-12-21;
-> Entscheidungen zu den offenen Punkten O1–O10 am 2026-12-21 eingearbeitet.
+> Entscheidungen zu den offenen Punkten O1–O10 am 2026-12-21 eingearbeitet;
+> HALT-A (Architektur) am 2026-12-21 entschieden (§2.3). Architektur-Entwurf:
+> `docs/ARCHITEKTUR_PORTAL_EINWILLIGUNG_ZUSTELLUNG.md`.
 > Pfade relativ zum Repo-Root.
 
 ---
@@ -77,7 +79,7 @@ Portal-Zugang für Zustellungsbevollmächtigte.
 | E2 | Zusätzlich zur Portal-Zustellung wählt der Eigentümer genau eine Option: **nur Portal** · **zusätzlich PDF per E-Mail** · **zusätzlich per Post**. Er kann sie **jederzeit nachträglich** in „Meine Daten“ ändern, z. B. auf „zusätzlich per E-Mail“ (O4). |
 | E3 | Die Kopie per Post kostet **Porto zzgl. 0,30 € je Seite**. (Nutzer schrieb „0,30 cent“; verstanden als 0,30 €.) |
 | E4 | Zwei getrennte, freiwillige, **nicht vorausgewählte** Haken: |
-|    | **Demme Immobilien Verwaltung GmbH:** „Ich möchte Informationen rund um das Thema Wohnungseigentum erhalten.“ (Zusatz „per E-Mail“ offen, siehe O7) |
+|    | **Demme Immobilien Verwaltung GmbH:** „Ich möchte Informationen rund um das Thema Wohnungseigentum per E-Mail erhalten.“ (O7/F1) |
 |    | **Maurer Immobilien Service:** „Ich möchte Verkaufsangebote von Immobilien per Mail erhalten.“ |
 | E5 | Die Verwaltung sieht je Dokument, ob es im Portal **aufgerufen** wurde (erstes und letztes Öffnen, Anzahl). |
 | E6 | **Keine Zugangsfiktion** (O1). Das System behauptet nie, ein Dokument „gilt als zugestellt“. Es hält nur fest: bereitgestellt, benachrichtigt, abgerufen. Kein Fristhinweis auf der Seite. |
@@ -105,7 +107,18 @@ Portal-Zugang für Zustellungsbevollmächtigte.
 | R7 | Ein bereitgestelltes Dokument wird **nie gelöscht**. Ein falsch bereitgestelltes Dokument kann zurückgezogen werden (Zeitstempel + Grund); es bleibt in der Verwaltung sichtbar. |
 | R8 | Ändert sich der Zustimmungstext (neue Version), muss der Eigentümer beim nächsten Login erneut zustimmen. Bis dahin gilt die alte Zustimmung weiter für die Zustellung. |
 | R9 | Bestandsnutzer, die das Portal schon nutzen, sehen den Einwilligungs-Schritt beim nächsten Login (sie haben noch keine Zustimmung). Bis sie zustimmen, ist das Portal für sie gesperrt und sie werden nicht über das Portal beliefert. |
-| R10 | Hat der Eigentümer einen Zustellungsbevollmächtigten, geht die Zustellung an den Bevollmächtigten (wie heute, `Person.zustell_adressat()`); das Portal des Eigentümers wird dann **nicht** als Zustellweg genutzt. |
+| R10 | Hat der Eigentümer einen Zustellungsbevollmächtigten, geht die Zustellung an den Bevollmächtigten (wie heute, `Person.zustell_adressat()`), und zwar **über dessen Portal-Zugang**, wenn er zugestimmt hat (E18). |
+
+### 2.3 HALT-A-Entscheidungen (2026-12-21)
+
+| Nr. | Regel |
+|---|---|
+| E17 | **Alle Papierkopien über E-Post** (automatischer E-Post-Versand, auf Prod eingeschaltet): kostenpflichtige Postkopie und die kostenfreie letzte Mahnstufe für Portal-Nutzer. Diese Schreiben kommen nicht mehr in den Druckstapel (F2). |
+| E18 | **Zustellungsbevollmächtigte (Typ 500) bekommen einen eigenen Portal-Zugang** (Einladungsmail) **mit allen Rechten wie der Eigentümer**: sehen Einheiten, Konto und Dokumente aller vertretenen Eigentümer, stellen Vorgänge ein, stimmen der Zustellung zu, ändern auch **Bankverbindung und SEPA-Mandat** des vertretenen Eigentümers. Hinweis: Eine Zustellungsvollmacht deckt Bank-/SEPA-Änderungen rechtlich nicht automatisch ab; der Nutzer hat das bewusst so entschieden. |
+| E19 | Hat ein Eigentümer einen Zustellungsbevollmächtigten, wird **nur der Bevollmächtigte** eingeladen; der Eigentümer selbst bekommt solange keinen eigenen Zugang. |
+| E20 | Postkopien werden **einseitig** gerechnet (Blatt = Seiten); per Einstellung `PORTAL_POST_DRUCK_DOPPELSEITIG` umstellbar (F3). |
+| E21 | Die Verwaltung darf für einen Nutzer nur einen **Widerruf** und die **Art der Zusatzkopie** eintragen, **nie eine Zustimmung** (F5). |
+| E22 | Technisch (Architektur K1/K2): keine Modelländerung an Korrespondenz/Versammlung; kein neuer Protokollstatus `bereitgestellt` – Bereitgestellt/Benachrichtigt/Abgerufen kommt allein aus `PortalZustellung` (ersetzt §4.4). |
 
 ---
 
@@ -485,9 +498,7 @@ produktiv“.
 
 | Nr. | Frage | Vorschlag | Wer |
 |---|---|---|---|
-| O3d | Werden Postkopien einseitig oder doppelseitig gedruckt? (bestimmt die Blattzahl und damit die Portostufe) | Einseitig wie heute beim E-Post-Ordner — Phase 0 prüft | Nutzer |
 | O6a | Datenschutzhinweise: Maurer Immobilien Service muss dort als Empfänger der Daten (bei Einwilligung) genannt sein; Maurer braucht eigene Hinweise für seine Werbung. | Texte vor Einschalten erstellen bzw. prüfen lassen | Nutzer, Datenschutz |
-| O7 | Soll beim Demme-Haken wie beim Maurer-Haken ausdrücklich „per E-Mail“ stehen? | Ja: Eine Werbe-Einwilligung muss den Weg nennen, über den geworben wird | Nutzer |
 
 ---
 
