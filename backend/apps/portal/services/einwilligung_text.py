@@ -11,6 +11,9 @@ Bewusst nicht enthalten (E6): Zugangsfiktion und Fristhinweis.
 import hashlib
 
 TEXT_VERSION = 'entwurf-1'
+# Variante für Zustellungsbevollmächtigte (Architektur 10.6): Zusatzsatz, dass die
+# Schreiben für die vertretenen Eigentümer an den Bevollmächtigten gehen.
+TEXT_VERSION_BEVOLLMAECHTIGTER = 'entwurf-1-bev'
 
 ART_PORTAL_ZUSTELLUNG = 'portal_zustellung'
 ART_ZUSATZKOPIE = 'zusatzkopie'
@@ -24,6 +27,15 @@ ZUSTELLUNG_ERLAEUTERUNG = (
     'und andere Schreiben der Verwaltung werden mir im Portal bereitgestellt. '
     'Über jedes neue Dokument werde ich per E-Mail benachrichtigt. Gerichtliche '
     'und förmliche Zustellungen erfolgen weiterhin per Post.'
+)
+ZUSTELLUNG_HAKEN_BEVOLLMAECHTIGTER = (
+    'Ich stimme der Zustellung über das Portal für mich und die von mir '
+    'vertretenen Eigentümer {namen} zu'
+)
+ZUSTELLUNG_ZUSATZ_BEVOLLMAECHTIGTER = (
+    'Schreiben der Verwaltung, die für die von mir vertretenen Eigentümer bestimmt '
+    'sind, gehen an mich als Zustellungsbevollmächtigten und werden mir im Portal '
+    'bereitgestellt.'
 )
 ZUSTELLUNG_HINWEIS_OHNE = (
     'Ohne Zustimmung zur Zustellung über das Portal können Sie das Portal nicht nutzen.'
@@ -86,17 +98,36 @@ def sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def pflichttext_zustellung() -> str:
-    return f'{ZUSTELLUNG_HAKEN}. {ZUSTELLUNG_ERLAEUTERUNG}'
+def text_version_fuer(vertretene_namen: list | None = None) -> str:
+    """Textversion der Rolle: ``vertretene_namen`` ist ``None`` beim Eigentümer,
+    sonst die Liste der vertretenen Namen (Bevollmächtigter)."""
+    return TEXT_VERSION if vertretene_namen is None else TEXT_VERSION_BEVOLLMAECHTIGTER
 
 
-def text_fuer(art: str, wert: str = '') -> str:
+def zustellung_haken(vertretene_namen: list | None = None) -> str:
+    if vertretene_namen is None:
+        return ZUSTELLUNG_HAKEN
+    return ZUSTELLUNG_HAKEN_BEVOLLMAECHTIGTER.format(namen=', '.join(vertretene_namen))
+
+
+def zustellung_erlaeuterung(vertretene_namen: list | None = None) -> str:
+    if vertretene_namen is None:
+        return ZUSTELLUNG_ERLAEUTERUNG
+    return f'{ZUSTELLUNG_ERLAEUTERUNG} {ZUSTELLUNG_ZUSATZ_BEVOLLMAECHTIGTER}'
+
+
+def pflichttext_zustellung(vertretene_namen: list | None = None) -> str:
+    return (f'{zustellung_haken(vertretene_namen)}. '
+            f'{zustellung_erlaeuterung(vertretene_namen)}')
+
+
+def text_fuer(art: str, wert: str = '', vertretene_namen: list | None = None) -> str:
     """Der Text, der zu einer Einwilligungszeile gespeichert wird.
 
     Bei ``zusatzkopie`` hängt er vom gewählten Wert ab, sonst nur von der Art.
     """
     if art == ART_PORTAL_ZUSTELLUNG:
-        return pflichttext_zustellung()
+        return pflichttext_zustellung(vertretene_namen)
     if art == ART_ZUSATZKOPIE:
         option = _ZUSATZKOPIE_NACH_WERT[wert]
         return (
@@ -109,13 +140,15 @@ def text_fuer(art: str, wert: str = '') -> str:
     raise KeyError(art)
 
 
-def text_mit_hash(art: str, wert: str = '') -> tuple[str, str, str]:
+def text_mit_hash(
+    art: str, wert: str = '', vertretene_namen: list | None = None,
+) -> tuple[str, str, str]:
     """``(version, text, sha256)`` für eine zu speichernde Zeile."""
-    text = text_fuer(art, wert)
-    return TEXT_VERSION, text, sha256_hex(text)
+    text = text_fuer(art, wert, vertretene_namen)
+    return text_version_fuer(vertretene_namen), text, sha256_hex(text)
 
 
-def hole_texte() -> dict:
+def hole_texte(vertretene_namen: list | None = None) -> dict:
     """Alle Seitentexte samt Version und ``text_sha256`` für das Frontend."""
     zusatzkopie = [
         {**o, 'text_sha256': sha256_hex(text_fuer(ART_ZUSATZKOPIE, o['wert']))}
@@ -125,15 +158,15 @@ def hole_texte() -> dict:
         {**o, 'text_sha256': sha256_hex(text_fuer(o['art']))}
         for o in WERBUNG_OPTIONEN
     ]
-    zustellung_text = pflichttext_zustellung()
+    zustellung_text = pflichttext_zustellung(vertretene_namen)
     return {
-        'version': TEXT_VERSION,
+        'version': text_version_fuer(vertretene_namen),
         'zustellung': {
             'art': ART_PORTAL_ZUSTELLUNG,
             'ueberschrift': ZUSTELLUNG_UEBERSCHRIFT,
             'pflicht': True,
-            'haken': ZUSTELLUNG_HAKEN,
-            'erlaeuterung': ZUSTELLUNG_ERLAEUTERUNG,
+            'haken': zustellung_haken(vertretene_namen),
+            'erlaeuterung': zustellung_erlaeuterung(vertretene_namen),
             'hinweis_ohne_zustimmung': ZUSTELLUNG_HINWEIS_OHNE,
             'text_sha256': sha256_hex(zustellung_text),
         },

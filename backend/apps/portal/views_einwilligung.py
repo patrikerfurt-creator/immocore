@@ -15,7 +15,7 @@ from .serializers_einwilligung import (
     ZustellungAendernSerializer,
     stand_dict,
 )
-from .services import einwilligung_service, einwilligung_text
+from .services import einwilligung_service, einwilligung_text, zugang_service
 from .services.einwilligung_service import EinwilligungFehler
 
 
@@ -25,7 +25,8 @@ def _fehler(exc: EinwilligungFehler) -> Response:
 
 def _antwort(zugang) -> dict:
     return {
-        'text_version': einwilligung_text.TEXT_VERSION,
+        'text_version': einwilligung_text.text_version_fuer(
+            einwilligung_service.vertretene_namen(zugang)),
         'stand': stand_dict(einwilligung_service.aktueller_stand(zugang)),
         'erforderlich': einwilligung_service.sperre_aktiv(zugang),
     }
@@ -42,9 +43,12 @@ class EinwilligungView(APIView):
         zugang = request.portal_zugang
         person = zugang.person
         return Response({
-            'texte': einwilligung_text.hole_texte(),
+            'texte': einwilligung_text.hole_texte(
+                einwilligung_service.vertretene_namen(zugang)),
             'name': person.name,
             'anrede': person.anrede,
+            'rolle': zugang_service.rolle_von(zugang),
+            'vertretene': zugang_service.vertretene_kurz(zugang),
             **_antwort(zugang),
         })
 

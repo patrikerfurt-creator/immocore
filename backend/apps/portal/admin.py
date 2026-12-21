@@ -16,7 +16,7 @@ class PortalZugangAdmin(admin.ModelAdmin):
                     'erstaktivierung_am', 'letzter_login')
     list_filter = ('aktiv',)
     search_fields = ('person__nachname', 'person__firmenname', 'person__personennummer')
-    readonly_fields = ('erstellt_am', 'geaendert_am')
+    readonly_fields = ('erstellt_am', 'geaendert_am', 'ruht_seit')
     raw_id_fields = ('person',)
 
 
@@ -46,7 +46,8 @@ class PersonStammdatenAenderungAdmin(admin.ModelAdmin):
     list_display = ('zeitstempel', 'person', 'feld', 'alter_wert', 'neuer_wert', 'quelle')
     list_filter = ('feld', 'quelle')
     search_fields = ('person__nachname', 'person__firmenname')
-    readonly_fields = ('person', 'feld', 'alter_wert', 'neuer_wert', 'quelle', 'zeitstempel')
+    readonly_fields = ('person', 'feld', 'alter_wert', 'neuer_wert', 'quelle', 'zugang',
+                       'zeitstempel')
 
     def has_add_permission(self, request):
         return False

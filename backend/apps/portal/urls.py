@@ -16,6 +16,7 @@ from .views import (
     SepaMandatStatusView,
     SepaMandatVorschauView,
 )
+from .views_eigentuemer import EigentuemerView, KontextView
 from .views_einwilligung import (
     EinwilligungView,
     ZustellungAendernView,
@@ -44,6 +45,9 @@ urlpatterns = router.urls + [
          name='portal-magic-link-verify'),
     path('portal/auth/logout/', AbmeldenView.as_view(), name='portal-logout'),
 
+    path('portal/kontext/', KontextView.as_view(), name='portal-kontext'),
+    path('portal/eigentuemer/<uuid:eigentuemer_id>/', EigentuemerView.as_view(),
+         name='portal-eigentuemer'),
     path('portal/meine-einheiten/', MeineEinheitenView.as_view(),
          name='portal-meine-einheiten'),
     path('portal/meine-daten/', MeineDatenView.as_view(), name='portal-meine-daten'),

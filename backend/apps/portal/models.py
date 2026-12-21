@@ -59,6 +59,12 @@ class PortalZugang(models.Model):
         help_text='Null, solange die Einladung nicht angenommen wurde.',
     )
     letzter_login = models.DateTimeField(null=True, blank=True)
+    ruht_seit = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Gesetzt, sobald für die Person ein Zustellungsbevollmächtigter eingetragen '
+                  'wurde. Auch nach dem Austragen wacht der Zugang nicht von selbst auf: '
+                  'erst eine neue Einladung setzt das Feld zurück (Architektur 10.11).',
+    )
     email_pending = models.EmailField(
         blank=True, default='',
         verbose_name='Ausstehende E-Mail-Änderung',
@@ -80,6 +86,10 @@ class PortalZugang(models.Model):
     def status(self) -> str:
         if not self.aktiv:
             return 'gesperrt'
+        # Lokaler Import: zugang_service importiert dieses Modul.
+        from .services import zugang_service
+        if zugang_service.ruht_grund(self):
+            return 'ruht'
         if self.erstaktivierung_am is None:
             return 'eingeladen'
         return 'aktiv'
@@ -196,6 +206,7 @@ class PersonStammdatenAenderung(models.Model):
 
     QUELLE_PORTAL = 'Portal-Selbständerung'
     QUELLE_PORTAL_MAGIC_LINK = 'Portal-Magic-Link'
+    QUELLE_PORTAL_BEVOLLMAECHTIGTER = 'Portal-Bevollmächtigter'
 
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     person = models.ForeignKey(
@@ -208,6 +219,12 @@ class PersonStammdatenAenderung(models.Model):
     alter_wert = models.TextField(blank=True, default='')
     neuer_wert = models.TextField(blank=True, default='')
     quelle = models.CharField(max_length=50, default=QUELLE_PORTAL)
+    zugang = models.ForeignKey(
+        PortalZugang, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='stammdaten_aenderungen',
+        help_text='Der Portal-Zugang, der die Änderung vorgenommen hat '
+                  '(bei Bevollmächtigten ungleich dem Zugang der Person).',
+    )
     zeitstempel = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -10,11 +10,13 @@ dort ausführlich begründet):
 * Anmelde-Endpunkte sind POST. Ein GET, das eine Sitzung eröffnet, würde
   von Mail-Scannern und Link-Vorschauen ausgelöst — der Einmal-Token wäre
   verbraucht, bevor der Eigentümer den Link überhaupt anklickt.
-* Die Person wird immer aus ``request.portal_zugang`` abgeleitet, nie aus
-  einem Parameter des Clients.
+* Handelnde Person und vertretene Eigentümer werden immer aus
+  ``request.portal_zugang`` abgeleitet. Der Client wählt höchstens innerhalb
+  dieser Liste (``eigentuemer`` / ``eigentuemer_id``); eine fremde ID ergibt 404.
 """
 import logging
 
+from django.http import Http404  # noqa: F401  (Auswahl-Fehler der Services werden von DRF zu 404)
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -46,7 +48,12 @@ from .services import (
 from .services.request_info import client_ip
 from .services.sepa_mandat_service import SepaMandatFehler
 from .services.stammdaten_service import StammdatenFehler
-from .services.zugang_service import RateLimitErreicht, TokenUngueltig, ZugangGesperrt
+from .services.zugang_service import (
+    EigentuemerWahlFehler,
+    RateLimitErreicht,
+    TokenUngueltig,
+    ZugangGesperrt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +89,10 @@ class MagicLinkAnfordernView(APIView):
         if zugang is not None:
             token = zugang_service.erzeuge_magic_link(zugang)
             try:
-                # Zustellung an den Bevollmächtigten, falls einer hinterlegt ist —
-                # nicht zwingend an die eingegebene Adresse.
+                # Der Link geht an die Login-Adresse des Zugangs (nie an einen
+                # Zustellungsbevollmächtigten — der hat einen eigenen Zugang).
                 mail_service.versende_magic_link(
-                    token, zugang_service.zustell_email(zugang.person)
+                    token, zugang_service.person_email(zugang.person)
                 )
             except Exception:
                 # Auch ein Versandfehler darf die Antwort nicht verändern —
@@ -127,6 +134,7 @@ class MagicLinkEinloesenView(APIView):
             'gueltig_stunden': SESSION_GUELTIG_STUNDEN,
             'erstanmeldung': erstanmeldung,
             'name': session.zugang.person.name,
+            'rolle': zugang_service.rolle_von(session.zugang),
             'einwilligung_erforderlich': einwilligung_service.sperre_aktiv(session.zugang),
         })
 
@@ -150,13 +158,19 @@ class MeineEinheitenView(APIView):
     permission_classes = [IstPortalNutzer]
 
     def get(self, request):
-        karten = einheiten_service.meine_einheiten(request.portal_zugang.person)
+        auswahl = zugang_service.eigentuemer_auswahl(
+            request.portal_zugang, request.query_params.get('eigentuemer'))
+        karten = einheiten_service.meine_einheiten(auswahl)
         return Response(WegKarteSerializer(karten, many=True).data)
 
 
 def _meine_daten_dict(zugang) -> dict:
+    """Eigene Daten der handelnden Person. Bank- und Mandatsfelder nur beim
+    Eigentümer (Typ 100); beim Bevollmächtigten gehören sie den Vertretenen
+    (``GET portal/eigentuemer/<uuid>/``)."""
     person = zugang.person
-    mandat = stammdaten_service.aktives_mandat(person)
+    ist_eigentuemer = not zugang_service.ist_bevollmaechtigter(zugang)
+    mandat = stammdaten_service.aktives_mandat(person) if ist_eigentuemer else None
     return {
         'person_id': person.id,
         'personennummer': person.personennummer,
@@ -169,15 +183,18 @@ def _meine_daten_dict(zugang) -> dict:
         'telefon': stammdaten_service.erste_telefonnummer(person),
         'email': zugang_service.person_email(person),
         'email_pending': zugang.email_pending or '',
-        'iban': stammdaten_service.erste_iban(person),
+        'iban': stammdaten_service.erste_iban(person) if ist_eigentuemer else '',
         'bic': mandat.bic if mandat else '',
         'hat_aktives_mandat': mandat is not None,
         'mandatsreferenz': mandat.mandatsreferenz if mandat else None,
+        'rolle': zugang_service.rolle_von(zugang),
+        'vertretene': zugang_service.vertretene_kurz(zugang),
     }
 
 
 class MeineDatenView(APIView):
-    """``GET`` / ``PATCH /api/v1/portal/meine-daten/``"""
+    """``GET`` / ``PATCH /api/v1/portal/meine-daten/`` — die eigenen Daten der
+    handelnden Person (beim Bevollmächtigten: seine Kontaktdaten)."""
 
     authentication_classes = [PortalSessionAuthentication]
     permission_classes = [IstPortalNutzer]
@@ -196,7 +213,8 @@ class MeineDatenView(APIView):
 
 
 class BankverbindungView(APIView):
-    """``PATCH /api/v1/portal/meine-daten/bankverbindung/``"""
+    """``PATCH /api/v1/portal/meine-daten/bankverbindung/`` — Body ``iban`` und
+    bei mehreren Vertretenen ``eigentuemer_id``."""
 
     authentication_classes = [PortalSessionAuthentication]
     permission_classes = [IstPortalNutzer]
@@ -205,15 +223,19 @@ class BankverbindungView(APIView):
         serializer = BankverbindungSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
+            eigentuemer = zugang_service.eigentuemer_einzeln(
+                request.portal_zugang, request.data.get('eigentuemer_id'))
             ergebnis = stammdaten_service.aktualisiere_bankverbindung(
-                request.portal_zugang, serializer.validated_data
+                request.portal_zugang, eigentuemer, serializer.validated_data
             )
-        except StammdatenFehler as exc:
+        except (StammdatenFehler, EigentuemerWahlFehler) as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         request.portal_zugang.refresh_from_db()
         antwort = MeineDatenSerializer(_meine_daten_dict(request.portal_zugang)).data
         antwort.update(ergebnis)
+        antwort['eigentuemer_id'] = str(eigentuemer.pk)
+        antwort['eigentuemer_iban'] = stammdaten_service.erste_iban(eigentuemer)
         return Response(antwort)
 
 
@@ -307,13 +329,18 @@ class SepaMandatStatusView(APIView):
     permission_classes = [IstPortalNutzer]
 
     def get(self, request):
-        return Response(sepa_mandat_service.status_fuer_zugang(request.portal_zugang))
+        try:
+            eigentuemer = zugang_service.eigentuemer_einzeln(
+                request.portal_zugang, request.query_params.get('eigentuemer'))
+        except EigentuemerWahlFehler as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(sepa_mandat_service.status_fuer(request.portal_zugang, eigentuemer))
 
 
 class SepaMandatAnfordernView(APIView):
     """``POST /api/v1/portal/sepa-mandat/anfordern/`` — stößt die Mandatserteilung
     bzw. -änderung an. Es wird KEIN Mandat geschrieben, nur der Bestätigungslink
-    an die eigene E-Mail-Adresse versendet."""
+    an die E-Mail-Adresse des handelnden Zugangs (Eigentümer bzw. Bevollmächtigter) versendet."""
 
     authentication_classes = [PortalSessionAuthentication]
     permission_classes = [IstPortalNutzer]
@@ -327,8 +354,13 @@ class SepaMandatAnfordernView(APIView):
 
         ip, _forwarded = client_ip(request)
         try:
+            eigentuemer = zugang_service.eigentuemer_einzeln(
+                request.portal_zugang, daten.get('eigentuemer_id'))
+        except EigentuemerWahlFehler as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        try:
             antrag = sepa_mandat_service.stosse_mandat_an(
-                request.portal_zugang,
+                request.portal_zugang, eigentuemer,
                 daten['schluessel'], daten['iban'], daten['bic'],
                 ip=ip,
                 user_agent=request.META.get('HTTP_USER_AGENT', ''),

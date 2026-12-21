@@ -30,10 +30,10 @@ from .services.einwilligung_service import EinwilligungFehler
 
 logger = logging.getLogger(__name__)
 
-# Person.person_typ '100' = Eigentümer. Nur Eigentümer bekommen einen
-# Portal-Zugang (Spec Kap. 3.1) — Mieter und Kreditoren sind in dieser
-# Ausbaustufe kein Portal-Publikum.
-PERSON_TYP_EIGENTUEMER = '100'
+# Portal-Zugang haben Eigentümer (Typ 100, solange sie keinen Zustellungs-
+# bevollmächtigten haben) und Zustellungsbevollmächtigte (Typ 500, Architektur
+# 10.3). Mieter und Kreditoren sind kein Portal-Publikum.
+PORTAL_PERSON_TYPEN = zugang_service.PORTAL_PERSON_TYPEN
 
 
 class PortalZugangViewSet(viewsets.ReadOnlyModelViewSet):
@@ -45,7 +45,10 @@ class PortalZugangViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         qs = (
             PortalZugang.objects
-            .select_related('person', 'eingeladen_von', 'eingeladen_von__user')
+            .select_related(
+                'person', 'person__zustellungsbevollmaechtigter',
+                'eingeladen_von', 'eingeladen_von__user',
+            )
             .all()
         )
         person_id = self.request.query_params.get('person')
@@ -71,20 +74,13 @@ class PortalZugangViewSet(viewsets.ReadOnlyModelViewSet):
             )
 
         person = get_object_or_404(Person, pk=person_id)
-        if person.person_typ != PERSON_TYP_EIGENTUEMER:
-            return Response(
-                {'detail': 'Ein Portal-Zugang ist nur für Eigentümer vorgesehen.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        empfaenger = zugang_service.zustell_email(person)
-        if not empfaenger:
-            return Response(
-                {'detail': 'Für diese Person ist keine E-Mail-Adresse hinterlegt.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        zugang, token = zugang_service.lade_ein(person, self._mitarbeiter())
+        try:
+            # Eigentümer mit Bevollmächtigtem werden nicht eingeladen (E19); die Einladung
+            # geht immer an die Login-Adresse der Person selbst (nie an einen Dritten).
+            empfaenger = zugang_service.pruefe_einladbar(person)
+            zugang, token = zugang_service.lade_ein(person, self._mitarbeiter())
+        except zugang_service.EinladungNichtMoeglich as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             mail_service.versende_einladung(token, empfaenger)

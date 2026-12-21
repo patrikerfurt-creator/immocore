@@ -10,7 +10,8 @@ Mandatsreferenz: {{ mandatsreferenz }}
 Gilt für: {{ geltungsbereich_text }}
 Zahlungsart: wiederkehrende Zahlungen
 
-Kontoinhaber: {{ kontoinhaber_name }}
+Kontoinhaber: {{ kontoinhaber_name }}{% if durch_bevollmaechtigten %}
+Erteilt durch {{ bevollmaechtigter_name }} als Bevollmächtigter des Kontoinhabers{% endif %}
 IBAN: {{ iban }}
 BIC: {{ bic|default:"-" }}
 

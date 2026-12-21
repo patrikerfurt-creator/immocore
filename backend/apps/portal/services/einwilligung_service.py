@@ -11,7 +11,7 @@ from django.conf import settings
 from django.db import transaction
 
 from ..models import PortalEinwilligung
-from . import einheiten_service, einwilligung_text
+from . import einheiten_service, einwilligung_text, zugang_service
 from .request_info import client_ip
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,14 @@ ZUSATZKOPIE_WERTE = ('keine', 'email', 'post')
 
 class EinwilligungFehler(Exception):
     """Fachlich unzulässige Einwilligungsänderung (wird zu HTTP 400)."""
+
+
+def vertretene_namen(zugang) -> list | None:
+    """``None`` beim Eigentümer, sonst die Namen der vertretenen Eigentümer
+    (Textvariante für Zustellungsbevollmächtigte, Architektur 10.6)."""
+    if not zugang_service.ist_bevollmaechtigter(zugang):
+        return None
+    return [p.name for p in zugang_service.vertretene_eigentuemer(zugang)]
 
 
 def _juengste(zugang, art):
@@ -52,7 +60,7 @@ def einwilligung_erforderlich(zugang) -> bool:
     zeile = _juengste(zugang, PE.ART_PORTAL_ZUSTELLUNG)
     if zeile is None or zeile.wert != PE.WERT_ERTEILT:
         return True
-    return zeile.text_version != einwilligung_text.TEXT_VERSION
+    return zeile.text_version != einwilligung_text.text_version_fuer(vertretene_namen(zugang))
 
 
 def sperre_aktiv(zugang) -> bool:
@@ -75,7 +83,7 @@ def _herkunft(request) -> dict:
 
 
 def _schreibe_zeile(zugang, art, wert, *, quelle, request=None, erfasst_von=None):
-    version, text, sha = einwilligung_text.text_mit_hash(art, wert)
+    version, text, sha = einwilligung_text.text_mit_hash(art, wert, vertretene_namen(zugang))
     return PE.objects.create(
         zugang=zugang, person=zugang.person, art=art, wert=wert,
         text_version=version, text=text, text_sha256=sha, quelle=quelle,
@@ -181,13 +189,23 @@ def _system_user():
 
 
 def _melde_widerruf_aufgaben(zugang, ausloeser) -> int:
-    """Je Objekt der aktiven Eigentumsverhältnisse eine Aufgabe für die Verwaltung."""
+    """Je Objekt der aktiven Eigentumsverhältnisse eine Aufgabe für die Verwaltung.
+
+    Bei einem Bevollmächtigten zählen die Objekte ALLER vertretenen Eigentümer;
+    ohne Vertretene (Typ 100, ruhender Zugang) die der Person selbst."""
     from apps.buchhaltung.models import FrontofficeAufgabe
 
     benutzer = ausloeser or _system_user()
+    betroffene = zugang_service.vertretene_eigentuemer(zugang, frisch=True) or [zugang.person]
     objekte = {}
-    for ev in einheiten_service.aktive_evs(zugang.person):
-        objekte[ev.einheit.objekt_id] = ev.einheit.objekt
+    for eigentuemer in betroffene:
+        for ev in einheiten_service.aktive_evs(eigentuemer):
+            objekte[ev.einheit.objekt_id] = ev.einheit.objekt
+    if zugang_service.ist_bevollmaechtigter(zugang):
+        wer = (f'{zugang.person.name} (Zustellungsbevollmächtigter für '
+               f'{", ".join(p.name for p in betroffene)})')
+    else:
+        wer = zugang.person.name
     if benutzer is None or not objekte:
         logger.warning('Portal-Widerruf ohne Objekt/Benutzer, keine Aufgabe (%s).',
                        zugang.person)
@@ -196,7 +214,7 @@ def _melde_widerruf_aufgaben(zugang, ausloeser) -> int:
         FrontofficeAufgabe.objects.create(
             objekt=objekt, aufgabe_typ='portal_zustellung',
             beschreibung=(
-                f'{zugang.person.name} hat die Zustellung über das Portal widerrufen. '
+                f'{wer} hat die Zustellung über das Portal widerrufen. '
                 'Der Portal-Zugang ist beendet; Schreiben gehen wieder per E-Mail '
                 '(nur mit Zustimmung) oder Post.'
             ),

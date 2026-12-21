@@ -3,7 +3,7 @@
 {% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}
 {% if person.briefanrede2 %}{{ person.briefanrede2 }}{% endif %}
 
-Sie haben Ihr SEPA-Lastschriftmandat am {{ bestaetigt_am|date:"d.m.Y" }} um {{ bestaetigt_am|date:"H:i" }} Uhr verbindlich {% if aenderung %}geändert{% else %}erteilt{% endif %}.
+{% if durch_bevollmaechtigten %}Sie haben das SEPA-Lastschriftmandat von {{ name }}{% else %}Sie haben Ihr SEPA-Lastschriftmandat{% endif %} am {{ bestaetigt_am|date:"d.m.Y" }} um {{ bestaetigt_am|date:"H:i" }} Uhr verbindlich {% if aenderung %}geändert{% else %}erteilt{% endif %}.
 
 Mandatsreferenz: {{ mandatsreferenz }}
 Konto: {{ iban_maskiert }}

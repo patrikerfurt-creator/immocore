@@ -19,6 +19,30 @@ class TokenSerializer(serializers.Serializer):
     token = serializers.CharField(max_length=200)
 
 
+class VertreteneSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    personennummer = serializers.CharField(allow_blank=True)
+
+
+class EigentuemerDatenSerializer(serializers.Serializer):
+    """Sicht auf die Daten eines vertretenen Eigentümers (read-only)."""
+
+    id = serializers.UUIDField(read_only=True)
+    personennummer = serializers.CharField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    anrede = serializers.CharField(read_only=True)
+    strasse = serializers.CharField(read_only=True)
+    hausnummer = serializers.CharField(read_only=True)
+    plz = serializers.CharField(read_only=True)
+    ort = serializers.CharField(read_only=True)
+    telefon = serializers.CharField(read_only=True)
+    iban = serializers.CharField(read_only=True)
+    bic = serializers.CharField(read_only=True)
+    hat_aktives_mandat = serializers.BooleanField(read_only=True)
+    mandatsreferenz = serializers.CharField(read_only=True, allow_null=True)
+
+
 class MeineDatenSerializer(serializers.Serializer):
     """Read-only-Sicht auf die eigenen Stammdaten (Spec Kap. 6.2)."""
 
@@ -37,6 +61,8 @@ class MeineDatenSerializer(serializers.Serializer):
     bic = serializers.CharField(read_only=True)
     hat_aktives_mandat = serializers.BooleanField(read_only=True)
     mandatsreferenz = serializers.CharField(read_only=True, allow_null=True)
+    rolle = serializers.CharField(read_only=True)
+    vertretene = VertreteneSerializer(many=True, read_only=True)
 
 
 class KontaktAenderungSerializer(serializers.Serializer):
@@ -102,11 +128,19 @@ class SepaMandatAnfordernSerializer(serializers.Serializer):
     schluessel = serializers.CharField(max_length=60)
     iban = serializers.CharField(max_length=60)
     bic = serializers.CharField(required=False, allow_blank=True, default='', max_length=20)
+    # Pflicht nur für Bevollmächtigte mit mehreren Vertretenen; wird serverseitig
+    # gegen die Liste der Vertretenen aufgelöst (fremde ID → 404).
+    eigentuemer_id = serializers.UUIDField(required=False, allow_null=True)
 
 
 class SepaMandatBestaetigenSerializer(serializers.Serializer):
     token = serializers.CharField(max_length=200)
     kontoinhaber_erklaerung = serializers.BooleanField(required=False, default=False)
+
+
+class EigentuemerKurzSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
 
 
 class EinheitSerializer(serializers.Serializer):
@@ -119,6 +153,7 @@ class EinheitSerializer(serializers.Serializer):
     )
     eigentum_seit = serializers.DateField()
     eigentum_bis = serializers.DateField(allow_null=True)
+    eigentuemer = EigentuemerKurzSerializer(many=True)
 
 
 class WegKarteSerializer(serializers.Serializer):
@@ -146,6 +181,35 @@ class PortalZugangVerwaltungSerializer(serializers.Serializer):
     letzter_login = serializers.DateTimeField(read_only=True, allow_null=True)
     email_pending = serializers.CharField(read_only=True)
     einwilligung_status = serializers.SerializerMethodField()
+    rolle = serializers.SerializerMethodField()
+    ruht_grund = serializers.SerializerMethodField()
+    ruht_seit = serializers.DateTimeField(read_only=True, allow_null=True)
+    bevollmaechtigter = serializers.SerializerMethodField()
+    vertretene = serializers.SerializerMethodField()
+
+    def get_rolle(self, zugang) -> str:
+        from .services import zugang_service
+        return zugang_service.rolle_von(zugang)
+
+    def get_ruht_grund(self, zugang):
+        """``bevollmaechtigter`` / ``neu_einladen`` / ``keine_vertretenen`` oder ``None``;
+        ``status`` ist dann ``ruht``."""
+        from .services import zugang_service
+        return zugang_service.ruht_grund(zugang)
+
+    def get_bevollmaechtigter(self, zugang):
+        """Bei Typ 100: der eingetragene Zustellungsbevollmächtigte, sonst ``None``."""
+        bevollmaechtigter = zugang.person.zustellungsbevollmaechtigter
+        if bevollmaechtigter is None:
+            return None
+        return {'id': bevollmaechtigter.id, 'name': bevollmaechtigter.name}
+
+    def get_vertretene(self, zugang) -> list:
+        """Bei Typ 500: die vertretenen Eigentümer (``[{id, name, personennummer}]``)."""
+        from .services import zugang_service
+        if not zugang_service.ist_bevollmaechtigter(zugang):
+            return []
+        return zugang_service.vertretene_kurz(zugang)
 
     def get_email(self, zugang) -> str:
         from .services import zugang_service

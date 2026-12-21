@@ -7,9 +7,11 @@ Einmalverwendung nicht in einem der Flows versehentlich fehlen.
 """
 import logging
 from datetime import timedelta
+from uuid import UUID
 
 from django.core.cache import cache
 from django.db import transaction
+from django.http import Http404
 from django.utils import timezone
 
 from apps.personen.models import Person
@@ -49,6 +51,25 @@ class RateLimitErreicht(PortalFehler):
     """Zu viele Magic-Link-Anfragen für dieselbe Adresse."""
 
 
+class EinladungNichtMoeglich(PortalFehler):
+    """Die Person darf (derzeit) nicht eingeladen werden; Text für die Verwaltung."""
+
+
+class EigentuemerWahlFehler(PortalFehler):
+    """Eigentümer-Auswahl fehlt oder ist mehrdeutig (wird zu HTTP 400)."""
+
+
+PERSON_TYP_EIGENTUEMER = '100'
+PERSON_TYP_BEVOLLMAECHTIGTER = '500'
+PORTAL_PERSON_TYPEN = (PERSON_TYP_EIGENTUEMER, PERSON_TYP_BEVOLLMAECHTIGTER)
+
+RUHT_BEVOLLMAECHTIGTER = 'bevollmaechtigter'
+RUHT_NEU_EINLADEN = 'neu_einladen'
+RUHT_KEINE_VERTRETENEN = 'keine_vertretenen'
+
+HINWEIS_EIGENTUEMER_WAEHLEN = 'Bitte wählen Sie einen Eigentümer.'
+
+
 # ---------------------------------------------------------------------------
 # E-Mail-Auflösung
 # ---------------------------------------------------------------------------
@@ -85,38 +106,150 @@ def zustell_email(person: Person) -> str:
     return person_email(person.zustell_adressat())
 
 
-def finde_zugang_per_email(email: str):
-    """Aktiver Zugang zu einer E-Mail-Adresse, sonst ``None``.
+# ---------------------------------------------------------------------------
+# Für wen handelt dieser Zugang? (Architektur 10.1)
+# ---------------------------------------------------------------------------
 
-    Gesucht wird über die tatsächlich für den Login geltende Adresse —
-    also die der Person, NICHT ``email_pending``: eine noch unbestätigte
-    Adresse darf keinen Login ermöglichen (Spec Kap. 5.3).
+def ist_bevollmaechtigter(zugang: PortalZugang) -> bool:
+    return zugang.person.person_typ == PERSON_TYP_BEVOLLMAECHTIGTER
+
+
+def _vertretene_von(bevollmaechtigter: Person) -> list[Person]:
+    return list(
+        bevollmaechtigter.vertretene_personen
+        .filter(person_typ=PERSON_TYP_EIGENTUEMER)
+        .order_by('nachname', 'vorname')
+    )
+
+
+def ruht_grund(zugang: PortalZugang) -> str | None:
+    """Warum der Zugang gerade nicht nutzbar ist (live berechnet), sonst ``None``.
+
+    * ``bevollmaechtigter``: die Person hat aktuell einen Bevollmächtigten (E19).
+    * ``neu_einladen``: der Bevollmächtigte wurde ausgetragen, der Zugang wacht
+      nicht von selbst auf (10.11); erst ``lade_ein`` setzt ``ruht_seit`` zurück.
+    * ``keine_vertretenen``: ein Bevollmächtigter ohne vertretene Eigentümer.
+    """
+    person = zugang.person
+    if person.person_typ == PERSON_TYP_BEVOLLMAECHTIGTER:
+        if person.vertretene_personen.filter(person_typ=PERSON_TYP_EIGENTUEMER).exists():
+            return None
+        return RUHT_KEINE_VERTRETENEN
+    if person.zustellungsbevollmaechtigter_id:
+        return RUHT_BEVOLLMAECHTIGTER
+    if zugang.ruht_seit is not None:
+        return RUHT_NEU_EINLADEN
+    return None
+
+
+def markiere_ruhend(zugang: PortalZugang) -> None:
+    """Defensiv: ``ruht_seit`` setzen, falls der Bevollmächtigte am Signal vorbei
+    (z. B. per ``QuerySet.update``) eingetragen wurde. Nur wenn leer."""
+    if zugang.ruht_seit is None and ruht_grund(zugang) == RUHT_BEVOLLMAECHTIGTER:
+        jetzt = timezone.now()
+        PortalZugang.objects.filter(pk=zugang.pk, ruht_seit__isnull=True).update(ruht_seit=jetzt)
+        zugang.ruht_seit = jetzt
+
+
+def vertretene_eigentuemer(zugang: PortalZugang, frisch: bool = False) -> list[Person]:
+    """Die Eigentümer, für die dieser Zugang handelt.
+
+    Typ 100: die Person selbst (leer, wenn der Zugang ruht). Typ 500: ihre
+    vertretenen Typ-100-Personen. Das Ergebnis wird am Zugang-Objekt gemerkt
+    (eine Abfrage je Request); ``frisch=True`` erzwingt eine neue Abfrage
+    (für Prüfungen in Schreibpfaden mit langem Abstand zur Anforderung).
+    """
+    if not frisch:
+        gemerkt = getattr(zugang, '_portal_vertretene', None)
+        if gemerkt is not None:
+            return gemerkt
+    person = zugang.person
+    if person.person_typ == PERSON_TYP_BEVOLLMAECHTIGTER:
+        ergebnis = _vertretene_von(person)
+    elif person.person_typ == PERSON_TYP_EIGENTUEMER and ruht_grund(zugang) is None:
+        ergebnis = [person]
+    else:
+        ergebnis = []
+    zugang._portal_vertretene = ergebnis
+    return ergebnis
+
+
+def rolle_von(zugang: PortalZugang) -> str:
+    return 'bevollmaechtigter' if ist_bevollmaechtigter(zugang) else 'eigentuemer'
+
+
+def vertretene_kurz(zugang: PortalZugang) -> list[dict]:
+    """``[{id, name, personennummer}]`` der Vertretenen (für Kontext und Antworten)."""
+    return [
+        {'id': p.pk, 'name': p.name, 'personennummer': p.personennummer or ''}
+        for p in vertretene_eigentuemer(zugang)
+    ]
+
+
+def _finde_eigentuemer(zugang: PortalZugang, wert) -> Person:
+    """Löst eine vom Client gewählte Eigentümer-ID NUR gegen die serverseitige
+    Liste auf. Fremde oder ungültige IDs: 404 (nie 403 — keine Existenzbestätigung)."""
+    try:
+        gesucht = UUID(str(wert).strip())
+    except (ValueError, AttributeError):
+        raise Http404('Eigentümer nicht gefunden.')
+    for person in vertretene_eigentuemer(zugang):
+        if person.pk == gesucht:
+            return person
+    raise Http404('Eigentümer nicht gefunden.')
+
+
+def eigentuemer_auswahl(zugang: PortalZugang, wert=None) -> list[Person]:
+    """Leer/``None`` → alle Vertretenen, sonst genau der gewählte (sonst 404)."""
+    if wert is None or str(wert).strip() == '':
+        return list(vertretene_eigentuemer(zugang))
+    return [_finde_eigentuemer(zugang, wert)]
+
+
+def eigentuemer_einzeln(zugang: PortalZugang, wert=None) -> Person:
+    """Genau ein Eigentümer für Schreibaktionen. Bei mehreren Vertretenen ist die
+    Angabe Pflicht (``EigentuemerWahlFehler``), bei genau einem implizit."""
+    if wert is not None and str(wert).strip() != '':
+        return _finde_eigentuemer(zugang, wert)
+    vertretene = vertretene_eigentuemer(zugang)
+    if len(vertretene) == 1:
+        return vertretene[0]
+    if not vertretene:
+        raise Http404('Eigentümer nicht gefunden.')
+    raise EigentuemerWahlFehler(HINWEIS_EIGENTUEMER_WAEHLEN)
+
+
+def finde_zugang_per_email(email: str):
+    """Aktiver, nicht ruhender Zugang zu einer E-Mail-Adresse, sonst ``None``.
+
+    Gesucht wird ausschließlich über die Login-Adresse der Zugangs-Person
+    (``person_email``), NICHT über ``email_pending`` (unbestätigt) und NICHT
+    mehr über die Adresse eines Zustellungsbevollmächtigten: der Bevollmächtigte
+    hat einen eigenen Zugang (10.4). Bei mehreren Treffern wird kein Zugang
+    geliefert und ein Fehler geloggt — eine Adresse muss genau einen Zugang
+    bezeichnen.
 
     Die Schleife statt eines DB-Filters ist Absicht: ``Person.emails`` ist
     ein JSONField mit heterogenen Einträgen (Strings wie Dicts), das sich
-    nicht zuverlässig in ein ``__contains`` übersetzen lässt. Iteriert wird
-    nur über PortalZugänge, nicht über alle Personen — das bleibt bei der
-    zu erwartenden Zahl an Portal-Nutzern unkritisch.
+    nicht zuverlässig in ein ``__contains`` übersetzen lässt.
     """
     gesucht = (email or '').strip().lower()
     if not gesucht:
         return None
 
-    for zugang in (
-        PortalZugang.objects
-        .select_related('person', 'person__zustellungsbevollmaechtigter')
-        .filter(aktiv=True)
-    ):
-        # Sowohl die eigene Adresse des Eigentümers als auch die des
-        # Zustellungsbevollmächtigten führen auf dessen Zugang — so kann sich
-        # auch der Bevollmächtigte den Magic-Link anfordern (der Link selbst
-        # geht dann über ``zustell_email`` an den Bevollmächtigten).
-        if gesucht in (
-            person_email(zugang.person).lower(),
-            zustell_email(zugang.person).lower(),
-        ):
-            return zugang
-    return None
+    treffer = [
+        zugang for zugang in (
+            PortalZugang.objects.select_related('person').filter(aktiv=True)
+        )
+        if person_email(zugang.person).lower() == gesucht and ruht_grund(zugang) is None
+    ]
+    if len(treffer) > 1:
+        logger.error(
+            'Portal: Login-Adresse %s gehört zu %d aktiven Zugängen - kein Magic Link.',
+            gesucht, len(treffer),
+        )
+        return None
+    return treffer[0] if treffer else None
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +276,50 @@ def _entwerte_offene_token(zugang: PortalZugang, typ: str) -> None:
     )
 
 
+def _login_adresse_vergeben(email: str, ausser_person: Person) -> bool:
+    """Ob die Adresse schon Login-Adresse eines anderen aktiven, nicht ruhenden Zugangs ist."""
+    gesucht = (email or '').strip().lower()
+    for zugang in PortalZugang.objects.select_related('person').filter(aktiv=True):
+        if zugang.person_id == ausser_person.pk:
+            continue
+        if person_email(zugang.person).lower() == gesucht and ruht_grund(zugang) is None:
+            return True
+    return False
+
+
+def pruefe_einladbar(person: Person) -> str:
+    """Prüft die Einladungsregeln und liefert die Login-Adresse (``person_email``).
+
+    Zulässig: Typ 100 ohne Bevollmächtigten, Typ 500 mit mindestens einem
+    vertretenen Eigentümer (E18/E19). Wirft ``EinladungNichtMoeglich`` mit
+    Nutzertext.
+    """
+    if person.person_typ not in PORTAL_PERSON_TYPEN:
+        raise EinladungNichtMoeglich(
+            'Ein Portal-Zugang ist nur für Eigentümer und Zustellungsbevollmächtigte vorgesehen.')
+    _pruefe_kein_bevollmaechtigter(person)
+    if (person.person_typ == PERSON_TYP_BEVOLLMAECHTIGTER
+            and not person.vertretene_personen.filter(person_typ=PERSON_TYP_EIGENTUEMER).exists()):
+        raise EinladungNichtMoeglich(
+            'Für diesen Zustellungsbevollmächtigten ist kein Eigentümer eingetragen.')
+    empfaenger = person_email(person)
+    if not empfaenger:
+        raise EinladungNichtMoeglich('Für diese Person ist keine E-Mail-Adresse hinterlegt.')
+    if _login_adresse_vergeben(empfaenger, person):
+        raise EinladungNichtMoeglich(
+            'Diese E-Mail-Adresse ist bereits Login-Adresse eines anderen Portal-Zugangs. '
+            'Bitte hinterlegen Sie eine eigene Adresse.')
+    return empfaenger
+
+
+def _pruefe_kein_bevollmaechtigter(person: Person) -> None:
+    if person.person_typ == PERSON_TYP_EIGENTUEMER and person.zustellungsbevollmaechtigter_id:
+        raise EinladungNichtMoeglich(
+            f'Für diese Person ist {person.zustellungsbevollmaechtigter.name} als '
+            'Zustellungsbevollmächtigter eingetragen. '
+            'Bitte laden Sie den Bevollmächtigten ein.')
+
+
 @transaction.atomic
 def lade_ein(person: Person, mitarbeiter=None) -> tuple[PortalZugang, PortalToken]:
     """Portal-Zugang anlegen (falls nötig) und Einladungs-Token erzeugen.
@@ -150,8 +327,11 @@ def lade_ein(person: Person, mitarbeiter=None) -> tuple[PortalZugang, PortalToke
     Idempotent bezogen auf den Zugang: eine erneute Einladung legt keinen
     zweiten Zugang an, sondern erzeugt einen frischen Einladungslink.
     Ein bereits aktivierter Zugang wird dabei NICHT zurückgesetzt —
-    ``erstaktivierung_am`` bleibt als Historie erhalten.
+    ``erstaktivierung_am`` bleibt als Historie erhalten. Eine neue Einladung
+    beendet das Ruhen nach einem ausgetragenen Bevollmächtigten (``ruht_seit``);
+    solange einer eingetragen ist, wird nicht eingeladen (E19).
     """
+    _pruefe_kein_bevollmaechtigter(person)
     zugang, neu = PortalZugang.objects.get_or_create(
         person=person,
         defaults={'eingeladen_von': mitarbeiter, 'eingeladen_am': timezone.now()},
@@ -161,7 +341,11 @@ def lade_ein(person: Person, mitarbeiter=None) -> tuple[PortalZugang, PortalToke
         zugang.eingeladen_am = timezone.now()
         if not zugang.aktiv:
             zugang.aktiv = True
-        zugang.save(update_fields=['eingeladen_von', 'eingeladen_am', 'aktiv', 'geaendert_am'])
+        # Neue Einladung = Aufwachen nach einem Bevollmächtigten (10.11).
+        zugang.ruht_seit = None
+        zugang.save(update_fields=[
+            'eingeladen_von', 'eingeladen_am', 'aktiv', 'ruht_seit', 'geaendert_am',
+        ])
 
     _entwerte_offene_token(zugang, PortalToken.TYP_EINLADUNG)
     token = _erzeuge_token(
@@ -252,6 +436,12 @@ def _pruefe_gueltig(tok: PortalToken | None) -> PortalToken:
         raise TokenUngueltig('Dieser Link ist ungültig oder abgelaufen.')
     if not tok.zugang.aktiv:
         raise ZugangGesperrt('Dieser Zugang ist nicht aktiv.')
+    grund = ruht_grund(tok.zugang)
+    if grund:
+        # Läuft ``loese_token_ein`` (atomar), wird dieses Markieren mit dem Fehler
+        # zurückgerollt; primär setzt das Person-Signal ``ruht_seit``.
+        markiere_ruhend(tok.zugang)
+        raise ZugangGesperrt(f'Dieser Zugang ruht ({grund}).')
     return tok
 
 

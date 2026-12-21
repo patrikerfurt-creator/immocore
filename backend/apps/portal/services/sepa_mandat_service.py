@@ -7,8 +7,11 @@ entsteht (R3):
 
 1. ``stosse_mandat_an`` (Portal-Sitzung): prüft, legt einen Antrag
    (``PortalSepaMandatAenderung``, Status ``offen``) samt Token an und
-   versendet den Link an die EIGENE E-Mail-Adresse der Person. Es wird
-   KEIN Mandat geschrieben.
+   versendet den Link an die Login-Adresse des handelnden Zugangs (beim
+   Eigentümer dessen eigene Adresse, bei einem Zustellungsbevollmächtigten
+   dessen Adresse, Architektur 10.7). Es wird KEIN Mandat geschrieben.
+   ``antrag.person`` ist der Eigentümer (Kontoinhaber), ``antrag.zugang`` der
+   handelnde Zugang.
 2. ``bestaetige_mandat`` (Token aus der Mail, ohne Sitzung): wirkt erst auf
    den ausdrücklichen POST mit Kontoinhaber-Erklärung — nie beim bloßen
    Öffnen des Links (``vorschau`` ist rein lesend und verbraucht nichts).
@@ -32,7 +35,7 @@ from django.utils import timezone
 from apps.personen.models import EigentumsVerhaeltnis, Person, SEPAMandat
 from apps.personen.services.sepa_mandat import mandate_fuer_evs, sammelmandat_fuer_person
 from ..models import PersonStammdatenAenderung, PortalSepaMandatAenderung, PortalToken, PortalZugang
-from . import iban_service, mail_service, stammdaten_service, zugang_service
+from . import bevollmaechtigter_service, iban_service, mail_service, stammdaten_service, zugang_service
 from .einheiten_service import aktive_evs
 from .sepa_mandat_text import (  # noqa: F401  (öffentliche Namen dieses Service)
     MANDATSTEXT_VERSION,
@@ -164,8 +167,11 @@ def _ist_geteilt(mandat: SEPAMandat, person: Person) -> bool:
     return mandat.personen.exclude(pk=person.pk).exists()
 
 
-def _hinderungsgrund(person: Person, evs: list, mandate: list) -> str | None:
-    if not zugang_service.person_email(person):
+def _hinderungsgrund(
+    handelnde_person: Person, person: Person, evs: list, mandate: list,
+) -> str | None:
+    # Der Link geht an die Adresse der handelnden Person (Eigentümer bzw. Bevollmächtigter).
+    if not zugang_service.person_email(handelnde_person):
         return HINDERUNG_KEINE_EMAIL
     if not evs:
         return HINDERUNG_KEIN_EV
@@ -178,7 +184,7 @@ def _hinderungsgrund(person: Person, evs: list, mandate: list) -> str | None:
     return None
 
 
-def _ermittle_lage(person: Person) -> _Lage:
+def _ermittle_lage(person: Person, handelnde_person: Person | None = None) -> _Lage:
     """Geltungsbereiche mit Aktion und Mandat (Entscheid f), eine Quelle für
     Statusanzeige UND Anforderung — der Client leitet nichts selbst ab (R8)."""
     evs = list(aktive_evs(person))
@@ -190,7 +196,7 @@ def _ermittle_lage(person: Person) -> _Lage:
     lage = _Lage(
         evs=evs,
         hinderungsgrund=_hinderungsgrund(
-            person, evs,
+            handelnde_person or person, person, evs,
             ([sammel] if sammel else []) + list(einheitenmandate.values()),
         ),
     )
@@ -285,18 +291,28 @@ def _aktion_von(antrag: PortalSepaMandatAenderung) -> str:
     return AKTION_AENDERN if antrag.aktion == P.AKTION_AENDERUNG else AKTION_ERTEILEN
 
 
-def status_fuer_zugang(zugang: PortalZugang) -> dict:
-    """Antwort für ``GET /portal/sepa-mandat/`` (Form: Entscheid f)."""
-    person = zugang.person
+def _pruefe_vertretung(zugang: PortalZugang, eigentuemer: Person) -> None:
+    """Der Eigentümer muss (jetzt) zu den vom Zugang vertretenen gehören."""
+    vertretene = zugang_service.vertretene_eigentuemer(zugang, frisch=True)
+    if eigentuemer.pk not in {p.pk for p in vertretene}:
+        raise SepaMandatFehler(_NICHT_VERFUEGBAR)
+
+
+def status_fuer(zugang: PortalZugang, eigentuemer: Person) -> dict:
+    """Antwort für ``GET /portal/sepa-mandat/`` (Form: Entscheid f) für EINEN Eigentümer."""
+    person = eigentuemer
     _verfalle_abgelaufene_antraege(zugang)
-    lage = _ermittle_lage(person)
+    lage = _ermittle_lage(person, zugang.person)
 
     offen = (
         P.objects.filter(zugang=zugang, status=P.STATUS_OFFEN)
-        .select_related('token').first()
+        .select_related('token', 'person').first()
     )
-    email = zugang_service.person_email(person)
+    email = zugang_service.person_email(zugang.person)
     return {
+        'eigentuemer_id': str(person.pk),
+        'eigentuemer_name': person.name,
+        'durch_bevollmaechtigten': zugang.person_id != person.pk,
         'kann_erteilen': lage.hinderungsgrund is None,
         'hinderungsgrund': lage.hinderungsgrund,
         'empfaenger_email_maskiert': maskiere_email(email) if email else None,
@@ -307,6 +323,8 @@ def status_fuer_zugang(zugang: PortalZugang) -> dict:
         'auswahl_noetig': len(lage.evs) > 1,
         'geltungsbereiche': [_bereich_dict(b) for b in lage.bereiche],
         'offene_anfrage': None if offen is None else {
+            'eigentuemer_id': str(offen.person_id),
+            'eigentuemer_name': offen.person.name,
             'schluessel': _schluessel_von(offen),
             'aktion': _aktion_von(offen),
             'erstellt_am': offen.erstellt_am,
@@ -352,7 +370,7 @@ def _finde_bereich(lage: _Lage, schluessel: str) -> _Bereich:
 
 @transaction.atomic
 def stosse_mandat_an(
-    zugang: PortalZugang, schluessel: str, iban: str, bic: str, *,
+    zugang: PortalZugang, eigentuemer: Person, schluessel: str, iban: str, bic: str, *,
     ip: str | None, user_agent: str, session_id,
 ) -> PortalSepaMandatAenderung:
     """Legt einen Antrag an und versendet den Bestätigungslink (Entscheid e).
@@ -360,11 +378,16 @@ def stosse_mandat_an(
     Der Mailversand ist der letzte Schritt INNERHALB der Transaktion: jede
     Ausnahme (auch ein SMTP-Fehler) rollt Antrag und Token zurück, es bleibt
     kein toter Link zurück. Es wird kein Mandat geschrieben.
+
+    ``eigentuemer`` ist der Kontoinhaber (bei Typ 100 die eigene Person, bei
+    einem Bevollmächtigten ein vertretener Eigentümer); der Zugang handelt.
     """
     # Zugang sperren: serialisiert parallele Anforderungen derselben Person
     # (sonst Verstoß gegen ``uniq_offene_sepa_anfrage_je_zugang`` → 500).
     PortalZugang.objects.select_for_update().get(pk=zugang.pk)
-    person = zugang.person
+    _pruefe_vertretung(zugang, eigentuemer)
+    person = eigentuemer
+    durch_bevollmaechtigten = zugang.person_id != person.pk
 
     pruefung = iban_service.pruefe_iban(iban)
     if not pruefung['valid']:
@@ -373,7 +396,7 @@ def stosse_mandat_an(
     bic_norm = _normalisiere_bic(bic)
 
     _verfalle_abgelaufene_antraege(zugang)
-    lage = _ermittle_lage(person)
+    lage = _ermittle_lage(person, zugang.person)
     bereich = _finde_bereich(lage, schluessel)
     if lage.hinderungsgrund is not None:
         raise SepaMandatFehler(lage.hinderungsgrund)
@@ -397,6 +420,8 @@ def stosse_mandat_an(
         'bic': bic_norm,
         'geltungsbereich_text': geltungsbereich_text(bereich.geltungsbereich, bereich.ev),
         'aenderung': aenderung,
+        'durch_bevollmaechtigten': durch_bevollmaechtigten,
+        'bevollmaechtigter_name': zugang.person.name,
     })
 
     token = zugang_service.erzeuge_sepa_mandat_token(zugang)
@@ -416,7 +441,7 @@ def stosse_mandat_an(
         mandatstext_version=MANDATSTEXT_VERSION,
         mandatstext_sha256=sha256_hex(text),
         abgedeckte_glaeubiger=glaeubiger,
-        empfaenger_email=zugang_service.person_email(person),
+        empfaenger_email=zugang_service.person_email(zugang.person),
         anforderung_ip=ip,
         anforderung_user_agent=(user_agent or '')[:_MAX_USER_AGENT],
         portal_session_id=session_id,
@@ -434,7 +459,7 @@ def stosse_mandat_an(
 
 def _lade_offenen_antrag(token: PortalToken, *, sperren: bool = False) -> PortalSepaMandatAenderung:
     abfrage = P.objects.select_related(
-        'person', 'zugang', 'eigentumsverhaeltnis__einheit__objekt', 'ziel_mandat',
+        'person', 'zugang', 'zugang__person', 'eigentumsverhaeltnis__einheit__objekt', 'ziel_mandat',
     )
     if sperren:
         abfrage = abfrage.select_for_update(of=('self',))
@@ -458,6 +483,10 @@ def vorschau(token_wert: str) -> dict:
         'geltungsbereich_text': geltungsbereich_text_fuer_antrag(antrag),
         'aktion': _aktion_von(antrag),
         'kontoinhaber_name': antrag.kontoinhaber_name,
+        'durch_bevollmaechtigten': antrag.zugang.person_id != antrag.person_id,
+        'bevollmaechtigter_name': (
+            antrag.zugang.person.name if antrag.zugang.person_id != antrag.person_id else ''
+        ),
         'gueltig_bis': token.gueltig_bis,
     }
 
@@ -466,15 +495,20 @@ def vorschau(token_wert: str) -> dict:
 # Bestätigen
 # ---------------------------------------------------------------------------
 
-def _pruefe_zustand(antrag: PortalSepaMandatAenderung, person: Person) -> SEPAMandat | None:
+def _pruefe_zustand(
+    antrag: PortalSepaMandatAenderung, person: Person, vertretene: list,
+) -> SEPAMandat | None:
     """Erneute Prüfung beim Bestätigen (Entscheid e, schließt B1).
 
     Zwischen Anforderung und Klick kann sich alles geändert haben. Bei einer
     Abweichung wird NICHT umgedeutet, sondern verworfen. Gibt bei einer
     Änderung das gesperrte Zielmandat zurück.
     """
-    if antrag.person_id != person.id:
-        raise _ZustandsKonflikt('Der Antrag gehört nicht zu diesem Zugang.')
+    # ``person`` ist der Eigentümer des Antrags. Er muss JETZT noch zu den vom
+    # Zugang vertretenen gehören: wurde der Bevollmächtigte zwischen Anforderung
+    # und Klick ausgetragen, wird verworfen (Architektur 10.7).
+    if antrag.person_id != person.id or person.id not in {p.pk for p in vertretene}:
+        raise _ZustandsKonflikt('Der Antrag gehört nicht (mehr) zu diesem Zugang.')
 
     aktive = list(aktive_evs(person))
     if antrag.geltungsbereich == P.GELTUNG_EINHEIT:
@@ -556,10 +590,13 @@ def _aendere_mandat(ziel: SEPAMandat, antrag: PortalSepaMandatAenderung) -> SEPA
 
 
 def _wende_an(
-    antrag: PortalSepaMandatAenderung, person: Person,
+    antrag: PortalSepaMandatAenderung, person: Person, vertretene: list,
     ip: str | None, user_agent: str, forwarded_roh: str,
 ) -> SEPAMandat:
-    ziel = _pruefe_zustand(antrag, person)
+    ziel = _pruefe_zustand(antrag, person, vertretene)
+    zugang = antrag.zugang
+    quelle = stammdaten_service.quelle_fuer(
+        zugang, person, PersonStammdatenAenderung.QUELLE_PORTAL_MAGIC_LINK)
 
     alte_iban = iban_service.normalisiere_iban(stammdaten_service.erste_iban(person))
     if antrag.aktion == P.AKTION_ANLAGE:
@@ -573,15 +610,17 @@ def _wende_an(
     if antrag.iban != alte_iban:
         stammdaten_service.pflege_ibans(person, antrag.iban)
         stammdaten_service.protokolliere(
-            person, 'iban', alte_iban, antrag.iban,
-            quelle=PersonStammdatenAenderung.QUELLE_PORTAL_MAGIC_LINK,
+            person, 'iban', alte_iban, antrag.iban, quelle=quelle, zugang=zugang,
         )
     # R6: GoBD-Eintrag mit Verweis auf den Nachweis.
     stammdaten_service.protokolliere(
         person, 'sepa_mandat', alter_mandatswert,
         f'{mandat.mandatsreferenz} {maskiere_iban(mandat.iban)} Nachweis {antrag.pk}',
-        quelle=PersonStammdatenAenderung.QUELLE_PORTAL_MAGIC_LINK,
+        quelle=quelle, zugang=zugang,
     )
+    if zugang.person_id != person.pk:
+        bevollmaechtigter_service.melde_bankaenderung(
+            zugang, person, 'Bankverbindung und das SEPA-Lastschriftmandat')
 
     antrag.status = P.STATUS_BESTAETIGT
     antrag.bestaetigt_am = timezone.now()
@@ -604,7 +643,11 @@ def _bestaetige_in_transaktion(
     token = zugang_service.loese_token_ein(token_wert, (PortalToken.TYP_SEPA_MANDAT,))
     antrag = _lade_offenen_antrag(token, sperren=True)
     try:
-        mandat = _wende_an(antrag, token.zugang.person, ip, user_agent, forwarded_roh)
+        mandat = _wende_an(
+            antrag, antrag.person,
+            zugang_service.vertretene_eigentuemer(token.zugang, frisch=True),
+            ip, user_agent, forwarded_roh,
+        )
     except _ZustandsKonflikt as konflikt:
         konflikt.antrag_id = antrag.pk
         raise

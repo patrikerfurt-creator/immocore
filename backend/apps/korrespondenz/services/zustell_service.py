@@ -51,7 +51,14 @@ class ZustellErgebnis:
 # --------------------------------------------------------------------------
 
 def _hat_portalzugang(person) -> bool:
-    """Aktiver Portal-Zugang der Person (``PortalZugang.status == 'aktiv'``)."""
+    """Aktiver Portal-Zugang der Person (``PortalZugang.status == 'aktiv'``).
+
+    Nur Eigentümer (Typ 100) zählen: ein eingeladener Zustellungsbevollmächtigter
+    (Typ 500) soll bei ausgeschaltetem Zustell-Schalter nicht in die alte
+    Portal-Übergangsablage geroutet werden (Architektur 10.5).
+    """
+    if getattr(person, 'person_typ', None) != '100':
+        return False
     try:
         zugang = person.portal_zugang
     except ObjectDoesNotExist:

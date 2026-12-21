@@ -166,8 +166,9 @@ def versende_email_bestaetigung(token: PortalToken) -> None:
 def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
     """Bestätigungslink für ein SEPA-Mandat.
 
-    Geht an ``pending.empfaenger_email`` (die EIGENE Adresse der Person, nicht
-    die eines Zustellungsbevollmächtigten — dieser ist nicht Kontoinhaber).
+    Geht an ``pending.empfaenger_email`` = Login-Adresse des handelnden Zugangs:
+    beim Eigentümer seine eigene, bei einem Zustellungsbevollmächtigten dessen
+    Adresse (Architektur 10.7). Kontoinhaber im Text bleibt der Eigentümer.
     Der Mandatstext steht vollständig in der Mail, identisch zur Bestätigungsseite.
     """
     _sende(
@@ -175,8 +176,9 @@ def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
         vorlage='portal_sepa_mandat',
         empfaenger=pending.empfaenger_email,
         kontext={
-            'person': pending.person,
+            'person': pending.zugang.person,  # Empfänger der Mail (Anrede)
             'name': pending.kontoinhaber_name,
+            'durch_bevollmaechtigten': pending.zugang.person_id != pending.person_id,
             'url': sepa_mandat_url(pending.token),
             'mandatstext': pending.mandatstext,
             'mandatsreferenz': pending.mandatsreferenz,
@@ -189,7 +191,8 @@ def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
 
 
 def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> None:
-    """Bestätigung nach wirksamem Mandat (Nachweis für den Eigentümer)."""
+    """Bestätigung nach wirksamem Mandat (Nachweis für den Empfänger der Mail:
+    Eigentümer bzw. Bevollmächtigter; es gibt keine Info-Mail an den Eigentümer, F6 = Nein)."""
     aenderung = pending.aktion == PortalSepaMandatAenderung.AKTION_AENDERUNG
     _sende(
         betreff=(
@@ -199,8 +202,9 @@ def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> Non
         vorlage='portal_sepa_mandat_bestaetigt',
         empfaenger=pending.empfaenger_email,
         kontext={
-            'person': pending.person,
+            'person': pending.zugang.person,  # Empfänger der Mail (Anrede)
             'name': pending.kontoinhaber_name,
+            'durch_bevollmaechtigten': pending.zugang.person_id != pending.person_id,
             'mandatstext': pending.mandatstext,
             'mandatsreferenz': pending.mandatsreferenz,
             'iban_maskiert': maskiere_iban(pending.iban),

@@ -339,10 +339,16 @@ def portal_system_user():
     return user
 
 
+def _als_personenliste(person_oder_liste) -> list:
+    if isinstance(person_oder_liste, (list, tuple, set)):
+        return list(person_oder_liste)
+    return [person_oder_liste]
+
+
 def portal_sichtbare_vorgaenge(person):
     """Liefert die für ``person`` im Eigentümer-Portal sichtbaren Vorgänge
     (Sichtbarkeitsregel Kap. 4.2, Spec Portal-Erweiterung v1.1), neueste
-    zuerst:
+    zuerst. ``person`` ist eine Person oder eine Liste von Personen:
 
     ``portal_sichtbar=True`` UND (Einheit unter den EVs dieser Person ODER
     Vorgang.person == person ODER (Einheit leer UND Objekt unter den EVs
@@ -359,7 +365,10 @@ def portal_sichtbare_vorgaenge(person):
     """
     from apps.personen.models import EigentumsVerhaeltnis
 
-    evs = EigentumsVerhaeltnis.objects.filter(person=person)
+    # ``person`` darf eine Person oder eine Liste sein (Bevollmächtigter mit
+    # mehreren vertretenen Eigentümern).
+    personen = _als_personenliste(person)
+    evs = EigentumsVerhaeltnis.objects.filter(person__in=personen)
     einheit_ids = list(evs.values_list('einheit_id', flat=True))
     objekt_ids = list(evs.values_list('einheit__objekt_id', flat=True))
 
@@ -368,7 +377,7 @@ def portal_sichtbare_vorgaenge(person):
         .filter(portal_sichtbar=True)
         .filter(
             Q(einheit_id__in=einheit_ids) |
-            Q(person=person) |
+            Q(person__in=personen) |
             Q(einheit__isnull=True, objekt_id__in=objekt_ids)
         )
         .select_related('typ', 'objekt', 'einheit')
@@ -378,7 +387,8 @@ def portal_sichtbare_vorgaenge(person):
 
 def portal_aktive_einheit(person, einheit_id):
     """Prüft für die ANLAGE eines Portal-Vorgangs, dass ``einheit_id`` zu
-    einem AKTIVEN Eigentumsverhältnis dieser Person gehört (``beginn`` <=
+    einem AKTIVEN Eigentumsverhältnis dieser Person (oder einer der übergebenen
+    Personen) gehört (``beginn`` <=
     heute, ``ende`` leer oder >= heute) — unabhängig davon, was das Frontend
     anzeigt (Kap. 4.3). Gibt bei Erfolg die zugehörige ``Einheit`` zurück
     (mit geladenem ``objekt``), sonst ``None``.
@@ -388,7 +398,7 @@ def portal_aktive_einheit(person, einheit_id):
     heute = timezone.localdate()
     ev = (
         EigentumsVerhaeltnis.objects
-        .filter(person=person, einheit_id=einheit_id, beginn__lte=heute)
+        .filter(person__in=_als_personenliste(person), einheit_id=einheit_id, beginn__lte=heute)
         .filter(Q(ende__isnull=True) | Q(ende__gte=heute))
         .select_related('einheit', 'einheit__objekt')
         .first()

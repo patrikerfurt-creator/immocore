@@ -10,7 +10,7 @@
   <p>{% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}</p>
   {% if person.briefanrede2 %}<p>{{ person.briefanrede2 }}</p>{% endif %}
 
-  <p>Sie haben Ihr SEPA-Lastschriftmandat am {{ bestaetigt_am|date:"d.m.Y" }} um
+  <p>{% if durch_bevollmaechtigten %}Sie haben das SEPA-Lastschriftmandat von {{ name }}{% else %}Sie haben Ihr SEPA-Lastschriftmandat{% endif %} am {{ bestaetigt_am|date:"d.m.Y" }} um
      {{ bestaetigt_am|date:"H:i" }} Uhr verbindlich
      {% if aenderung %}geändert{% else %}erteilt{% endif %}.</p>
 
