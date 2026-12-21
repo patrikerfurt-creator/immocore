@@ -1994,6 +1994,15 @@ export interface EVVersandprotokoll {
   versendet_am: string
   versendet_von: number | null
   versendet_von_name: string | null
+  epostbox: EpostboxStand | null
+}
+
+export interface EpostboxStand {
+  status: 'offen' | 'hochgeladen' | 'bestaetigt' | 'abgelehnt' | 'keine_rueckmeldung' | 'fehler' | 'uebersprungen'
+  status_display: string
+  auftragsnummer: string
+  hochgeladen_am: string | null
+  hinweis: string
 }
 
 export interface EVEreignis {
