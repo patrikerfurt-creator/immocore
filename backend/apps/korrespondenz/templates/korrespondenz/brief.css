@@ -43,9 +43,11 @@ strong, b { font-weight: bold; }
 .logo      { left: 111mm; top: -12.5mm; width: 61mm; height: 41mm; }          /* x136 y5  61x41 */
 .logo img  { width: 61mm; height: 41mm; }
 .steuerzeichen { left: 0; top: 20.5mm; color: #ffffff; font-size: 11pt; }     /* y38, unsichtbar */
-.absender  { left: 0; top: 24.5mm; width: 100mm; font-size: 8pt; line-height: 1.2; }   /* x25 y42 */
+/* 21.12.2026: Absender eine Zeile (8pt x 1.2 = 3,4 mm) tiefer, sonst nicht im Fenster;
+   Anschrift eine Zeile (3,9 mm) höher - Rückmeldung nach dem ersten epostbox-Brief. */
+.absender  { left: 0; top: 27.9mm; width: 100mm; font-size: 8pt; line-height: 1.2; }   /* x25 y45,4 (vorher y42) */
 .absender div { white-space: nowrap; }
-.anschrift { left: 0; top: 45.2mm; width: 100mm; height: 27.3mm; font-size: 11pt; line-height: 3.9mm; }   /* x25 y62,7-90 */
+.anschrift { left: 0; top: 41.3mm; width: 100mm; height: 27.3mm; font-size: 11pt; line-height: 3.9mm; }   /* x25 y58,8-86,1 (vorher y62,7-90) */
 .anschrift div { white-space: nowrap; }
 
 .infoblock { left: 115mm; top: 31.5mm; width: 46mm; font-size: 8pt; line-height: 1.2; }   /* x140 y49 B46 */
