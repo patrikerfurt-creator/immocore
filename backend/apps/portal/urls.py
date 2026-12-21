@@ -16,6 +16,11 @@ from .views import (
     SepaMandatStatusView,
     SepaMandatVorschauView,
 )
+from .views_einwilligung import (
+    EinwilligungView,
+    ZustellungAendernView,
+    ZustellungWiderrufenView,
+)
 from .views_konto import PortalFaelligkeitenView, PortalSaldoView
 from .views_verwaltung import PortalZugangViewSet
 from .views_vorgaenge import (
@@ -50,6 +55,11 @@ urlpatterns = router.urls + [
          name='portal-email-bestaetigen'),
     path('portal/meine-daten/bankverbindung/', BankverbindungView.as_view(),
          name='portal-bankverbindung'),
+    path('portal/einwilligung/', EinwilligungView.as_view(), name='portal-einwilligung'),
+    path('portal/meine-daten/zustellung/', ZustellungAendernView.as_view(),
+         name='portal-zustellung-aendern'),
+    path('portal/meine-daten/zustellung/widerrufen/', ZustellungWiderrufenView.as_view(),
+         name='portal-zustellung-widerrufen'),
     path('portal/iban-check/', IbanPruefenView.as_view(), name='portal-iban-check'),
 
     # SEPA-Lastschriftmandat (Architektur-Entscheid Portal-SEPA-Mandat). Die

@@ -36,6 +36,7 @@ from .serializers import (
 )
 from .services import (
     einheiten_service,
+    einwilligung_service,
     iban_service,
     mail_service,
     sepa_mandat_service,
@@ -126,12 +127,14 @@ class MagicLinkEinloesenView(APIView):
             'gueltig_stunden': SESSION_GUELTIG_STUNDEN,
             'erstanmeldung': erstanmeldung,
             'name': session.zugang.person.name,
+            'einwilligung_erforderlich': einwilligung_service.sperre_aktiv(session.zugang),
         })
 
 
 class AbmeldenView(APIView):
     """``POST /api/v1/portal/auth/logout/`` — beendet die Sitzung sofort."""
 
+    einwilligung_frei = True  # Abmelden muss auch ohne Zustimmung möglich sein.
     authentication_classes = [PortalSessionAuthentication]
     permission_classes = [IstPortalNutzer]
 

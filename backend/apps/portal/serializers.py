@@ -145,10 +145,24 @@ class PortalZugangVerwaltungSerializer(serializers.Serializer):
     erstaktivierung_am = serializers.DateTimeField(read_only=True, allow_null=True)
     letzter_login = serializers.DateTimeField(read_only=True, allow_null=True)
     email_pending = serializers.CharField(read_only=True)
+    einwilligung_status = serializers.SerializerMethodField()
 
     def get_email(self, zugang) -> str:
         from .services import zugang_service
         return zugang_service.person_email(zugang.person)
+
+    def get_einwilligung_status(self, zugang) -> dict:
+        """``fehlt`` / ``erteilt`` / ``widerrufen`` mit Zeitpunkt (Zeile 'Zustimmung fehlt')."""
+        from .services import einwilligung_service
+        zeile = einwilligung_service.aktueller_stand(zugang)['portal_zustellung']
+        if zeile is None:
+            return {'status': 'fehlt', 'am': None, 'text_version': '', 'aktuell': False}
+        return {
+            'status': zeile.wert,
+            'am': zeile.zeitpunkt,
+            'text_version': zeile.text_version,
+            'aktuell': not einwilligung_service.einwilligung_erforderlich(zugang),
+        }
 
     def get_eingeladen_von(self, zugang) -> str:
         if zugang.eingeladen_von is None:

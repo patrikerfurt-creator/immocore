@@ -20,6 +20,7 @@ ausschließlich aus dem Sitzungs-Token ab, nie aus einem Client-Parameter.
 import secrets
 from uuid import uuid4
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -321,3 +322,118 @@ class PortalSepaMandatAenderung(models.Model):
 
     def __str__(self):
         return f"{self.mandatsreferenz} ({self.get_status_display()})"
+
+
+class EinwilligungUnveraenderlich(Exception):
+    """Eine Einwilligungszeile darf nie geändert oder gelöscht werden."""
+
+
+class AnhaengenNurQuerySet(models.QuerySet):
+    """Zweite Schutzschicht: Massen-Update/-Delete sind gesperrt."""
+
+    def update(self, **kwargs):
+        raise EinwilligungUnveraenderlich('Nachweiszeilen sind unveränderlich.')
+
+    def delete(self):
+        raise EinwilligungUnveraenderlich('Nachweiszeilen sind unveränderlich.')
+
+
+class PortalEinwilligung(models.Model):
+    """Eine Einwilligung bzw. ein Widerruf (nur anhängen, Architektur 1.1).
+
+    Der aktuelle Stand je Art ist die jüngste Zeile. Schutz in drei Schichten:
+    ``save``/``delete`` am Objekt, ``update``/``delete`` am QuerySet, Admin nur
+    lesbar.
+    """
+
+    ART_PORTAL_ZUSTELLUNG = 'portal_zustellung'
+    ART_ZUSATZKOPIE = 'zusatzkopie'
+    ART_WERBUNG_DEMME = 'werbung_demme'
+    ART_WERBUNG_MAURER = 'werbung_maurer'
+    ART_CHOICES = [
+        (ART_PORTAL_ZUSTELLUNG, 'Zustellung über das Portal'),
+        (ART_ZUSATZKOPIE, 'Zusätzliche Kopie'),
+        (ART_WERBUNG_DEMME, 'Informationen Demme Immobilien Verwaltung'),
+        (ART_WERBUNG_MAURER, 'Verkaufsangebote Maurer Immobilien Service'),
+    ]
+    WERT_ERTEILT = 'erteilt'
+    WERT_WIDERRUFEN = 'widerrufen'
+    WERT_KEINE = 'keine'
+    WERT_EMAIL = 'email'
+    WERT_POST = 'post'
+    WERT_CHOICES = [
+        (WERT_ERTEILT, 'Erteilt'), (WERT_WIDERRUFEN, 'Widerrufen'),
+        (WERT_KEINE, 'Keine Kopie'), (WERT_EMAIL, 'Per E-Mail'), (WERT_POST, 'Per Post'),
+    ]
+    QUELLE_ERSTANMELDUNG = 'erstanmeldung'
+    QUELLE_MEINE_DATEN = 'meine_daten'
+    QUELLE_VERWALTUNG = 'verwaltung'
+    QUELLE_CHOICES = [
+        (QUELLE_ERSTANMELDUNG, 'Erstanmeldung'),
+        (QUELLE_MEINE_DATEN, 'Meine Daten'),
+        (QUELLE_VERWALTUNG, 'Verwaltung'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zugang = models.ForeignKey(
+        PortalZugang, on_delete=models.PROTECT, related_name='einwilligungen',
+    )
+    person = models.ForeignKey(
+        Person, on_delete=models.PROTECT, related_name='portal_einwilligungen',
+    )
+    art = models.CharField(max_length=30, choices=ART_CHOICES)
+    wert = models.CharField(max_length=15, choices=WERT_CHOICES)
+    text_version = models.CharField(max_length=30)
+    text = models.TextField()
+    text_sha256 = models.CharField(max_length=64)
+    quelle = models.CharField(max_length=20, choices=QUELLE_CHOICES)
+    zeitpunkt = models.DateTimeField(default=timezone.now, db_index=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(blank=True, default='')
+    forwarded_for_roh = models.CharField(max_length=255, blank=True, default='')
+    portal_session_id = models.UUIDField(null=True, blank=True)
+    erfasst_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name='+',
+    )
+
+    objects = AnhaengenNurQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = 'Portal-Einwilligung'
+        verbose_name_plural = 'Portal-Einwilligungen'
+        ordering = ['-zeitpunkt']
+        indexes = [models.Index(fields=['zugang', 'art', '-zeitpunkt'])]
+        constraints = [
+            models.CheckConstraint(
+                name='pe_wert_passt_zur_art',
+                check=(
+                    models.Q(art='zusatzkopie', wert__in=['keine', 'email', 'post'])
+                    | (~models.Q(art='zusatzkopie')
+                       & models.Q(wert__in=['erteilt', 'widerrufen']))
+                ),
+            ),
+            models.CheckConstraint(
+                name='pe_session_bei_portalquelle',
+                check=(models.Q(quelle='verwaltung')
+                       | models.Q(portal_session_id__isnull=False)),
+            ),
+            models.CheckConstraint(
+                name='pe_mitarbeiter_bei_verwaltung',
+                check=(~models.Q(quelle='verwaltung')
+                       | models.Q(erfasst_von__isnull=False)),
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise EinwilligungUnveraenderlich(
+                'Eine gespeicherte Einwilligung darf nicht geändert werden.'
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise EinwilligungUnveraenderlich('Eine Einwilligung darf nicht gelöscht werden.')
+
+    def __str__(self):
+        return f'{self.person}: {self.art}={self.wert} ({self.zeitpunkt:%d.%m.%Y %H:%M})'

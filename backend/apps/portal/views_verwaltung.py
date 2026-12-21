@@ -21,7 +21,12 @@ from rest_framework.response import Response
 from apps.personen.models import Person
 from .models import PortalSession, PortalZugang
 from .serializers import PortalZugangVerwaltungSerializer
-from .services import mail_service, zugang_service
+from .serializers_einwilligung import (
+    EinwilligungVerlaufSerializer,
+    VerwaltungEinwilligungAktionSerializer,
+)
+from .services import einwilligung_service, mail_service, zugang_service
+from .services.einwilligung_service import EinwilligungFehler
 
 logger = logging.getLogger(__name__)
 
@@ -111,3 +116,37 @@ class PortalZugangViewSet(viewsets.ReadOnlyModelViewSet):
         zugang.aktiv = True
         zugang.save(update_fields=['aktiv', 'geaendert_am'])
         return Response(PortalZugangVerwaltungSerializer(zugang).data)
+
+    @action(detail=True, methods=['get', 'post'], url_path='einwilligungen')
+    def einwilligungen(self, request, pk=None):
+        """GET: Verlauf. POST: nur Widerruf oder Art der Zusatzkopie (E21).
+
+        Eine Zustimmung kann die Verwaltung nie eintragen — sie gilt nur, wenn
+        der Eigentümer sie selbst im Portal gibt.
+        """
+        zugang = self.get_object()
+        if request.method == 'GET':
+            return Response(EinwilligungVerlaufSerializer(
+                einwilligung_service.verlauf(zugang), many=True).data)
+
+        serializer = VerwaltungEinwilligungAktionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        aktion = serializer.validated_data['aktion']
+        art = serializer.validated_data['art']
+        mitarbeiter = request.user
+        try:
+            if aktion == 'widerrufen' and art == 'portal_zustellung':
+                einwilligung_service.zustellung_widerrufen(zugang, mitarbeiter=mitarbeiter)
+            elif aktion == 'widerrufen':
+                einwilligung_service.werbung_widerrufen(zugang, art, mitarbeiter=mitarbeiter)
+            elif aktion == 'zusatzkopie':
+                einwilligung_service.aendere_zusatzkopie(
+                    zugang, serializer.validated_data['wert'], mitarbeiter=mitarbeiter)
+            else:
+                raise EinwilligungFehler(
+                    'Die Verwaltung darf nur widerrufen oder die zusätzliche Kopie '
+                    'eintragen, keine Zustimmung erteilen.')
+        except EinwilligungFehler as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(EinwilligungVerlaufSerializer(
+            einwilligung_service.verlauf(zugang), many=True).data)

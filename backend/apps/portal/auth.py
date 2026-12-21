@@ -11,6 +11,7 @@ Einheiten-ID vom Client als Autorisierung akzeptieren.
 """
 from datetime import timedelta
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import authentication, exceptions, permissions
 
@@ -77,6 +78,19 @@ class PortalSessionAuthentication(authentication.BaseAuthentication):
         return self.keyword
 
 
+class EinwilligungErforderlich(exceptions.APIException):
+    """403 mit Code ``einwilligung_erforderlich`` (Spec 5.1, Sperre im Backend)."""
+
+    status_code = 403
+    default_code = 'einwilligung_erforderlich'
+
+    def __init__(self):
+        super().__init__(detail={
+            'code': 'einwilligung_erforderlich',
+            'detail': 'Bitte stimmen Sie zuerst der Zustellung über das Portal zu.',
+        })
+
+
 class PortalNutzer:
     """Minimaler User-Ersatz für DRF.
 
@@ -111,4 +125,20 @@ class IstPortalNutzer(permissions.BasePermission):
     message = 'Kein gültiger Portal-Zugang.'
 
     def has_permission(self, request, view):
-        return isinstance(getattr(request, 'user', None), PortalNutzer)
+        if not isinstance(getattr(request, 'user', None), PortalNutzer):
+            return False
+        # Einwilligungs-Sperre (Architektur 3): nur View-Attribut
+        # ``einwilligung_frei`` nimmt einen Endpunkt aus (Einwilligung, Abmelden).
+        if (not settings.PORTAL_EINWILLIGUNG_AKTIV
+                or getattr(view, 'einwilligung_frei', False)):
+            return True
+        # Import hier: einwilligung_service importiert models, auth wird von den
+        # Views geladen — vermeidet Importzyklen beim App-Start.
+        from .services import einwilligung_service
+        if not hasattr(request, 'portal_einwilligung_erforderlich'):
+            request.portal_einwilligung_erforderlich = (
+                einwilligung_service.einwilligung_erforderlich(request.portal_zugang)
+            )
+        if request.portal_einwilligung_erforderlich:
+            raise EinwilligungErforderlich()
+        return True
