@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import transaction
 from django.utils import timezone
 
 from apps.korrespondenz.models import SchreibenVersandprotokoll
@@ -206,8 +207,15 @@ def _zustelle_portal(schreiben, user) -> ZustellErgebnis:
     return ZustellErgebnis(schreiben, PORTAL, 'abgelegt', hinweis)
 
 
+@transaction.atomic
 def zustelle(schreiben, user=None, *, kanal: str = None) -> ZustellErgebnis:
     """Stellt ein freigegebenes Schreiben über Portal / E-Mail / E-Post zu.
+
+    Läuft in einer eigenen Transaktion: ``_sperre`` braucht sie für
+    ``select_for_update``. Der Serienlauf-Task ruft ohne umgebende Transaktion
+    auf - ohne diese Klammer scheiterte jede Zustellung im Celery-Worker
+    (``TransactionManagementError``), in Tests fiel das nicht auf, weil
+    ``TestCase`` selbst eine Transaktion öffnet. Wie ``schreiben_service.versenden``.
 
     ``kanal`` überschreibt die automatische Bestimmung (Verwaltungs-Override).
     Erwartet ein freigegebenes Schreiben mit abgelegtem Dokument.

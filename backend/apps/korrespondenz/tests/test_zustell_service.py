@@ -160,3 +160,32 @@ class VersandplanTest(VersandTestMixin, VersandTestBasis):
         plan = zustell_service.versandplan(lauf)
         self.assertEqual(plan['zusammenfassung'], {'portal': 1, 'email': 1, 'epost': 1})
         self.assertEqual(plan['anzahl'], 3)
+
+
+class ZustelleEigeneTransaktionTest(VersandTestMixin, VersandTestBasis):
+    """Regression 21.12.2026 (Prod, Objekt 10041): Der Serienlauf-Task ruft ``zustelle``
+    ohne umgebende Transaktion auf; ``_sperre`` (select_for_update) brach dann jede
+    Zustellung mit ``TransactionManagementError`` ab. ``TestCase`` öffnet selbst eine
+    Transaktion und verdeckte das - deshalb wird hier geprüft, dass ``zustelle`` eine
+    EIGENE Transaktion (Savepoint) öffnet, bevor gesperrt wird.
+    """
+
+    def test_zustelle_sperrt_in_eigener_transaktion(self):
+        from unittest import mock
+
+        from django.db import connection
+
+        self.mail_aktiv()
+        s = self.freigegeben(person=neue_person('Papier'))
+        aussen = len(connection.savepoint_ids)
+        gesehen = []
+        original = schreiben_service._sperre
+
+        def pruefe(schreiben):
+            gesehen.append(len(connection.savepoint_ids))
+            return original(schreiben)
+
+        with mock.patch.object(schreiben_service, '_sperre', side_effect=pruefe):
+            zustell_service.zustelle(s, self.user)
+        self.assertEqual(len(gesehen), 1)
+        self.assertGreater(gesehen[0], aussen)
