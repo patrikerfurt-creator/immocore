@@ -332,7 +332,7 @@ class EigentuemerversammlungViewSet(mixins.ListModelMixin,
         ev = self.get_object()
         eintraege = (
             ev.versandprotokolle
-            .select_related('person', 'versendet_von')
+            .select_related('person', 'versendet_von', 'epostbox_uebertragung')
             .all()
         )
         return Response(EVVersandprotokollSerializer(eintraege, many=True).data)

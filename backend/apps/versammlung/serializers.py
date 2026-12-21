@@ -233,18 +233,32 @@ class EVVersandprotokollSerializer(serializers.ModelSerializer):
     person_name = serializers.CharField(source='person.name', read_only=True)
     kanal_display = serializers.CharField(source='get_kanal_display', read_only=True)
     versendet_von_name = serializers.SerializerMethodField()
+    epostbox = serializers.SerializerMethodField()
 
     class Meta:
         model = EVVersandprotokoll
         fields = [
             'id', 'person', 'person_name', 'kanal', 'kanal_display', 'status',
             'empfaenger', 'epost_pfad', 'fehlertext',
-            'versendet_am', 'versendet_von', 'versendet_von_name',
+            'versendet_am', 'versendet_von', 'versendet_von_name', 'epostbox',
         ]
         read_only_fields = fields
 
     def get_versendet_von_name(self, obj):
         return _user_name(obj.versendet_von)
+
+    def get_epostbox(self, obj):
+        """Stand der Übertragung an die epostbox (nur Kanal epost, sonst ``None``)."""
+        from apps.epostbox.models import EpostboxUebertragung
+        try:
+            u = obj.epostbox_uebertragung
+        except EpostboxUebertragung.DoesNotExist:
+            return None
+        return {
+            'status': u.status, 'status_display': u.get_status_display(),
+            'auftragsnummer': u.auftragsnummer, 'hochgeladen_am': u.hochgeladen_am,
+            'hinweis': u.fehlertext,
+        }
 
 
 class EigentuemerversammlungListSerializer(serializers.ModelSerializer):

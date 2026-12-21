@@ -954,6 +954,17 @@ function EinladungPanel({ ev }: { ev: EVDetail }) {
                     </td>
                     <td className="px-3 py-2 text-xs text-gray-600">
                       {p.fehlertext || p.epost_pfad || p.empfaenger}
+                      {p.epostbox && (
+                        <div className={
+                          p.epostbox.status === 'bestaetigt' ? 'mt-1 text-green-700'
+                            : ['offen', 'hochgeladen'].includes(p.epostbox.status) ? 'mt-1 text-gray-500'
+                            : 'mt-1 text-red-600'
+                        }>
+                          epostbox: {p.epostbox.status_display}
+                          {p.epostbox.auftragsnummer && ` (Auftrag ${p.epostbox.auftragsnummer})`}
+                          {p.epostbox.status !== 'bestaetigt' && p.epostbox.hinweis && ` – ${p.epostbox.hinweis}`}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
