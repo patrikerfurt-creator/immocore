@@ -31,9 +31,12 @@ def _empfaenger(schreiben):
 
 
 def _anschrift_text(person) -> str:
-    """Einzeilige Anschrift aus den Einzelfeldern (Straße/PLZ/Ort)."""
+    """Einzeilige Anschrift aus den Einzelfeldern (Straße Hausnummer, PLZ Ort)."""
+    strasse = ' '.join(
+        t for t in ((person.strasse or '').strip(), (getattr(person, 'hausnummer', '') or '').strip()) if t
+    )
     teile = [
-        (person.strasse or '').strip(),
+        strasse,
         f"{(person.plz or '').strip()} {(person.ort or '').strip()}".strip(),
     ]
     return ', '.join(t for t in teile if t)
