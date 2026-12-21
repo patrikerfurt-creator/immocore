@@ -48,6 +48,7 @@ LOCAL_APPS = [
     'apps.abrechnung_wp',
     'apps.versammlung',
     'apps.korrespondenz',
+    'apps.epostbox',
     'apps.portal',
 ]
 
@@ -277,6 +278,24 @@ SEPA_AUTOPILOT_VORLAUF_BD = int(os.environ.get('SEPA_AUTOPILOT_VORLAUF_BD', '5')
 # Nach Initialimport: Admin schaltet auf False.
 HAUSGELD_IMPORT_QUELLE_ERLAUBT = os.environ.get('HAUSGELD_IMPORT_QUELLE_ERLAUBT', 'True') == 'True'
 
+# ---------------------------------------------------------------------------
+# epostbox (SFTP-Postversand). Ein Upload löst SOFORT einen echten,
+# kostenpflichtigen Brief aus. EPOSTBOX_UPLOAD_AB schützt den Altbestand:
+# nur E-Post-Protokolle ab diesem Zeitpunkt werden übertragen.
+# ---------------------------------------------------------------------------
+EPOSTBOX_AKTIV = os.environ.get('EPOSTBOX_AKTIV', 'False') == 'True'
+EPOSTBOX_UPLOAD_AB = os.environ.get('EPOSTBOX_UPLOAD_AB', '')
+EPOSTBOX_SFTP_HOST = os.environ.get('EPOSTBOX_SFTP_HOST', 'printing.epostbox.de')
+EPOSTBOX_SFTP_PORT = int(os.environ.get('EPOSTBOX_SFTP_PORT', '2222'))
+EPOSTBOX_SFTP_USER = os.environ.get('EPOSTBOX_SFTP_USER', '')
+EPOSTBOX_SFTP_PASSWORD = os.environ.get('EPOSTBOX_SFTP_PASSWORD', '')
+EPOSTBOX_SFTP_KEY_FILE = os.environ.get('EPOSTBOX_SFTP_KEY_FILE', '')
+EPOSTBOX_SFTP_HOSTKEY = os.environ.get('EPOSTBOX_SFTP_HOSTKEY', '')
+EPOSTBOX_SFTP_VERZEICHNIS = os.environ.get('EPOSTBOX_SFTP_VERZEICHNIS', '/')
+EPOSTBOX_RUECKLAUF_DATEI = os.environ.get('EPOSTBOX_RUECKLAUF_DATEI', 'import.csv')
+EPOSTBOX_PROBLEM_ORDNER = os.environ.get('EPOSTBOX_PROBLEM_ORDNER', 'problems')
+EPOSTBOX_RUECKMELDUNG_MINUTEN = int(os.environ.get('EPOSTBOX_RUECKMELDUNG_MINUTEN', '30'))
+
 from celery.schedules import crontab  # noqa: E402
 
 CELERY_BEAT_SCHEDULE = {
@@ -317,6 +336,11 @@ CELERY_BEAT_SCHEDULE = {
     'archiviere-alte-pain-dateien': {
         'task': 'buchhaltung.archiviere_alte_pain_dateien',
         'schedule': crontab(day_of_week=1, hour=3, minute=0),
+    },
+    # epostbox: No-op, solange EPOSTBOX_AKTIV nicht True ist.
+    'epostbox-abgleich': {
+        'task': 'epostbox.abgleich',
+        'schedule': int(os.environ.get('EPOSTBOX_INTERVALL_SEC', '120')),
     },
     'vorgaenge-pruefe-wiedervorlagen-taeglich-06uhr': {
         'task': 'vorgaenge.pruefe_wiedervorlagen',

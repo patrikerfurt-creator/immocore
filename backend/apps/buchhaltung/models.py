@@ -1807,6 +1807,7 @@ class FrontofficeAufgabe(models.Model):
         ('stundung_laeuft_ab',                 'Umlaufbeschluss-Stundung läuft ab'),
         ('schreiben_zur_pruefung',             'Schreiben zur Prüfung'),
         ('schreiben_nicht_erzeugbar',          'Schreiben nicht erzeugbar'),
+        ('epostbox_problem',                   'epostbox-Postversand: Problem'),
     ]
     STATUS_CHOICES = [
         ('offen',          'Offen'),
