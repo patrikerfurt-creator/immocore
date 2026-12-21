@@ -1,12 +1,19 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import {
   bankverbindungSpeichern,
+  clearPortalToken,
+  einwilligungLaden,
   emailAendern,
   ibanPruefen,
   kontaktSpeichern,
   meineDaten,
   PortalMeineDaten,
+  WerbeArt,
+  zustellungAendern,
+  zustellungWiderrufen,
+  ZusatzkopieWert,
 } from '../../api/portal'
 import { Button } from '../../components/ui/Button'
 import { IbanInput } from '../../components/ui/IbanInput'
@@ -279,6 +286,170 @@ function EmailSektion({ daten }: { daten: PortalMeineDaten }) {
   )
 }
 
+function ZustellungSektion() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [meldung, setMeldung] = useState('')
+  const [fehler, setFehler] = useState('')
+  const [dialogOffen, setDialogOffen] = useState(false)
+
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['portal', 'einwilligung'],
+    queryFn: einwilligungLaden,
+  })
+
+  const aendern = useMutation({
+    mutationFn: zustellungAendern,
+    onSuccess: (antwort) => {
+      queryClient.setQueryData(['portal', 'einwilligung'], (alt: typeof data) =>
+        alt ? { ...alt, ...antwort } : alt)
+      setMeldung('Ihre Änderung wurde gespeichert.')
+      setFehler('')
+    },
+    onError: (e) => {
+      setFehler(fehlertext(e, 'Die Änderung konnte nicht gespeichert werden.'))
+      setMeldung('')
+    },
+  })
+
+  const widerrufen = useMutation({
+    mutationFn: zustellungWiderrufen,
+    onSuccess: () => {
+      clearPortalToken()
+      navigate('/portal/login', { replace: true })
+    },
+    onError: (e) => {
+      setDialogOffen(false)
+      setFehler(fehlertext(e, 'Der Widerruf konnte nicht gespeichert werden.'))
+    },
+  })
+
+  if (isLoading) return <Sektion titel="Zustellung und Benachrichtigungen"><p className="text-sm text-portal-soft">Wird geladen…</p></Sektion>
+  if (isError || !data) {
+    return (
+      <Sektion titel="Zustellung und Benachrichtigungen">
+        <p className="text-sm text-portal-debit">Die Angaben konnten nicht geladen werden.</p>
+      </Sektion>
+    )
+  }
+
+  const { texte, stand } = data
+  const zustimmung = stand.portal_zustellung
+  const kopieAktuell = (stand.zusatzkopie?.wert as ZusatzkopieWert | undefined) ?? texte.zusatzkopie.vorgabe
+  const datum = (z: string) => new Date(z).toLocaleString('de-DE')
+
+  function setzeWerbung(art: WerbeArt, an: boolean) {
+    setMeldung('')
+    aendern.mutate({ [art]: an })
+  }
+
+  return (
+    <Sektion titel="Zustellung und Benachrichtigungen">
+      <div className="flex flex-col gap-5">
+        <div>
+          <h3 className="text-sm font-semibold text-portal-ink">{texte.zustellung.ueberschrift}</h3>
+          {zustimmung ? (
+            <>
+              <p className="text-sm text-portal-soft mt-1">
+                {zustimmung.wert === 'erteilt'
+                  ? `Zugestimmt am ${datum(zustimmung.zeitpunkt)} (Textfassung ${zustimmung.text_version}).`
+                  : `Widerrufen am ${datum(zustimmung.zeitpunkt)}.`}
+              </p>
+              <details className="mt-2">
+                <summary className="text-sm text-portal-brand cursor-pointer">Erteilten Text ansehen</summary>
+                <p className="text-sm text-portal-soft mt-2">{zustimmung.text}</p>
+              </details>
+            </>
+          ) : (
+            <p className="text-sm text-portal-soft mt-1">Es liegt noch keine Zustimmung vor.</p>
+          )}
+          {zustimmung?.wert === 'erteilt' && (
+            <div className="mt-3">
+              <Button type="button" variant="portal-secondary" size="sm" onClick={() => setDialogOffen(true)}>
+                Zustellung über das Portal widerrufen
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <fieldset className="flex flex-col gap-3" disabled={aendern.isPending}>
+          <legend className="text-sm font-semibold text-portal-ink mb-1">{texte.zusatzkopie.ueberschrift}</legend>
+          {texte.zusatzkopie.optionen.map(o => (
+            <div key={o.wert} className="flex items-start gap-3">
+              <input
+                id={`md-kopie-${o.wert}`} type="radio" name="md-zusatzkopie" className="mt-1 h-4 w-4"
+                checked={kopieAktuell === o.wert}
+                onChange={() => { setMeldung(''); aendern.mutate({ zusatzkopie: o.wert }) }}
+                aria-describedby={`md-kopie-${o.wert}-beschr`}
+              />
+              <div>
+                <label htmlFor={`md-kopie-${o.wert}`} className="text-sm font-medium text-portal-ink">
+                  {o.bezeichnung} — {o.preis}
+                </label>
+                <p id={`md-kopie-${o.wert}-beschr`} className="text-sm text-portal-soft">{o.beschreibung}</p>
+              </div>
+            </div>
+          ))}
+        </fieldset>
+
+        <fieldset className="flex flex-col gap-3" disabled={aendern.isPending}>
+          <legend className="text-sm font-semibold text-portal-ink mb-1">{texte.werbung.ueberschrift}</legend>
+          {texte.werbung.optionen.map(o => {
+            const zeile = stand[o.art]
+            return (
+              <div key={o.art} className="flex items-start gap-3">
+                <input
+                  id={`md-${o.art}`} type="checkbox" className="mt-1 h-4 w-4"
+                  checked={zeile?.wert === 'erteilt'}
+                  onChange={e => setzeWerbung(o.art, e.target.checked)}
+                />
+                <label htmlFor={`md-${o.art}`} className="text-sm text-portal-ink">
+                  <span className="font-medium">{o.firma}:</span> {o.text}
+                  {zeile && (
+                    <span className="block text-xs text-portal-soft">
+                      {zeile.wert === 'erteilt' ? 'Erteilt' : 'Widerrufen'} am {datum(zeile.zeitpunkt)}
+                    </span>
+                  )}
+                </label>
+              </div>
+            )
+          })}
+          <p className="text-sm text-portal-soft">{texte.werbung.hinweis}</p>
+        </fieldset>
+
+        <div aria-live="polite">
+          {meldung && <p className="text-sm text-portal-credit">{meldung}</p>}
+          {fehler && <p className="text-sm text-portal-debit">{fehler}</p>}
+        </div>
+      </div>
+
+      {dialogOffen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+          <div
+            role="dialog" aria-modal="true" aria-labelledby="widerruf-titel" aria-describedby="widerruf-text"
+            className="bg-white rounded-xl shadow-xl p-6 max-w-md w-full"
+          >
+            <h3 id="widerruf-titel" className="text-base font-semibold text-portal-brand mb-2">
+              Zustellung über das Portal widerrufen?
+            </h3>
+            <p id="widerruf-text" className="text-sm text-portal-ink mb-5">
+              Damit endet Ihr Zugang zum Portal.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="portal-secondary" onClick={() => setDialogOffen(false)}>
+                Abbrechen
+              </Button>
+              <Button type="button" variant="portal" disabled={widerrufen.isPending} onClick={() => widerrufen.mutate()}>
+                {widerrufen.isPending ? 'Wird widerrufen…' : 'Widerrufen und abmelden'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Sektion>
+  )
+}
+
 export function MeineDaten() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['portal', 'meine-daten'],
@@ -315,6 +486,7 @@ export function MeineDaten() {
       <KontaktSektion daten={data} />
       <EmailSektion daten={data} />
       <BankverbindungSektion daten={data} />
+      <ZustellungSektion />
     </div>
   )
 }

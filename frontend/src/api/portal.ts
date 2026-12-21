@@ -46,6 +46,14 @@ portalClient.interceptors.request.use((config) => {
 portalClient.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (
+      error.response?.status === 403
+      && error.response?.data?.code === 'einwilligung_erforderlich'
+      && !window.location.pathname.startsWith('/portal/willkommen')
+    ) {
+      window.location.href = '/portal/willkommen'
+      return Promise.reject(error)
+    }
     if (error.response?.status === 401 && !window.location.pathname.startsWith('/portal/anmelden')) {
       clearPortalToken()
       if (window.location.pathname.startsWith('/portal')) {
@@ -100,6 +108,7 @@ export interface PortalAnmeldeErgebnis {
   gueltig_stunden: number
   erstanmeldung: boolean
   name: string
+  einwilligung_erforderlich?: boolean
 }
 
 /** Anonym — die Antwort ist bewusst immer gleich (Enumeration-Schutz). */
@@ -437,6 +446,108 @@ export async function vorgangAntworten(id: string, text: string): Promise<Portal
 }
 
 // ---------------------------------------------------------------------------
+// Einwilligung, Zustellung und Benachrichtigungen (Spec Portal-Einwilligung)
+// ---------------------------------------------------------------------------
+
+export type ZusatzkopieWert = 'keine' | 'email' | 'post'
+export type WerbeArt = 'werbung_demme' | 'werbung_maurer'
+
+export interface ZusatzkopieOption {
+  wert: ZusatzkopieWert
+  bezeichnung: string
+  preis: string
+  beschreibung: string
+  text_sha256: string
+}
+
+export interface WerbeOption {
+  art: WerbeArt
+  firma: string
+  text: string
+  text_sha256: string
+}
+
+export interface EinwilligungTexte {
+  version: string
+  zustellung: {
+    art: string
+    ueberschrift: string
+    pflicht: boolean
+    haken: string
+    erlaeuterung: string
+    hinweis_ohne_zustimmung: string
+    text_sha256: string
+  }
+  zusatzkopie: {
+    art: string
+    ueberschrift: string
+    vorgabe: ZusatzkopieWert
+    optionen: ZusatzkopieOption[]
+  }
+  werbung: {
+    ueberschrift: string
+    hinweis: string
+    optionen: WerbeOption[]
+  }
+}
+
+export interface EinwilligungZeile {
+  wert: string
+  zeitpunkt: string
+  text_version: string
+  quelle: string
+  text: string
+}
+
+export interface EinwilligungStand {
+  portal_zustellung: EinwilligungZeile | null
+  zusatzkopie: EinwilligungZeile | null
+  werbung_demme: EinwilligungZeile | null
+  werbung_maurer: EinwilligungZeile | null
+}
+
+export interface EinwilligungAntwort {
+  text_version: string
+  stand: EinwilligungStand
+  erforderlich: boolean
+}
+
+export interface EinwilligungDaten extends EinwilligungAntwort {
+  texte: EinwilligungTexte
+  name: string
+  anrede: string
+}
+
+export interface EinwilligungSpeichern {
+  zustellung: boolean
+  zusatzkopie: ZusatzkopieWert
+  werbung_demme: boolean
+  werbung_maurer: boolean
+}
+
+export async function einwilligungLaden(): Promise<EinwilligungDaten> {
+  const { data } = await portalClient.get<EinwilligungDaten>('/einwilligung/')
+  return data
+}
+
+export async function einwilligungSpeichern(werte: EinwilligungSpeichern): Promise<EinwilligungAntwort> {
+  const { data } = await portalClient.post<EinwilligungAntwort>('/einwilligung/', werte)
+  return data
+}
+
+export async function zustellungAendern(
+  werte: Partial<{ zusatzkopie: ZusatzkopieWert; werbung_demme: boolean; werbung_maurer: boolean }>,
+): Promise<EinwilligungAntwort> {
+  const { data } = await portalClient.patch<EinwilligungAntwort>('/meine-daten/zustellung/', werte)
+  return data
+}
+
+export async function zustellungWiderrufen(): Promise<{ detail: string }> {
+  const { data } = await portalClient.post<{ detail: string }>('/meine-daten/zustellung/widerrufen/')
+  return data
+}
+
+// ---------------------------------------------------------------------------
 // Interner Bereich (Mitarbeiter-JWT) — Portal-Zugänge verwalten
 // ---------------------------------------------------------------------------
 
@@ -452,6 +563,41 @@ export interface PortalZugangVerwaltung {
   erstaktivierung_am: string | null
   letzter_login: string | null
   email_pending: string
+  einwilligung_status?: {
+    status: 'fehlt' | 'erteilt' | 'widerrufen'
+    am: string | null
+    text_version: string
+    aktuell: boolean
+  }
+}
+
+export interface EinwilligungVerlaufZeile {
+  id: string
+  art: string
+  wert: string
+  text_version: string
+  text: string
+  quelle: string
+  zeitpunkt: string
+  erfasst_von_name: string
+}
+
+export async function einwilligungVerlaufLaden(zugangId: string): Promise<EinwilligungVerlaufZeile[]> {
+  const { data } = await client.get<EinwilligungVerlaufZeile[]>(
+    `/portal-verwaltung/zugaenge/${zugangId}/einwilligungen/`,
+  )
+  return data
+}
+
+/** Verwaltung darf nur widerrufen oder die Zusatzkopie eintragen (E21), nie zustimmen. */
+export async function einwilligungVerwaltungAktion(
+  zugangId: string,
+  werte: { aktion: 'widerrufen' | 'zusatzkopie'; art?: string; wert?: string },
+): Promise<EinwilligungVerlaufZeile[]> {
+  const { data } = await client.post<EinwilligungVerlaufZeile[]>(
+    `/portal-verwaltung/zugaenge/${zugangId}/einwilligungen/`, werte,
+  )
+  return data
 }
 
 // Diese Aufrufe laufen über den internen Client (Mitarbeiter-JWT), nicht

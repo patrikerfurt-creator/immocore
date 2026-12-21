@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  einwilligungVerlaufLaden,
+  einwilligungVerwaltungAktion,
   portalEinladen,
   portalZugaengeLaden,
   portalZugangEntsperren,
@@ -33,6 +35,122 @@ function datum(wert: string | null): string {
 
 function fehlertext(fehler: unknown, ersatz: string): string {
   return (fehler as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? ersatz
+}
+
+const ART_LABEL: Record<string, string> = {
+  portal_zustellung: 'Portal-Zustellung',
+  zusatzkopie: 'Zusatzkopie',
+  werbung_demme: 'Werbung Demme',
+  werbung_maurer: 'Werbung Maurer',
+}
+
+const KOPIE_LABEL: Record<string, string> = {
+  keine: 'Nur im Portal',
+  email: 'Zusätzlich per E-Mail',
+  post: 'Zusätzlich per Post',
+}
+
+/**
+ * Einwilligungsstatus und -verlauf. Die Verwaltung kann nur widerrufen oder
+ * die Zusatzkopie eintragen — eine Zustimmung gibt nur der Eigentümer selbst (E21).
+ */
+function EinwilligungBlock({ zugang }: { zugang: PortalZugangVerwaltung }) {
+  const queryClient = useQueryClient()
+  const [fehler, setFehler] = useState('')
+  const [bestaetige, setBestaetige] = useState(false)
+  const [kopie, setKopie] = useState('keine')
+  const status = zugang.einwilligung_status
+
+  const verlauf = useQuery({
+    queryKey: ['portal-einwilligungen', zugang.id],
+    queryFn: () => einwilligungVerlaufLaden(zugang.id),
+  })
+
+  const aktion = useMutation({
+    mutationFn: (werte: { aktion: 'widerrufen' | 'zusatzkopie'; wert?: string }) =>
+      einwilligungVerwaltungAktion(zugang.id, werte),
+    onSuccess: () => {
+      setFehler('')
+      setBestaetige(false)
+      queryClient.invalidateQueries({ queryKey: ['portal-einwilligungen', zugang.id] })
+      queryClient.invalidateQueries({ queryKey: ['portal-zugang', zugang.person_id] })
+    },
+    onError: (e) => setFehler(fehlertext(e, 'Die Aktion konnte nicht ausgeführt werden.')),
+  })
+
+  const zeilen = [...(verlauf.data ?? [])].sort((a, b) => b.zeitpunkt.localeCompare(a.zeitpunkt))
+  const aktuelleKopie = zeilen.find(z => z.art === 'zusatzkopie')?.wert ?? 'keine'
+
+  let statusText = 'Zustimmung fehlt'
+  let statusStil = 'bg-yellow-100 text-yellow-800'
+  if (status?.status === 'erteilt') {
+    statusText = `Zustimmung erteilt am ${datum(status.am)}`
+    statusStil = 'bg-green-100 text-green-800'
+  } else if (status?.status === 'widerrufen') {
+    statusText = `Zustimmung widerrufen am ${datum(status.am)}`
+    statusStil = 'bg-red-100 text-red-700'
+  }
+
+  return (
+    <div className="border-t border-gray-100 pt-3 space-y-2">
+      <h3 className="text-xs font-semibold text-gray-600 uppercase tracking-wide">Einwilligung</h3>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${statusStil}`}>{statusText}</span>
+        {status?.text_version && <span className="text-gray-500">Textfassung {status.text_version}</span>}
+        <span className="text-gray-500">Zusatzkopie: {KOPIE_LABEL[aktuelleKopie] ?? aktuelleKopie}</span>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-2">
+        {status?.status === 'erteilt' && !bestaetige && (
+          <Button variant="danger" size="sm" disabled={aktion.isPending} onClick={() => setBestaetige(true)}>
+            Widerruf eintragen
+          </Button>
+        )}
+        {bestaetige && (
+          <>
+            <span className="text-sm text-gray-700">Der Portal-Zugang endet damit. Wirklich widerrufen?</span>
+            <Button variant="danger" size="sm" disabled={aktion.isPending}
+              onClick={() => aktion.mutate({ aktion: 'widerrufen' })}>
+              Ja, Widerruf eintragen
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => setBestaetige(false)}>Abbrechen</Button>
+          </>
+        )}
+        <label className="text-sm text-gray-600 flex items-center gap-2">
+          Zusatzkopie
+          <select
+            className="border border-gray-300 rounded px-2 py-1 text-sm"
+            value={kopie} onChange={e => setKopie(e.target.value)}
+          >
+            {Object.entries(KOPIE_LABEL).map(([wert, label]) => (
+              <option key={wert} value={wert}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <Button variant="secondary" size="sm" disabled={aktion.isPending}
+          onClick={() => aktion.mutate({ aktion: 'zusatzkopie', wert: kopie })}>
+          Zusatzkopie ändern
+        </Button>
+      </div>
+
+      <details>
+        <summary className="text-sm text-gray-600 cursor-pointer">Verlauf ({zeilen.length})</summary>
+        {zeilen.length === 0 ? (
+          <p className="text-sm text-gray-400 mt-1">Noch keine Einträge.</p>
+        ) : (
+          <ul className="mt-1 space-y-1 text-sm text-gray-700">
+            {zeilen.map(z => (
+              <li key={z.id}>
+                {datum(z.zeitpunkt)} — {ART_LABEL[z.art] ?? z.art}: {z.wert} ({z.quelle}
+                {z.erfasst_von_name ? `, ${z.erfasst_von_name}` : ''}, Textfassung {z.text_version})
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
+      {fehler && <p className="text-sm text-red-600">{fehler}</p>}
+    </div>
+  )
 }
 
 export function PortalZugangKarte({ personId }: { personId: string }) {
@@ -116,6 +234,8 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
               E-Mail-Änderung auf <strong>{zugang.email_pending}</strong> ist noch nicht bestätigt.
             </p>
           )}
+
+          <EinwilligungBlock zugang={zugang} />
 
           <div className="flex flex-wrap gap-2 pt-1">
             <Button
