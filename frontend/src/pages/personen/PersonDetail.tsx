@@ -125,12 +125,20 @@ export function PersonDetail() {
             )}
           </div>
 
-          {/* Portal-Zugang — nur für Eigentümer (person_typ '100'),
+          {/* Portal-Zugang — nur für Eigentümer (100) und Zustellungsbevollmächtigte (500),
               siehe Spec 1a Kap. 3.1. Cast wie an den übrigen Stellen dieser
               Datei: der Typ `PersonTyp` in src/types nennt noch Klartext-
               Werte, das Backend liefert die Codes '100'…'400'. */}
-          {(person as unknown as Record<string, string>).person_typ === '100'
-            && id && <PortalZugangKarte personId={id} />}
+          {['100', '500'].includes((person as unknown as Record<string, string>).person_typ)
+            && id && (
+            <PortalZugangKarte
+              personId={id}
+              personTyp={(person as unknown as Record<string, string>).person_typ}
+              bevollmaechtigterName={person.zustellungsbevollmaechtigter
+                ? person.zustellungsbevollmaechtigter_name || 'Bevollmächtigter'
+                : null}
+            />
+          )}
 
           {/* Zustellungsbevollmächtigter — nur für Eigentümer/Mieter (100/200).
               Eine Typ-500-Person selbst bekommt keinen eigenen Bevollmächtigten. */}

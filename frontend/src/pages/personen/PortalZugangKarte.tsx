@@ -8,6 +8,7 @@ import {
   portalZugangEntsperren,
   portalZugangSperren,
   PortalZugangVerwaltung,
+  RuhtGrund,
 } from '../../api/portal'
 import { Button } from '../../components/ui/Button'
 
@@ -21,12 +22,20 @@ const STATUS_LABEL: Record<PortalZugangVerwaltung['status'], string> = {
   eingeladen: 'Eingeladen — noch nicht aktiviert',
   aktiv: 'Aktiv',
   gesperrt: 'Gesperrt',
+  ruht: 'Ruht',
+}
+
+export const RUHT_TEXT: Record<RuhtGrund, string> = {
+  bevollmaechtigter: 'Ruht – Zustellungsbevollmächtigter eingetragen',
+  neu_einladen: 'Ruht – bitte neu einladen',
+  keine_vertretenen: 'Ruht – vertritt keine Eigentümer',
 }
 
 const STATUS_STIL: Record<PortalZugangVerwaltung['status'], string> = {
   eingeladen: 'bg-yellow-100 text-yellow-800',
   aktiv: 'bg-green-100 text-green-800',
   gesperrt: 'bg-red-100 text-red-700',
+  ruht: 'bg-gray-100 text-gray-700',
 }
 
 function datum(wert: string | null): string {
@@ -34,7 +43,14 @@ function datum(wert: string | null): string {
 }
 
 function fehlertext(fehler: unknown, ersatz: string): string {
-  return (fehler as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? ersatz
+  const data = (fehler as { response?: { data?: { detail?: string; error?: string; person_id?: string[] } } })
+    ?.response?.data
+  return data?.detail ?? data?.error ?? data?.person_id?.[0] ?? ersatz
+}
+
+function statusText(zugang: PortalZugangVerwaltung): string {
+  if (zugang.status === 'ruht' && zugang.ruht_grund) return RUHT_TEXT[zugang.ruht_grund]
+  return STATUS_LABEL[zugang.status]
 }
 
 const ART_LABEL: Record<string, string> = {
@@ -153,7 +169,15 @@ function EinwilligungBlock({ zugang }: { zugang: PortalZugangVerwaltung }) {
   )
 }
 
-export function PortalZugangKarte({ personId }: { personId: string }) {
+interface KarteProps {
+  personId: string
+  /** Typ 100 oder 500 (Person.person_typ). */
+  personTyp?: string
+  /** Name des Zustellungsbevollmächtigten, wenn die Person einen hat (Typ 100). */
+  bevollmaechtigterName?: string | null
+}
+
+export function PortalZugangKarte({ personId, personTyp = '100', bevollmaechtigterName }: KarteProps) {
   const queryClient = useQueryClient()
   const [meldung, setMeldung] = useState('')
   const [fehler, setFehler] = useState('')
@@ -163,6 +187,10 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
     queryFn: () => portalZugaengeLaden(personId),
   })
   const zugang = data?.[0]
+  const istBevollmaechtigter = personTyp === '500'
+  const bevollmaechtigt = !istBevollmaechtigter
+    && Boolean(bevollmaechtigterName || zugang?.bevollmaechtigter || zugang?.ruht_grund === 'bevollmaechtigter')
+  const vertreterName = bevollmaechtigterName || zugang?.bevollmaechtigter?.name || 'dem Bevollmächtigten'
 
   function nachAktion(text: string) {
     setMeldung(text)
@@ -196,8 +224,15 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
   return (
     <div className="md:col-span-2 rounded-lg border border-gray-200 p-5 space-y-3">
       <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
-        Eigentümer-Portal
+        {istBevollmaechtigter ? 'Portal-Zugang als Zustellungsbevollmächtigter' : 'Eigentümer-Portal'}
       </h2>
+
+      {bevollmaechtigt && (
+        <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+          Portal läuft über {vertreterName}. Ein eigener Portal-Zugang dieser Person ist nicht möglich,
+          solange ein Zustellungsbevollmächtigter eingetragen ist.
+        </p>
+      )}
 
       {isLoading ? (
         <p className="text-sm text-gray-400">Laden…</p>
@@ -205,7 +240,7 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
         <>
           <div className="flex items-center gap-2">
             <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${STATUS_STIL[zugang.status]}`}>
-              {STATUS_LABEL[zugang.status]}
+              {statusText(zugang)}
             </span>
             <span className="text-sm text-gray-600">{zugang.email}</span>
           </div>
@@ -235,15 +270,32 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
             </p>
           )}
 
+          {istBevollmaechtigter && (
+            <div className="text-sm" data-testid="vertretene-liste">
+              <h3 className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">Vertretene Eigentümer</h3>
+              {zugang.vertretene?.length ? (
+                <ul className="list-disc pl-5 text-gray-800">
+                  {zugang.vertretene.map(v => (
+                    <li key={v.id}>{v.name}{v.personennummer ? ` (${v.personennummer})` : ''}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-gray-400">Keine Eigentümer vertreten.</p>
+              )}
+            </div>
+          )}
+
           <EinwilligungBlock zugang={zugang} />
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button
-              variant="secondary" size="sm" disabled={laeuft}
-              onClick={() => einladen.mutate()}
-            >
-              Einladung erneut senden
-            </Button>
+            {!bevollmaechtigt && (
+              <Button
+                variant="secondary" size="sm" disabled={laeuft}
+                onClick={() => einladen.mutate()}
+              >
+                Einladung erneut senden
+              </Button>
+            )}
             {zugang.aktiv ? (
               <Button
                 variant="danger" size="sm" disabled={laeuft}
@@ -261,6 +313,8 @@ export function PortalZugangKarte({ personId }: { personId: string }) {
             )}
           </div>
         </>
+      ) : bevollmaechtigt ? (
+        <p className="text-sm text-gray-500">Es besteht kein eigener Portal-Zugang.</p>
       ) : (
         <>
           <p className="text-sm text-gray-500">

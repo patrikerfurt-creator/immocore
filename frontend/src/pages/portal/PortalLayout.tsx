@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { abmelden, getPortalToken, sepaMandatStatus } from '../../api/portal'
+import { abmelden, getPortalToken, portalKontext, sepaMandatStatus } from '../../api/portal'
 import { Button } from '../../components/ui/Button'
 import { SepaMandatDialog } from './SepaMandatDialog'
+import { baueKontextWert, PortalKontextContext } from './PortalKontextContext'
 
 /**
  * Rahmen des Eigentümer-Portals.
@@ -21,11 +22,23 @@ export function PortalLayout() {
   const [dialogOffen, setDialogOffen] = useState(false)
   const angemeldet = Boolean(getPortalToken())
 
-  // Nur mit Sitzung abfragen; ohne Token leitet das Layout ohnehin zur Anmeldung um.
-  const sepaStatus = useQuery({
-    queryKey: ['portal', 'sepa-mandat'],
-    queryFn: sepaMandatStatus,
+  const [auswahl, setAuswahl] = useState<string | null>(null)
+
+  const kontextQuery = useQuery({
+    queryKey: ['portal', 'kontext'],
+    queryFn: portalKontext,
     enabled: angemeldet,
+  })
+  const kontextWert = baueKontextWert(kontextQuery.data, auswahl, setAuswahl)
+  const { istBevollmaechtigter, vertretene, wirksamerEigentuemerId } = kontextWert
+
+  // Nur mit Sitzung abfragen; ohne Token leitet das Layout ohnehin zur Anmeldung um.
+  // Der Bevollmächtigte braucht dafür einen eindeutigen Eigentümer (sonst 400).
+  const sepaMoeglich = angemeldet && (!istBevollmaechtigter || wirksamerEigentuemerId !== null)
+  const sepaStatus = useQuery({
+    queryKey: ['portal', 'sepa-mandat', wirksamerEigentuemerId],
+    queryFn: () => sepaMandatStatus(istBevollmaechtigter ? wirksamerEigentuemerId : null),
+    enabled: sepaMoeglich,
   })
 
   if (!angemeldet) {
@@ -73,9 +86,11 @@ export function PortalLayout() {
               <NavLink to="/portal/einheiten" className={linkClass}>Meine Einheiten</NavLink>
               <NavLink to="/portal/daten" className={linkClass}>Meine Daten</NavLink>
             </nav>
-            <Button type="button" variant="portal-secondary" size="sm" onClick={handleSepaKlick}>
-              {sepaLabel}
-            </Button>
+            {sepaMoeglich && (
+              <Button type="button" variant="portal-secondary" size="sm" onClick={handleSepaKlick}>
+                {sepaLabel}
+              </Button>
+            )}
             <button
               onClick={handleAbmelden}
               className="text-[13px] text-portal-soft hover:text-portal-ink underline"
@@ -85,13 +100,44 @@ export function PortalLayout() {
           </div>
         </header>
 
+        {istBevollmaechtigter && (
+          <div className="py-3 border-b border-portal-line text-sm flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span data-testid="bevollmaechtigter-kopf" className="text-portal-ink">
+              Zugang als Zustellungsbevollmächtigter für:{' '}
+              <strong>{vertretene.map(v => v.name).join(', ') || '—'}</strong>
+            </span>
+            {vertretene.length > 1 && (
+              <label className="flex items-center gap-2 text-portal-soft">
+                Eigentümer
+                <select
+                  aria-label="Eigentümer"
+                  value={kontextWert.auswahl ?? ''}
+                  onChange={e => setAuswahl(e.target.value || null)}
+                  className="rounded border border-portal-line px-2 py-1 text-sm text-portal-ink bg-white"
+                >
+                  <option value="">Alle</option>
+                  {vertretene.map(v => (
+                    <option key={v.id} value={v.id}>{v.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
         <main className="pb-[60px]">
-          <Outlet />
+          <PortalKontextContext.Provider value={kontextWert}>
+            <Outlet />
+          </PortalKontextContext.Provider>
         </main>
       </div>
 
       {dialogOffen && sepaStatus.data && (
-        <SepaMandatDialog status={sepaStatus.data} onClose={() => setDialogOffen(false)} />
+        <SepaMandatDialog
+          status={sepaStatus.data}
+          eigentuemerId={istBevollmaechtigter ? wirksamerEigentuemerId : null}
+          onClose={() => setDialogOffen(false)}
+        />
       )}
     </div>
   )

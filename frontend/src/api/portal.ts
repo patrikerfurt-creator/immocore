@@ -64,7 +64,32 @@ portalClient.interceptors.response.use(
   },
 )
 
+export type PortalRolle = 'eigentuemer' | 'bevollmaechtigter'
+
+export interface PortalVertretener {
+  id: string
+  name: string
+  personennummer: string
+}
+
+export interface PortalKontext {
+  rolle: PortalRolle
+  name: string
+  vertretene: PortalVertretener[]
+}
+
+export async function portalKontext(): Promise<PortalKontext> {
+  const { data } = await portalClient.get<PortalKontext>('/kontext/')
+  return data
+}
+
+/** Eigentümer-Filter als Query-Parameter; leer = alle. */
+function filterParams(eigentuemerId?: string | null) {
+  return eigentuemerId ? { eigentuemer: eigentuemerId } : undefined
+}
+
 export interface PortalEinheit {
+  eigentuemer?: { id: string; name: string }[]
   einheit_id: string
   einheit_nr: string
   lage: string
@@ -100,9 +125,41 @@ export interface PortalMeineDaten {
   bic: string
   hat_aktives_mandat: boolean
   mandatsreferenz: string | null
+  rolle?: PortalRolle
+  vertretene?: PortalVertretener[]
+}
+
+/** Daten eines vertretenen Eigentümers (Sicht des Bevollmächtigten, keine E-Mail). */
+export interface PortalEigentuemerDaten {
+  id: string
+  personennummer: string
+  name: string
+  anrede: string
+  strasse: string
+  hausnummer: string
+  plz: string
+  ort: string
+  telefon: string
+  iban: string
+  bic: string
+  hat_aktives_mandat: boolean
+  mandatsreferenz: string | null
+}
+
+export async function eigentuemerDaten(id: string): Promise<PortalEigentuemerDaten> {
+  const { data } = await portalClient.get<PortalEigentuemerDaten>(`/eigentuemer/${id}/`)
+  return data
+}
+
+export async function eigentuemerKontaktSpeichern(
+  id: string, werte: KontaktWerte,
+): Promise<PortalEigentuemerDaten> {
+  const { data } = await portalClient.patch<PortalEigentuemerDaten>(`/eigentuemer/${id}/`, werte)
+  return data
 }
 
 export interface PortalAnmeldeErgebnis {
+  rolle?: PortalRolle
   token: string
   gueltig_bis: string
   gueltig_stunden: number
@@ -133,8 +190,10 @@ export async function abmelden(): Promise<void> {
   }
 }
 
-export async function meineEinheiten(): Promise<PortalWegKarte[]> {
-  const { data } = await portalClient.get<PortalWegKarte[]>('/meine-einheiten/')
+export async function meineEinheiten(eigentuemerId?: string | null): Promise<PortalWegKarte[]> {
+  const { data } = await portalClient.get<PortalWegKarte[]>(
+    '/meine-einheiten/', { params: filterParams(eigentuemerId) },
+  )
   return data
 }
 
@@ -167,10 +226,12 @@ export interface BankverbindungAntwort extends PortalMeineDaten {
   mandatsreferenz: string | null
   /** Seit K2 ändert die Bankverbindung das Mandat nicht mehr; der Server erklärt den Weg. */
   hinweis?: string
+  eigentuemer_id?: string
+  eigentuemer_iban?: string
 }
 
 export async function bankverbindungSpeichern(
-  werte: { iban?: string; bic?: string },
+  werte: { iban?: string; bic?: string; eigentuemer_id?: string },
 ): Promise<BankverbindungAntwort> {
   const { data } = await portalClient.patch<BankverbindungAntwort>(
     '/meine-daten/bankverbindung/', werte,
@@ -243,7 +304,12 @@ export interface SepaMandatStatus {
     aktion: SepaMandatAktion
     erstellt_am: string
     gueltig_bis: string | null
+    eigentuemer_id?: string
+    eigentuemer_name?: string
   } | null
+  eigentuemer_id?: string
+  eigentuemer_name?: string
+  durch_bevollmaechtigten?: boolean
 }
 
 export interface SepaMandatAnfordernAntwort {
@@ -262,6 +328,8 @@ export interface SepaMandatVorschau {
   aktion: SepaMandatAktion
   kontoinhaber_name: string
   gueltig_bis: string
+  durch_bevollmaechtigten?: boolean
+  bevollmaechtigter_name?: string
 }
 
 export interface SepaMandatBestaetigenAntwort {
@@ -271,13 +339,15 @@ export interface SepaMandatBestaetigenAntwort {
   aktion: SepaMandatAktion
 }
 
-export async function sepaMandatStatus(): Promise<SepaMandatStatus> {
-  const { data } = await portalClient.get<SepaMandatStatus>('/sepa-mandat/')
+export async function sepaMandatStatus(eigentuemerId?: string | null): Promise<SepaMandatStatus> {
+  const { data } = await portalClient.get<SepaMandatStatus>(
+    '/sepa-mandat/', { params: filterParams(eigentuemerId) },
+  )
   return data
 }
 
 export async function sepaMandatAnfordern(
-  werte: { schluessel: string; iban: string; bic?: string },
+  werte: { schluessel: string; iban: string; bic?: string; eigentuemer_id?: string },
 ): Promise<SepaMandatAnfordernAntwort> {
   const { data } = await portalClient.post<SepaMandatAnfordernAntwort>('/sepa-mandat/anfordern/', werte)
   return data
@@ -313,6 +383,8 @@ export interface PortalSaldoAufschluesselung {
 }
 
 export interface PortalSaldo {
+  eigentuemer_id?: string
+  eigentuemer_name?: string
   objekt_id: string
   objekt_bezeichnung: string
   einheit_id: string | null
@@ -323,12 +395,16 @@ export interface PortalSaldo {
   aufschluesselung: PortalSaldoAufschluesselung[]
 }
 
-export async function meinSaldo(): Promise<PortalSaldo[]> {
-  const { data } = await portalClient.get<PortalSaldo[]>('/personenkonto/saldo/')
+export async function meinSaldo(eigentuemerId?: string | null): Promise<PortalSaldo[]> {
+  const { data } = await portalClient.get<PortalSaldo[]>(
+    '/personenkonto/saldo/', { params: filterParams(eigentuemerId) },
+  )
   return data
 }
 
 export interface PortalFaelligkeit {
+  eigentuemer_id?: string
+  eigentuemer_name?: string
   objekt_id: string
   objekt_bezeichnung: string
   einheit_id: string | null
@@ -359,7 +435,7 @@ const MAX_FAELLIGKEITEN_SEITEN = 50
  * alle Seiten eingesammelt statt Pagination bis in die Komponente
  * durchzureichen.
  */
-export async function meineFaelligkeiten(): Promise<PortalFaelligkeit[]> {
+export async function meineFaelligkeiten(eigentuemerId?: string | null): Promise<PortalFaelligkeit[]> {
   const alle: PortalFaelligkeit[] = []
   // Seiten selbst durchzählen statt `next` zu folgen: DRF baut dort eine
   // ABSOLUTE URL aus dem Request (auf Live z.B. http://192.168.161.50/…).
@@ -369,7 +445,7 @@ export async function meineFaelligkeiten(): Promise<PortalFaelligkeit[]> {
   // samt Auth-Interceptor.
   for (let seite = 1; seite <= MAX_FAELLIGKEITEN_SEITEN; seite++) {
     const { data } = await portalClient.get<PortalFaelligkeitenSeite>(
-      '/faelligkeiten/', { params: { page: seite } },
+      '/faelligkeiten/', { params: { page: seite, ...filterParams(eigentuemerId) } },
     )
     alle.push(...data.results)
     if (!data.next) break
@@ -403,6 +479,8 @@ export interface PortalVorgang {
   objekt_bezeichnung: string | null
   einheit_id: string | null
   einheit_nr: string | null
+  eigentuemer_id?: string | null
+  eigentuemer_name?: string | null
 }
 
 export interface PortalVorgangEreignis {
@@ -417,8 +495,10 @@ export interface PortalVorgangDetail extends PortalVorgang {
   ereignisse: PortalVorgangEreignis[]
 }
 
-export async function meineVorgaenge(): Promise<PortalVorgang[]> {
-  const { data } = await portalClient.get<PortalVorgang[]>('/vorgaenge/')
+export async function meineVorgaenge(eigentuemerId?: string | null): Promise<PortalVorgang[]> {
+  const { data } = await portalClient.get<PortalVorgang[]>(
+    '/vorgaenge/', { params: filterParams(eigentuemerId) },
+  )
   return data
 }
 
@@ -432,6 +512,8 @@ export interface NeuerVorgang {
   betreff: string
   beschreibung?: string
   einheit_id: string
+  /** Pflicht, wenn der Bevollmächtigte mehrere Eigentümer an der Einheit vertritt. */
+  eigentuemer_id?: string
 }
 
 export async function vorgangAnlegen(werte: NeuerVorgang): Promise<PortalVorgangDetail> {
@@ -516,6 +598,8 @@ export interface EinwilligungDaten extends EinwilligungAntwort {
   texte: EinwilligungTexte
   name: string
   anrede: string
+  rolle?: PortalRolle
+  vertretene?: PortalVertretener[]
 }
 
 export interface EinwilligungSpeichern {
@@ -551,18 +635,25 @@ export async function zustellungWiderrufen(): Promise<{ detail: string }> {
 // Interner Bereich (Mitarbeiter-JWT) — Portal-Zugänge verwalten
 // ---------------------------------------------------------------------------
 
+export type RuhtGrund = 'bevollmaechtigter' | 'neu_einladen' | 'keine_vertretenen'
+
 export interface PortalZugangVerwaltung {
   id: string
   person_id: string
   person_name: string
   email: string
-  status: 'eingeladen' | 'aktiv' | 'gesperrt'
+  status: 'eingeladen' | 'aktiv' | 'gesperrt' | 'ruht'
   aktiv: boolean
   eingeladen_am: string
   eingeladen_von: string
   erstaktivierung_am: string | null
   letzter_login: string | null
   email_pending: string
+  rolle?: PortalRolle
+  ruht_grund?: RuhtGrund | null
+  ruht_seit?: string | null
+  bevollmaechtigter?: { id: string; name: string } | null
+  vertretene?: PortalVertretener[]
   einwilligung_status?: {
     status: 'fehlt' | 'erteilt' | 'widerrufen'
     am: string | null

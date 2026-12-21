@@ -112,6 +112,12 @@ export function PortalWillkommen() {
             Bevor Sie das Portal nutzen, legen Sie bitte fest, wie Sie Ihre Unterlagen erhalten.
             Sie können das später jederzeit unter „Meine Daten“ ändern.
           </p>
+          {data.rolle === 'bevollmaechtigter' && (data.vertretene?.length ?? 0) > 0 && (
+            <p className="text-sm text-portal-ink mt-2" data-testid="willkommen-vertretene">
+              Sie nutzen das Portal als Zustellungsbevollmächtigter für:{' '}
+              <strong>{data.vertretene?.map(v => v.name).join(', ')}</strong>
+            </p>
+          )}
         </div>
 
         <Abschnitt titel={texte.zustellung.ueberschrift} kennzeichen="Pflicht">
