@@ -454,3 +454,231 @@ class PortalEinwilligung(models.Model):
 
     def __str__(self):
         return f'{self.person}: {self.art}={self.wert} ({self.zeitpunkt:%d.%m.%Y %H:%M})'
+
+
+class PortoStaffel(models.Model):
+    """Eine Portostufe einer Preisliste (Architektur 1.2).
+
+    Eine Preisliste sind alle Zeilen mit gleichem ``gueltig_ab``. Am Stichtag
+    gilt die Liste mit dem größten ``gueltig_ab`` <= Stichtag, darin die Zeile
+    mit der kleinsten ``bis_blatt`` >= Blattzahl. Preisänderungen sind neue
+    Zeilen (Liste kopieren ab Datum), bestehende Zeilen werden nie geändert.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    bezeichnung = models.CharField(max_length=60)
+    bis_blatt = models.PositiveSmallIntegerField(
+        help_text='Höchste Blattzahl dieser Stufe (inkl. Umschlag-Annahme).',
+    )
+    preis_cent = models.PositiveIntegerField()
+    gueltig_ab = models.DateField()
+    erstellt_am = models.DateTimeField(auto_now_add=True)
+    erstellt_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+',
+    )
+
+    class Meta:
+        verbose_name = 'Porto-Stufe'
+        verbose_name_plural = 'Porto-Staffel'
+        ordering = ['-gueltig_ab', 'bis_blatt']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['gueltig_ab', 'bis_blatt'], name='uniq_porto_staffel_liste_stufe',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise EinwilligungUnveraenderlich(
+                'Eine Porto-Stufe wird nicht geändert; Preisänderungen sind neue Zeilen.'
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.bezeichnung} bis {self.bis_blatt} Blatt, {self.preis_cent} ct (ab {self.gueltig_ab})'
+
+
+class PortalZustellung(models.Model):
+    """Ein Dokument im Portal-Postfach eines Zustellers (Architektur 1.3, 10.5).
+
+    ``person`` ist der Empfänger (Eigentümer), ``zugang`` der Zugang des
+    Zustellers: der Eigentümer selbst oder sein Zustellungsbevollmächtigter.
+    Bereitgestellt, benachrichtigt, abgerufen kommt allein aus diesem Modell.
+    Ein bereitgestelltes Dokument wird nie gelöscht, nur zurückgezogen (R7).
+    """
+
+    QUELLE_SERIENLAUF = 'serienlauf'
+    QUELLE_EINZELSCHREIBEN = 'einzelschreiben'
+    QUELLE_VERSAMMLUNG = 'versammlung'
+    QUELLE_MANUELL = 'manuell'
+    QUELLE_CHOICES = [
+        (QUELLE_SERIENLAUF, 'Serienlauf'),
+        (QUELLE_EINZELSCHREIBEN, 'Einzelschreiben'),
+        (QUELLE_VERSAMMLUNG, 'Versammlung'),
+        (QUELLE_MANUELL, 'Manuell'),
+    ]
+    KOPIE_KEINE = 'keine'
+    KOPIE_EMAIL = 'email'
+    KOPIE_POST = 'post'
+    KOPIE_KANAL_CHOICES = [
+        (KOPIE_KEINE, 'Keine'), (KOPIE_EMAIL, 'Per E-Mail'), (KOPIE_POST, 'Per Post'),
+    ]
+    KOPIE_NICHT_NOETIG = 'nicht_noetig'
+    KOPIE_OFFEN = 'offen'
+    KOPIE_ERLEDIGT = 'erledigt'
+    KOPIE_FEHLGESCHLAGEN = 'fehlgeschlagen'
+    KOPIE_STATUS_CHOICES = [
+        (KOPIE_NICHT_NOETIG, 'Nicht nötig'), (KOPIE_OFFEN, 'Offen'),
+        (KOPIE_ERLEDIGT, 'Erledigt'), (KOPIE_FEHLGESCHLAGEN, 'Fehlgeschlagen'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zugang = models.ForeignKey(
+        PortalZugang, on_delete=models.PROTECT, related_name='zustellungen',
+    )
+    person = models.ForeignKey(
+        Person, on_delete=models.PROTECT, related_name='portal_zustellungen',
+    )
+    quelle = models.CharField(max_length=20, choices=QUELLE_CHOICES)
+    objekt = models.ForeignKey(
+        'objekte.Objekt', on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    einheit = models.ForeignKey(
+        'objekte.Einheit', on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    dokument = models.ForeignKey(
+        'dokumente.Dokument', on_delete=models.PROTECT, related_name='portal_zustellungen',
+    )
+    titel = models.CharField(max_length=255)
+    kategorie = models.CharField(max_length=100, blank=True, default='')
+    schreiben = models.ForeignKey(
+        'korrespondenz.Schreiben', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='portal_zustellungen',
+    )
+    serienlauf = models.ForeignKey(
+        'korrespondenz.Serienlauf', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='portal_zustellungen',
+    )
+    ev = models.ForeignKey(
+        'versammlung.Eigentuemerversammlung', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='portal_zustellungen',
+    )
+    versandprotokoll = models.OneToOneField(
+        'korrespondenz.SchreibenVersandprotokoll', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='portal_zustellung',
+    )
+    ev_versandprotokoll = models.OneToOneField(
+        'versammlung.EVVersandprotokoll', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='portal_zustellung',
+    )
+    kopie_versandprotokoll = models.OneToOneField(
+        'korrespondenz.SchreibenVersandprotokoll', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='portal_postkopie',
+    )
+    kopie_ev_versandprotokoll = models.OneToOneField(
+        'versammlung.EVVersandprotokoll', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='portal_postkopie',
+    )
+    einwilligung = models.ForeignKey(
+        PortalEinwilligung, on_delete=models.PROTECT, related_name='zustellungen',
+    )
+
+    bereitgestellt_am = models.DateTimeField(default=timezone.now, db_index=True)
+    benachrichtigt_am = models.DateTimeField(null=True, blank=True)
+    benachrichtigung_fehler = models.TextField(blank=True, default='')
+    erinnert_am = models.DateTimeField(null=True, blank=True)
+    erinnerung_fehler = models.TextField(blank=True, default='')
+    zuerst_abgerufen_am = models.DateTimeField(null=True, blank=True)
+    zuletzt_abgerufen_am = models.DateTimeField(null=True, blank=True)
+    abruf_anzahl = models.PositiveIntegerField(default=0)
+
+    kopie_kanal = models.CharField(
+        max_length=10, choices=KOPIE_KANAL_CHOICES, default=KOPIE_KEINE,
+        help_text='Snapshot der Einstellung des Zustellers beim Bereitstellen.',
+    )
+    kopie_status = models.CharField(
+        max_length=15, choices=KOPIE_STATUS_CHOICES, default=KOPIE_NICHT_NOETIG,
+    )
+    kopie_fehler = models.TextField(blank=True, default='')
+    post_kostenfrei = models.BooleanField(default=False)
+
+    seiten = models.PositiveSmallIntegerField(null=True, blank=True)
+    blatt = models.PositiveSmallIntegerField(null=True, blank=True)
+    doppelseitig = models.BooleanField(default=False)
+    porto_stufe = models.ForeignKey(
+        PortoStaffel, on_delete=models.PROTECT, null=True, blank=True, related_name='zustellungen',
+    )
+    porto_cent = models.PositiveIntegerField(null=True, blank=True)
+    seitenpreis_cent = models.PositiveIntegerField(null=True, blank=True)
+    kosten_cent = models.PositiveIntegerField(null=True, blank=True)
+
+    zurueckgezogen_am = models.DateTimeField(null=True, blank=True)
+    zurueckgezogen_grund = models.TextField(blank=True, default='')
+    zurueckgezogen_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='+',
+    )
+    aufgabe_gemeldet = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = 'Portal-Zustellung'
+        verbose_name_plural = 'Portal-Zustellungen'
+        ordering = ['-bereitgestellt_am']
+        indexes = [
+            models.Index(fields=['zugang', '-bereitgestellt_am']),
+            models.Index(fields=['serienlauf']),
+            models.Index(fields=['ev']),
+            models.Index(fields=['benachrichtigt_am', 'zuerst_abgerufen_am', 'erinnert_am']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['zugang', 'person', 'dokument'],
+                condition=models.Q(zurueckgezogen_am__isnull=True),
+                name='uniq_portal_zustellung_dokument_aktiv',
+            ),
+            models.CheckConstraint(
+                name='pz_hoechstens_eine_quelle',
+                condition=models.Q(schreiben__isnull=True) | models.Q(ev__isnull=True),
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.titel} -> {self.person}'
+
+
+class PortalDokumentAbruf(models.Model):
+    """Eine Zeile je Öffnen eines Dokuments im Portal (nur anhängen, Architektur 1.4)."""
+
+    ART_ANSICHT = 'ansicht'
+    ART_DOWNLOAD = 'download'
+    ART_CHOICES = [(ART_ANSICHT, 'Ansicht'), (ART_DOWNLOAD, 'Download')]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zustellung = models.ForeignKey(
+        PortalZustellung, on_delete=models.PROTECT, related_name='abrufe',
+    )
+    zugang = models.ForeignKey(PortalZugang, on_delete=models.PROTECT, related_name='+')
+    portal_session_id = models.UUIDField(null=True, blank=True)
+    zeitpunkt = models.DateTimeField(default=timezone.now)
+    art = models.CharField(max_length=10, choices=ART_CHOICES)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(blank=True, default='')
+
+    objects = AnhaengenNurQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = 'Portal-Dokumentabruf'
+        verbose_name_plural = 'Portal-Dokumentabrufe'
+        ordering = ['-zeitpunkt']
+        indexes = [models.Index(fields=['zustellung', '-zeitpunkt'])]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise EinwilligungUnveraenderlich('Ein Abruf darf nicht geändert werden.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise EinwilligungUnveraenderlich('Ein Abruf darf nicht gelöscht werden.')
+
+    def __str__(self):
+        return f'{self.zustellung_id}: {self.art} {self.zeitpunkt:%d.%m.%Y %H:%M}'

@@ -362,4 +362,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'vorgaenge.pruefe_wiedervorlagen',
         'schedule': crontab(hour=6, minute=0),
     },
+    # Portal-Postfach: eine Erinnerung je ungeöffnetem Dokument nach
+    # PORTAL_ERINNERUNG_NACH_TAGEN; No-op ohne passende Zustellungen.
+    'portal-erinnerung-taeglich-08uhr': {
+        'task': 'portal.erinnere_ungeoeffnete',
+        'schedule': crontab(hour=8, minute=0),
+    },
 }

@@ -5,8 +5,11 @@ from .models import (
     PortalEinwilligung,
     PortalSepaMandatAenderung,
     PortalSession,
+    PortalDokumentAbruf,
     PortalToken,
     PortalZugang,
+    PortalZustellung,
+    PortoStaffel,
 )
 
 
@@ -100,3 +103,39 @@ class PortalEinwilligungAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class NurLesenAdmin(admin.ModelAdmin):
+    """Nachweis-Modelle: im Admin nur lesbar."""
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PortalZustellung)
+class PortalZustellungAdmin(NurLesenAdmin):
+    list_display = ('titel', 'person', 'zugang', 'quelle', 'bereitgestellt_am',
+                    'benachrichtigt_am', 'zuerst_abgerufen_am', 'zurueckgezogen_am')
+    list_filter = ('quelle', 'kopie_kanal', 'kopie_status')
+    search_fields = ('titel', 'person__nachname', 'person__firmenname')
+
+
+@admin.register(PortalDokumentAbruf)
+class PortalDokumentAbrufAdmin(NurLesenAdmin):
+    list_display = ('zeitpunkt', 'zustellung', 'zugang', 'art', 'ip')
+    list_filter = ('art',)
+
+
+@admin.register(PortoStaffel)
+class PortoStaffelAdmin(NurLesenAdmin):
+    list_display = ('gueltig_ab', 'bis_blatt', 'bezeichnung', 'preis_cent')
+    list_filter = ('gueltig_ab',)

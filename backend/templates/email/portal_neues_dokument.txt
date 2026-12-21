@@ -1,0 +1,20 @@
+Neues Dokument im Eigentümer-Portal
+
+{% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}
+{% if person.briefanrede2 %}{{ person.briefanrede2 }}{% endif %}
+
+{% if fuer_eigentuemer %}für {{ fuer_eigentuemer }} {% endif %}wurde im Eigentümer-Portal ein neues Dokument bereitgestellt:
+
+{{ titel }}
+Bereitgestellt am: {{ bereitgestellt_am|date:"d.m.Y H:i" }} Uhr
+
+Sie finden das Dokument nach der Anmeldung im Portal unter "Dokumente":
+
+{{ link }}
+{% if mit_anhang %}
+Das Dokument ist dieser E-Mail zusätzlich als PDF angehängt.
+{% endif %}
+Aus Datenschutzgründen enthält diese E-Mail keinen Inhalt des Dokuments.
+
+Mit freundlichen Grüßen
+Demme Immobilien Verwaltung GmbH

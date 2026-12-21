@@ -22,6 +22,8 @@ from .views_einwilligung import (
     ZustellungAendernView,
     ZustellungWiderrufenView,
 )
+from .views_postfach import PortalDokumentDateiView, PortalDokumenteView
+from .views_postfach_verwaltung import PortalZustellungViewSet, PortoStaffelViewSet
 from .views_konto import PortalFaelligkeitenView, PortalSaldoView
 from .views_verwaltung import PortalZugangViewSet
 from .views_vorgaenge import (
@@ -36,6 +38,12 @@ router = DefaultRouter()
 # 'portal/', damit an der URL ablesbar ist, welche Authentifizierung gilt.
 router.register(
     r'portal-verwaltung/zugaenge', PortalZugangViewSet, basename='portal-zugaenge',
+)
+router.register(
+    r'portal-verwaltung/zustellungen', PortalZustellungViewSet, basename='portal-zustellungen',
+)
+router.register(
+    r'portal-verwaltung/porto-staffel', PortoStaffelViewSet, basename='portal-porto-staffel',
 )
 
 urlpatterns = router.urls + [
@@ -64,6 +72,9 @@ urlpatterns = router.urls + [
          name='portal-zustellung-aendern'),
     path('portal/meine-daten/zustellung/widerrufen/', ZustellungWiderrufenView.as_view(),
          name='portal-zustellung-widerrufen'),
+    path('portal/dokumente/', PortalDokumenteView.as_view(), name='portal-dokumente'),
+    path('portal/dokumente/<uuid:zustellung_id>/datei/', PortalDokumentDateiView.as_view(),
+         name='portal-dokument-datei'),
     path('portal/iban-check/', IbanPruefenView.as_view(), name='portal-iban-check'),
 
     # SEPA-Lastschriftmandat (Architektur-Entscheid Portal-SEPA-Mandat). Die
