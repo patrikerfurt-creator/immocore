@@ -94,6 +94,15 @@ class ZustelleTest(VersandTestMixin, VersandTestBasis):
         self.assertEqual((prot.kanal, prot.status), ('epost', 'erfolgreich'))
         self.assertTrue(Path(prot.epost_pfad).exists())
 
+    def test_epost_nachweis_mit_hausnummer(self):
+        person = neue_person('Hausnr')
+        s = self.freigegeben(person=person)
+        zustell_service.zustelle(s, self.user)
+        prot = SchreibenVersandprotokoll.objects.get(schreiben=s)
+        self.assertEqual(prot.empfaenger, f'Testweg {person.hausnummer}, 60311 Frankfurt am Main')
+        zeile = epost_service.csv_zeile(s, Path(prot.epost_pfad))
+        self.assertEqual(zeile[1], prot.empfaenger)
+
     def test_epost_ohne_anschrift_fehlgeschlagen(self):
         person = neue_person('Ohne', ort='')
         person.strasse = ''

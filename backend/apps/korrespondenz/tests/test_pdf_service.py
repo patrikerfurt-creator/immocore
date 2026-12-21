@@ -305,11 +305,17 @@ class VisuellerAbgleichTest(PdfTestBasis):
         w = {}
         for x0, y0, x1, y1, wort in woerter(self.pdf_b, 0):
             w.setdefault(wort, (x0, y0, x1, y1))
-        # Anschriftfeld: x 25, beginnt bei y 62,7 (Toleranz für Glyph-Box +-3 mm)
+        # Anschriftfeld: x 25, beginnt bei y 58,8 - seit 21.12.2026 eine Zeile höher
+        # als DIN-Form B (62,7), damit es im Fenster der epostbox-Kuverts sitzt
+        # (Toleranz für Glyph-Box +-3 mm)
         self.assertAlmostEqual(w['Eheleute'][0], 25, delta=2)
-        self.assertAlmostEqual(w['Eheleute'][1], 62.7, delta=3)
-        # Absenderzeile x 25, y ~ 42-46
+        self.assertAlmostEqual(w['Eheleute'][1], 58.8, delta=3)
+        # Absender (2 Zeilen) ab y ~ 45,4, eine Zeile tiefer als früher (y 42);
+        # 'Coventrystraße' steht in der zweiten Absenderzeile bei y ~ 48,8
         self.assertAlmostEqual(w['Coventrystraße'][0], 25, delta=2)
+        self.assertAlmostEqual(w['Coventrystraße'][1], 48.8, delta=2)
+        # Absender bleibt über der Anschrift
+        self.assertLess(w['Coventrystraße'][3], w['Eheleute'][1])
         # Infoblock ab x 140 (das erste 'Coventrystraße' ist die Absenderzeile bei x 25)
         infoblock_x = [x0 for x0, y0, x1, y1, wort in woerter(self.pdf_b, 0) if wort == 'Sprechzeiten:']
         self.assertAlmostEqual(infoblock_x[0], 140, delta=2)
