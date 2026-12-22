@@ -983,3 +983,60 @@ export function werbeGesamtlisteHerunterladen(firma: WerbeFirma): Promise<void> 
     '/portal-verwaltung/werbe-export/gesamtliste/', { firma }, `werbe_gesamtliste_${firma}.csv`,
   )
 }
+
+// --- Sammeleinladung je Liegenschaft ---
+
+export interface SammeleinladungKandidat {
+  person_id: string
+  name: string
+  personennummer: string
+  person_typ: string
+  fuer: string[]
+  einheiten: string[]
+  email: string
+  kategorie: 'einladen' | 'erneut' | 'uebersprungen'
+  grund: string
+}
+
+export interface SammeleinladungVorschau {
+  kandidaten: SammeleinladungKandidat[]
+  zaehler: { einladen: number; erneut: number; uebersprungen: number }
+}
+
+export interface SammeleinladungProtokoll {
+  id: string
+  objekt: string
+  erstellt_am: string
+  erstellt_von: string
+  anzahl_geplant: number
+  anzahl_versendet: number
+  anzahl_fehler: number
+  status: 'laufend' | 'fertig'
+  fehler: { person: string; text: string }[]
+}
+
+export async function sammeleinladungVorschau(objekt: string): Promise<SammeleinladungVorschau> {
+  const { data } = await client.get<SammeleinladungVorschau>(
+    '/portal-verwaltung/sammeleinladung/vorschau/', { params: { objekt } })
+  return data
+}
+
+export async function sammeleinladungStarten(
+  objekt: string, personIds: string[], erneut: boolean,
+): Promise<SammeleinladungProtokoll> {
+  const { data } = await client.post<SammeleinladungProtokoll>(
+    '/portal-verwaltung/sammeleinladung/', { objekt, person_ids: personIds, erneut })
+  return data
+}
+
+export async function sammeleinladungStatus(id: string): Promise<SammeleinladungProtokoll> {
+  const { data } = await client.get<SammeleinladungProtokoll>(
+    `/portal-verwaltung/sammeleinladung/${id}/`)
+  return data
+}
+
+export async function sammeleinladungLaeufe(objekt: string): Promise<SammeleinladungProtokoll[]> {
+  const { data } = await client.get<SammeleinladungProtokoll[]>(
+    '/portal-verwaltung/sammeleinladung/', { params: { objekt } })
+  return data
+}
