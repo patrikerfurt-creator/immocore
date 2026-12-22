@@ -16,7 +16,9 @@ import hashlib
 from django.conf import settings
 from django.template.loader import render_to_string
 
-MANDATSTEXT_VERSION = 'SEPA-CORE-PORTAL-1'
+# PORTAL-2: Zusatz „erteilt durch … als Bevollmächtigter des Kontoinhabers“ (Architektur 10.7),
+# der nur erscheint, wenn ein Zustellungsbevollmächtigter handelt.
+MANDATSTEXT_VERSION = 'SEPA-CORE-PORTAL-2'
 MANDATSTEXT_TEMPLATE = 'email/sepa_mandat_text.txt'
 
 
@@ -72,6 +74,8 @@ def _kontext_aus(quelle) -> dict:
             'bic': quelle.bic,
             'geltungsbereich_text': geltungsbereich_text_fuer_antrag(quelle),
             'aenderung': quelle.aktion == 'aenderung',
+            'durch_bevollmaechtigten': quelle.zugang.person_id != quelle.person_id,
+            'bevollmaechtigter_name': quelle.zugang.person.name,
         }
     return {
         'glaeubiger': daten.get('glaeubiger') or [],
@@ -82,6 +86,8 @@ def _kontext_aus(quelle) -> dict:
         'bic': daten.get('bic') or '',
         'geltungsbereich_text': daten.get('geltungsbereich_text', ''),
         'aenderung': bool(daten.get('aenderung')),
+        'durch_bevollmaechtigten': bool(daten.get('durch_bevollmaechtigten')),
+        'bevollmaechtigter_name': daten.get('bevollmaechtigter_name') or '',
     }
 
 
@@ -91,7 +97,8 @@ def rendere_mandatstext(quelle) -> str:
     ``quelle``: ein ``PortalSepaMandatAenderung`` oder ein ``dict`` mit den
     Schlüsseln ``glaeubiger`` (Liste aus ``bezeichnung``/``glaeubiger_id``),
     ``mandatsreferenz``, ``kontoinhaber_name``, ``iban``, ``bic``,
-    ``geltungsbereich_text``, ``aenderung`` (bool).
+    ``geltungsbereich_text``, ``aenderung`` (bool), optional
+    ``durch_bevollmaechtigten`` (bool) und ``bevollmaechtigter_name``.
     """
     return render_to_string(MANDATSTEXT_TEMPLATE, _kontext_aus(quelle)).strip() + '\n'
 

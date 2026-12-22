@@ -1,5 +1,6 @@
 import logging
 import mimetypes
+from uuid import UUID
 
 from django.db.models import ProtectedError
 from rest_framework import viewsets, filters, status
@@ -35,6 +36,12 @@ class DokumentViewSet(viewsets.ModelViewSet):
         objekt_id = self.request.query_params.get('objekt')
         einheit_id = self.request.query_params.get('einheit')
         kategorie = self.request.query_params.get('kategorie')
+        person_id = self.request.query_params.get('person')
+        if person_id:
+            try:
+                qs = qs.fuer_person(UUID(person_id))
+            except ValueError:
+                qs = qs.none()
         if objekt_id:
             # fuer_objekt() akzeptiert auch eine reine PK (Django löst FK-Vergleiche
             # gegen einen Roh-Wert genauso auf wie gegen eine Modell-Instanz).

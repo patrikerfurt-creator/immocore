@@ -7,6 +7,7 @@ import { objekteApi } from '../../../api/objekte'
 import { Button } from '../../../components/ui/Button'
 import { Stepper, type StepperStep } from '../../../components/ui/Stepper'
 import { useObjektStore } from '../../../stores/objekt'
+import { ZustellungenUebersicht } from '../../../components/ZustellungenUebersicht'
 import type { Eingabefeld, Serienlauf, Vorlage, ZustellKanal } from '../../../types'
 import { eingabewerteAufbereiten } from '../editor/PdfVorschauPanel'
 import { ANLASS_LABEL, KANAL_LABEL, ZUSTELL_KANAL_LABEL } from '../konstanten'
@@ -381,6 +382,8 @@ function FreigabeSchritt({ lauf, laeuft, onFreigeben }: {
           )}
         </div>
       )}
+
+      {fertig && <ZustellungenUebersicht quelle={{ serienlauf: lauf.id }} />}
 
       {/* E-Post-Paket zum Download (ersetzt den Druckstapel für Serienbriefe) */}
       {fertig && (epostImPlan || !plan) && (

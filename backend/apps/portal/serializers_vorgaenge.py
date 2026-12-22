@@ -49,13 +49,28 @@ class PortalVorgangListSerializer(serializers.ModelSerializer):
     objekt_bezeichnung = serializers.CharField(source='objekt.bezeichnung', read_only=True, default=None)
     einheit_id = serializers.CharField(source='einheit.id', read_only=True, default=None)
     einheit_nr = serializers.CharField(source='einheit.einheit_nr', read_only=True, default=None)
+    # Nur gefüllt, wenn ``vorgang.person`` einer der vom Zugang vertretenen
+    # Eigentümer ist (Kontext ``vertretene``: {id-str: Name}) — sonst ``None``,
+    # damit keine Namen fremder Personen ins Portal gelangen.
+    eigentuemer_id = serializers.SerializerMethodField()
+    eigentuemer_name = serializers.SerializerMethodField()
+
+    def _vertretene(self):
+        return self.context.get('vertretene') or {}
+
+    def get_eigentuemer_id(self, obj):
+        kennung = str(obj.person_id) if obj.person_id else None
+        return kennung if kennung in self._vertretene() else None
+
+    def get_eigentuemer_name(self, obj):
+        return self._vertretene().get(str(obj.person_id)) if obj.person_id else None
 
     class Meta:
         model = Vorgang
         fields = [
             'id', 'nummer', 'typ', 'betreff', 'status', 'erstellt_am',
             'faellig_am', 'objekt_id', 'objekt_bezeichnung',
-            'einheit_id', 'einheit_nr',
+            'einheit_id', 'einheit_nr', 'eigentuemer_id', 'eigentuemer_name',
         ]
         read_only_fields = fields
 
@@ -93,3 +108,5 @@ class PortalVorgangCreateSerializer(serializers.Serializer):
     betreff = serializers.CharField(max_length=200)
     beschreibung = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     einheit_id = serializers.UUIDField()
+    # Nur für Bevollmächtigte mit mehreren Vertretenen an derselben Einheit nötig.
+    eigentuemer_id = serializers.UUIDField(required=False, allow_null=True)

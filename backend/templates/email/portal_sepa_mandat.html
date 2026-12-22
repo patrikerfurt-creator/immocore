@@ -10,7 +10,7 @@
   <p>{% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}</p>
   {% if person.briefanrede2 %}<p>{{ person.briefanrede2 }}</p>{% endif %}
 
-  <p>Sie haben im Eigentümer-Portal ein SEPA-Lastschriftmandat
+  <p>{% if durch_bevollmaechtigten %}Über Ihren Zugang zum Eigentümer-Portal wurde für {{ name }} ein SEPA-Lastschriftmandat{% else %}Sie haben im Eigentümer-Portal ein SEPA-Lastschriftmandat{% endif %}
      {% if aenderung %}geändert{% else %}erteilt{% endif %}
      (Mandatsreferenz <strong>{{ mandatsreferenz }}</strong>, Konto
      <strong>{{ iban_maskiert }}</strong>, gilt für: {{ geltungsbereich_text }}).</p>
@@ -32,7 +32,7 @@
 
   <p>Der Link ist <strong>{{ gueltig_stunden }} Stunden</strong> gültig und kann nur
      einmal verwendet werden. Auf der Seite sehen Sie den vollständigen Mandatstext und
-     bestätigen dort, dass Sie Inhaber des Kontos sind.</p>
+     bestätigen dort, dass Sie {% if durch_bevollmaechtigten %}Inhaber des Kontos oder vom Kontoinhaber zur Erteilung dieses Mandats bevollmächtigt sind{% else %}Inhaber des Kontos sind{% endif %}.</p>
 
   <h3>Mandatstext</h3>
   <div style="font-size:13px;border:1px solid #ddd;padding:12px;background:#fafafa;">

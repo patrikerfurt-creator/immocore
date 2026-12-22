@@ -105,7 +105,9 @@ def _portal_connection():
     )
 
 
-def _sende(betreff: str, vorlage: str, empfaenger: str, kontext: dict) -> None:
+def _sende(betreff: str, vorlage: str, empfaenger: str, kontext: dict,
+           anhaenge: list | None = None) -> None:
+    """``anhaenge``: Liste von ``(dateiname, bytes, mime_type)``."""
     _pruefe_versandfaehig()
     text_body = render_to_string(f'email/{vorlage}.txt', kontext)
     html_body = render_to_string(f'email/{vorlage}.html', kontext)
@@ -118,6 +120,8 @@ def _sende(betreff: str, vorlage: str, empfaenger: str, kontext: dict) -> None:
         connection=_portal_connection(),
     )
     mail.attach_alternative(html_body, 'text/html')
+    for name, inhalt, mime in (anhaenge or []):
+        mail.attach(name, inhalt, mime)
     mail.send()
 
 
@@ -166,8 +170,9 @@ def versende_email_bestaetigung(token: PortalToken) -> None:
 def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
     """Bestätigungslink für ein SEPA-Mandat.
 
-    Geht an ``pending.empfaenger_email`` (die EIGENE Adresse der Person, nicht
-    die eines Zustellungsbevollmächtigten — dieser ist nicht Kontoinhaber).
+    Geht an ``pending.empfaenger_email`` = Login-Adresse des handelnden Zugangs:
+    beim Eigentümer seine eigene, bei einem Zustellungsbevollmächtigten dessen
+    Adresse (Architektur 10.7). Kontoinhaber im Text bleibt der Eigentümer.
     Der Mandatstext steht vollständig in der Mail, identisch zur Bestätigungsseite.
     """
     _sende(
@@ -175,8 +180,9 @@ def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
         vorlage='portal_sepa_mandat',
         empfaenger=pending.empfaenger_email,
         kontext={
-            'person': pending.person,
+            'person': pending.zugang.person,  # Empfänger der Mail (Anrede)
             'name': pending.kontoinhaber_name,
+            'durch_bevollmaechtigten': pending.zugang.person_id != pending.person_id,
             'url': sepa_mandat_url(pending.token),
             'mandatstext': pending.mandatstext,
             'mandatsreferenz': pending.mandatsreferenz,
@@ -189,7 +195,8 @@ def versende_sepa_mandat_link(pending: PortalSepaMandatAenderung) -> None:
 
 
 def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> None:
-    """Bestätigung nach wirksamem Mandat (Nachweis für den Eigentümer)."""
+    """Bestätigung nach wirksamem Mandat (Nachweis für den Empfänger der Mail:
+    Eigentümer bzw. Bevollmächtigter; es gibt keine Info-Mail an den Eigentümer, F6 = Nein)."""
     aenderung = pending.aktion == PortalSepaMandatAenderung.AKTION_AENDERUNG
     _sende(
         betreff=(
@@ -199,8 +206,9 @@ def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> Non
         vorlage='portal_sepa_mandat_bestaetigt',
         empfaenger=pending.empfaenger_email,
         kontext={
-            'person': pending.person,
+            'person': pending.zugang.person,  # Empfänger der Mail (Anrede)
             'name': pending.kontoinhaber_name,
+            'durch_bevollmaechtigten': pending.zugang.person_id != pending.person_id,
             'mandatstext': pending.mandatstext,
             'mandatsreferenz': pending.mandatsreferenz,
             'iban_maskiert': maskiere_iban(pending.iban),
@@ -209,3 +217,69 @@ def versende_sepa_mandat_bestaetigung(pending: PortalSepaMandatAenderung) -> Non
             'aenderung': aenderung,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Portal-Postfach (Architektur 6, 10.5)
+# ---------------------------------------------------------------------------
+
+def portal_url() -> str:
+    return f'{settings.FRONTEND_BASE_URL.rstrip("/")}/portal/dokumente'
+
+
+def _zustellung_kontext(zustellung) -> dict:
+    """Kein Dokumentinhalt, nur Titel, Datum und Link. Der Empfänger der Mail ist der
+    Zusteller (``zugang.person``); bei einem Bevollmächtigten steht „für {Eigentümer}“."""
+    zusteller = zustellung.zugang.person
+    fuer = zustellung.person.name if zustellung.person_id != zusteller.pk else ''
+    return {
+        'person': zusteller,
+        'fuer_eigentuemer': fuer,
+        'titel': zustellung.titel,
+        'bereitgestellt_am': zustellung.bereitgestellt_am,
+        'link': portal_url(),
+    }
+
+
+def versende_neues_dokument(zustellung, mit_anhang: bool = False) -> None:
+    """Benachrichtigung über ein neues Dokument; bei Zusatzkopie ``email`` mit PDF-Anhang.
+
+    Fehler (auch ``VersandNichtKonfiguriert``) werden nicht gefangen: der Aufrufer
+    vermerkt sie an der Zustellung.
+    """
+    from . import zugang_service
+
+    anhaenge = None
+    if mit_anhang:
+        anhaenge = [_pdf_anhang(zustellung.dokument)]
+    kontext = _zustellung_kontext(zustellung)
+    kontext['mit_anhang'] = bool(mit_anhang)
+    _sende(
+        betreff=(f'Neues Dokument für {kontext["fuer_eigentuemer"]} im Eigentümer-Portal'
+                 if kontext['fuer_eigentuemer'] else 'Neues Dokument im Eigentümer-Portal'),
+        vorlage='portal_neues_dokument',
+        empfaenger=zugang_service.person_email(zustellung.zugang.person),
+        kontext=kontext,
+        anhaenge=anhaenge,
+    )
+
+
+def versende_erinnerung(zustellung) -> None:
+    from . import zugang_service
+
+    kontext = _zustellung_kontext(zustellung)
+    _sende(
+        betreff='Erinnerung: Dokument im Eigentümer-Portal',
+        vorlage='portal_erinnerung',
+        empfaenger=zugang_service.person_email(zustellung.zugang.person),
+        kontext=kontext,
+    )
+
+
+def _pdf_anhang(dokument) -> tuple:
+    from apps.dokumente.services.beleg_service import dokument_pfad
+
+    name = dokument.dateiname or 'dokument.pdf'
+    if not name.lower().endswith('.pdf'):
+        name += '.pdf'
+    return (name, dokument_pfad(dokument).read_bytes(), 'application/pdf')

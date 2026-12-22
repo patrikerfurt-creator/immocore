@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Erinnerung: Dokument im Eigentümer-Portal</title>
+</head>
+<body style="font-family:Arial,Helvetica,sans-serif;color:#222;line-height:1.5;">
+  <h2>Erinnerung: Dokument im Eigentümer-Portal</h2>
+
+  <p>{% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}</p>
+  {% if person.briefanrede2 %}<p>{{ person.briefanrede2 }}</p>{% endif %}
+
+  <p>wir möchten Sie daran erinnern, dass {% if fuer_eigentuemer %}für {{ fuer_eigentuemer }} {% endif %}im Eigentümer-Portal ein Dokument für Sie bereitliegt, das noch nicht geöffnet wurde:</p>
+
+  <p><strong>{{ titel }}</strong><br>
+     Bereitgestellt am: {{ bereitgestellt_am|date:"d.m.Y H:i" }} Uhr</p>
+
+  <p>Sie finden das Dokument nach der Anmeldung im Portal unter &bdquo;Dokumente&ldquo;:</p>
+
+  <p>
+    <a href="{{ link }}"
+       style="display:inline-block;padding:12px 20px;background:#1d4ed8;color:#fff;
+              text-decoration:none;border-radius:4px;font-weight:bold;">
+      Zum Portal
+    </a>
+  </p>
+
+  <p style="font-size:12px;color:#555;">
+    Aus Datenschutzgründen enthält diese E-Mail keinen Inhalt des Dokuments.
+  </p>
+
+  <p>Mit freundlichen Grüßen<br>
+     Demme Immobilien Verwaltung GmbH</p>
+</body>
+</html>

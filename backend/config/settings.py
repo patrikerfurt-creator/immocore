@@ -209,6 +209,22 @@ PORTAL_FROM_EMAIL = os.environ.get('PORTAL_FROM_EMAIL', 'noreply@immospace.cloud
 # (templates/email/sepa_mandat_text.txt).
 PORTAL_VERWALTER_NAME = os.environ.get('PORTAL_VERWALTER_NAME', 'Demme Immobilien Verwaltung GmbH')
 
+# Portal-Einwilligung und Portal-Zustellung (docs/ARCHITEKTUR_PORTAL_EINWILLIGUNG_ZUSTELLUNG.md).
+# Beide Schalter sind standardmäßig aus; Reihenfolge des Einschaltens: erst
+# EINWILLIGUNG (sperrt Bestandsnutzer bis zur Zustimmung), dann ZUSTELLUNG.
+PORTAL_EINWILLIGUNG_AKTIV = os.environ.get(
+    'PORTAL_EINWILLIGUNG_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+PORTAL_ZUSTELLUNG_AKTIV = os.environ.get(
+    'PORTAL_ZUSTELLUNG_AKTIV', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+PORTAL_ERINNERUNG_NACH_TAGEN = int(os.environ.get('PORTAL_ERINNERUNG_NACH_TAGEN', '3'))
+PORTAL_POST_SEITENPREIS_CENT = int(os.environ.get('PORTAL_POST_SEITENPREIS_CENT', '30'))
+# Einseitiger Druck beim E-Post-Dienst (Blatt = Seiten); True rechnet Seiten/2 aufgerundet.
+PORTAL_POST_DRUCK_DOPPELSEITIG = os.environ.get(
+    'PORTAL_POST_DRUCK_DOPPELSEITIG', 'False'
+).strip().lower() in ('1', 'true', 'yes', 'ja', 'on')
+
 # Modul Vorlagen & Korrespondenz, Anbindung Mahnwesen (Spec 9.1). Solange False,
 # verhält sich der Mahnlauf exakt wie bisher (keine Schreiben, keine Prüfung, kein
 # Kontoauszug). Erst bei True erzeugt `fuehre_mahnlauf_aus` je Mahnung ein
@@ -345,5 +361,11 @@ CELERY_BEAT_SCHEDULE = {
     'vorgaenge-pruefe-wiedervorlagen-taeglich-06uhr': {
         'task': 'vorgaenge.pruefe_wiedervorlagen',
         'schedule': crontab(hour=6, minute=0),
+    },
+    # Portal-Postfach: eine Erinnerung je ungeöffnetem Dokument nach
+    # PORTAL_ERINNERUNG_NACH_TAGEN; No-op ohne passende Zustellungen.
+    'portal-erinnerung-taeglich-08uhr': {
+        'task': 'portal.erinnere_ungeoeffnete',
+        'schedule': crontab(hour=8, minute=0),
     },
 }

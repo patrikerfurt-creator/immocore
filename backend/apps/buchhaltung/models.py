@@ -1808,6 +1808,7 @@ class FrontofficeAufgabe(models.Model):
         ('schreiben_zur_pruefung',             'Schreiben zur Prüfung'),
         ('schreiben_nicht_erzeugbar',          'Schreiben nicht erzeugbar'),
         ('epostbox_problem',                   'epostbox-Postversand: Problem'),
+        ('portal_zustellung',                  'Portal-Zustellung: Problem'),
     ]
     STATUS_CHOICES = [
         ('offen',          'Offen'),

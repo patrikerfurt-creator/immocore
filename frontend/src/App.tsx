@@ -44,6 +44,8 @@ import { BriefbogenVerwaltung } from './pages/korrespondenz/BriefbogenVerwaltung
 import { PostausgangPage } from './pages/korrespondenz/schreiben/PostausgangPage'
 import { SchreibenPruefungPage } from './pages/korrespondenz/schreiben/SchreibenPruefungPage'
 import { DruckstapelPage } from './pages/korrespondenz/schreiben/DruckstapelPage'
+import { PostkopienEinzelschreibenPage } from './pages/korrespondenz/PostkopienEinzelschreibenPage'
+import { WerbeEinwilligungenPage } from './pages/korrespondenz/WerbeEinwilligungenPage'
 import { SerienbriefAssistentPage } from './pages/korrespondenz/serienbrief/SerienbriefAssistentPage'
 import Hausakte from './pages/dokumente/Hausakte'
 import Wohnungsakte from './pages/dokumente/Wohnungsakte'
@@ -82,8 +84,11 @@ import { PortalLogin } from './pages/portal/PortalLogin'
 import { PortalAnmelden } from './pages/portal/PortalAnmelden'
 import { PortalEmailBestaetigen } from './pages/portal/PortalEmailBestaetigen'
 import { PortalSepaMandatBestaetigen } from './pages/portal/PortalSepaMandatBestaetigen'
+import { PortalWillkommen } from './pages/portal/PortalWillkommen'
 import { MeineEinheiten } from './pages/portal/MeineEinheiten'
 import { MeineDaten } from './pages/portal/MeineDaten'
+import { PortalDokumenteSeite } from './pages/portal/DokumenteListe'
+import { PortoStaffelPage } from './pages/stammdaten/PortoStaffelPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -108,10 +113,12 @@ export default function App() {
           <Route path="/portal/anmelden/:token" element={<PortalAnmelden />} />
           <Route path="/portal/email-bestaetigen/:token" element={<PortalEmailBestaetigen />} />
           <Route path="/portal/sepa-mandat/bestaetigen/:token" element={<PortalSepaMandatBestaetigen />} />
+          <Route path="/portal/willkommen" element={<PortalWillkommen />} />
           <Route path="/portal" element={<PortalLayout />}>
             <Route index element={<Navigate to="/portal/einheiten" replace />} />
             <Route path="einheiten" element={<MeineEinheiten />} />
             <Route path="daten" element={<MeineDaten />} />
+            <Route path="dokumente" element={<PortalDokumenteSeite />} />
           </Route>
 
           <Route
@@ -133,6 +140,7 @@ export default function App() {
             <Route path="stammdaten/abrechnungsarten" element={<AbrechnungsartenPage />} />
             <Route path="stammdaten/verteilerschluessel" element={<VerteilerschluesselPage />} />
             <Route path="stammdaten/kontenplan" element={<KontenplanPage />} />
+            <Route path="stammdaten/porto-staffel" element={<PortoStaffelPage />} />
             <Route path="kataloge/versammlungsorte" element={<VersammlungsortePage />} />
             <Route path="buchhaltung" element={<Buchungsjournal />} />
             <Route path="buchhaltung/bankimport" element={<BankImport />} />
@@ -171,6 +179,8 @@ export default function App() {
             <Route path="korrespondenz/postausgang" element={<PostausgangPage />} />
             <Route path="korrespondenz/postausgang/:id" element={<SchreibenPruefungPage />} />
             <Route path="korrespondenz/druckstapel" element={<DruckstapelPage />} />
+            <Route path="korrespondenz/postkopien" element={<PostkopienEinzelschreibenPage />} />
+            <Route path="korrespondenz/werbe-einwilligungen" element={<WerbeEinwilligungenPage />} />
             <Route path="korrespondenz/serienbrief" element={<SerienbriefAssistentPage />} />
             <Route path="handwerker/auftraege" element={<HandwerkerauftraegeListe />} />
             <Route path="handwerker/auftraege/:id" element={<HandwerkerauftragDetail />} />

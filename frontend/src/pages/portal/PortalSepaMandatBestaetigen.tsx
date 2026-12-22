@@ -106,6 +106,11 @@ export function PortalSepaMandatBestaetigen() {
           <div className="flex flex-col gap-4">
             <h1 className="text-2xl font-bold text-portal-brand">{titelFuerAktion(vorschau.aktion)}</h1>
 
+            {vorschau.durch_bevollmaechtigten && (
+              <p role="note" className="text-sm bg-portal-brand-soft border border-portal-line rounded p-3">
+                Erteilt durch {vorschau.bevollmaechtigter_name} als Bevollmächtigter für {vorschau.kontoinhaber_name}.
+              </p>
+            )}
             <p className="text-sm font-medium">{vorschau.geltungsbereich_text}</p>
             <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="text-portal-soft">Kontoinhaber</dt>

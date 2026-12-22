@@ -362,7 +362,7 @@ class SepaAnfordernTest(SepaTestBasis):
         self.assertEqual(antrag.anforderung_user_agent, 'TestBrowser/1.0')
         self.assertEqual(antrag.portal_session_id, self.session.id)
         self.assertEqual(antrag.token.token, token)
-        self.assertEqual(antrag.mandatstext_version, 'SEPA-CORE-PORTAL-1')
+        self.assertEqual(antrag.mandatstext_version, 'SEPA-CORE-PORTAL-2')
         self.assertEqual(
             antrag.mandatstext_sha256,
             hashlib.sha256(antrag.mandatstext.encode('utf-8')).hexdigest(),

@@ -69,18 +69,35 @@ def aktive_evs(person: Person):
     )
 
 
-def meine_einheiten(person: Person) -> list[dict]:
+def vertretene_mit_aktivem_ev(personen: list[Person], einheit_id) -> list[Person]:
+    """Die Personen aus ``personen``, die aktuell Eigentümer der Einheit sind."""
+    return [p for p in personen if aktive_evs(p).filter(einheit_id=einheit_id).exists()]
+
+
+def meine_einheiten(personen: list[Person]) -> list[dict]:
     """WEG-Karten mit ihren Einheiten (Mockup-Struktur, Spec Kap. 6.1).
 
-    Nur AKTUELLE Eigentumsverhältnisse: ``ende`` leer oder in der Zukunft.
-    Ein Voreigentümer soll nach dem Verkauf keine Einheitsdaten mehr sehen.
+    ``personen``: die Eigentümer, für die der Zugang handelt (bei Typ 100 die
+    Person selbst, bei einem Bevollmächtigten die gewählten Vertretenen).
+    Nur AKTUELLE Eigentumsverhältnisse (``aktive_evs`` je Person): ein
+    Voreigentümer soll nach dem Verkauf keine Einheitsdaten mehr sehen.
+
+    Jede Einheit trägt ``eigentuemer`` = ``[{id, name}]`` der betroffenen
+    Personen. Sind Miteigentümer beide vertreten, steht die Einheit nur einmal
+    in der Liste.
     """
-    verhaeltnisse = aktive_evs(person)
+    verhaeltnisse = []
+    for person in personen:
+        verhaeltnisse.extend(aktive_evs(person))
+    verhaeltnisse.sort(key=lambda ev: (
+        ev.einheit.objekt.bezeichnung, ev.einheit.einheit_nr, ev.person.name,
+    ))
 
     objekt_ids = {ev.einheit.objekt_id for ev in verhaeltnisse}
     mea = _mea_werte(list(objekt_ids))
 
     karten: dict = {}
+    einheiten_je_id: dict = {}
     for ev in verhaeltnisse:
         einheit = ev.einheit
         objekt = einheit.objekt
@@ -93,7 +110,13 @@ def meine_einheiten(person: Person) -> list[dict]:
             'ort': objekt.ort,
             'einheiten': [],
         })
-        karte['einheiten'].append({
+        eigentuemer = {'id': str(ev.person_id), 'name': ev.person.name}
+        vorhanden = einheiten_je_id.get(einheit.id)
+        if vorhanden is not None:
+            if eigentuemer not in vorhanden['eigentuemer']:
+                vorhanden['eigentuemer'].append(eigentuemer)
+            continue
+        eintrag = {
             'einheit_id': str(einheit.id),
             'einheit_nr': einheit.einheit_nr,
             'lage': einheit.lage,
@@ -101,6 +124,9 @@ def meine_einheiten(person: Person) -> list[dict]:
             'miteigentumsanteil': mea.get(einheit.id),
             'eigentum_seit': ev.beginn,
             'eigentum_bis': ev.ende,
-        })
+            'eigentuemer': [eigentuemer],
+        }
+        einheiten_je_id[einheit.id] = eintrag
+        karte['einheiten'].append(eintrag)
 
     return list(karten.values())
