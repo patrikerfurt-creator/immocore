@@ -23,6 +23,13 @@ from .views_einwilligung import (
     ZustellungWiderrufenView,
 )
 from .views_postfach import PortalDokumentDateiView, PortalDokumenteView
+from .views_listen_verwaltung import (
+    PostkopienCsvView,
+    PostkopienListeView,
+    WerbeExportCsvView,
+    WerbeExportListeView,
+    WerbeGesamtlisteView,
+)
 from .views_postfach_verwaltung import PortalZustellungViewSet, PortoStaffelViewSet
 from .views_konto import PortalFaelligkeitenView, PortalSaldoView
 from .views_verwaltung import PortalZugangViewSet
@@ -47,6 +54,16 @@ router.register(
 )
 
 urlpatterns = router.urls + [
+    path('portal-verwaltung/postkopien/', PostkopienListeView.as_view(),
+         name='portal-postkopien'),
+    path('portal-verwaltung/postkopien/csv/', PostkopienCsvView.as_view(),
+         name='portal-postkopien-csv'),
+    path('portal-verwaltung/werbe-export/', WerbeExportListeView.as_view(),
+         name='portal-werbe-export'),
+    path('portal-verwaltung/werbe-export/gesamtliste/', WerbeGesamtlisteView.as_view(),
+         name='portal-werbe-gesamtliste'),
+    path('portal-verwaltung/werbe-export/<uuid:export_id>/csv/', WerbeExportCsvView.as_view(),
+         name='portal-werbe-export-csv'),
     path('portal/auth/magic-link/request/', MagicLinkAnfordernView.as_view(),
          name='portal-magic-link-request'),
     path('portal/auth/magic-link/verify/', MagicLinkEinloesenView.as_view(),

@@ -682,3 +682,47 @@ class PortalDokumentAbruf(models.Model):
 
     def __str__(self):
         return f'{self.zustellung_id}: {self.art} {self.zeitpunkt:%d.%m.%Y %H:%M}'
+
+
+class WerbeExport(models.Model):
+    """Protokoll eines Werbe-Exports (nur anhängen, Architektur 1.5).
+
+    ``einwilligungen`` hält genau die Zeilen, die in diesem Export standen
+    (Erteilungen = neu, Widerrufe). Sie werden einmalig in
+    ``werbe_export_service.erstelle_export`` gesetzt; daraus lässt sich die CSV
+    jederzeit unverändert neu erzeugen.
+    """
+
+    FIRMA_MAURER = 'maurer'
+    FIRMA_DEMME = 'demme'
+    FIRMA_CHOICES = [(FIRMA_MAURER, 'Maurer Immobilien Service'),
+                     (FIRMA_DEMME, 'Demme Immobilien Verwaltung')]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    zeitpunkt = models.DateTimeField(default=timezone.now, db_index=True)
+    erstellt_von = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+',
+    )
+    firma = models.CharField(max_length=10, choices=FIRMA_CHOICES)
+    anzahl_neu = models.PositiveIntegerField(default=0)
+    anzahl_widerrufen = models.PositiveIntegerField(default=0)
+    einwilligungen = models.ManyToManyField(
+        PortalEinwilligung, related_name='werbe_exporte', blank=True,
+    )
+
+    class Meta:
+        verbose_name = 'Werbe-Export'
+        verbose_name_plural = 'Werbe-Exporte'
+        ordering = ['-zeitpunkt']
+        indexes = [models.Index(fields=['firma', '-zeitpunkt'])]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise EinwilligungUnveraenderlich('Ein Werbe-Export darf nicht geändert werden.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise EinwilligungUnveraenderlich('Ein Werbe-Export darf nicht gelöscht werden.')
+
+    def __str__(self):
+        return f'Werbe-Export {self.firma} {self.zeitpunkt:%d.%m.%Y %H:%M}'

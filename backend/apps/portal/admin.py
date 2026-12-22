@@ -9,6 +9,7 @@ from .models import (
     PortalToken,
     PortalZugang,
     PortalZustellung,
+    WerbeExport,
     PortoStaffel,
 )
 
@@ -139,3 +140,9 @@ class PortalDokumentAbrufAdmin(NurLesenAdmin):
 class PortoStaffelAdmin(NurLesenAdmin):
     list_display = ('gueltig_ab', 'bis_blatt', 'bezeichnung', 'preis_cent')
     list_filter = ('gueltig_ab',)
+
+
+@admin.register(WerbeExport)
+class WerbeExportAdmin(NurLesenAdmin):
+    list_display = ('zeitpunkt', 'firma', 'anzahl_neu', 'anzahl_widerrufen', 'erstellt_von')
+    list_filter = ('firma',)
