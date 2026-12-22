@@ -64,8 +64,6 @@ class DokumentViewSet(viewsets.ModelViewSet):
             jahr = int(p['jahr'])
             qs = qs.filter(Q(dokument_datum__year=jahr)
                            | Q(dokument_datum__isnull=True, hochgeladen_am__year=jahr))
-        if p.get('person'):
-            qs = qs.fuer_person(p['person'])
         if p.get('vorgang'):
             qs = qs.filter(vorgang=p['vorgang'])
         return qs
