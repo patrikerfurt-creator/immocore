@@ -7,6 +7,11 @@ Kapazitätsbasierte Regel je Empfänger (angewandt auf ``person.zustell_adressat
 2. E-Mail-Adresse vorhanden → ``email``  (Versand per Mail mit PDF-Anhang)
 3. sonst                    → ``epost``  (personalisierte PDF als Brief in den E-Post-Ordner)
 
+Mit eingeschalteter Portal-Zustellung (``PORTAL_ZUSTELLUNG_AKTIV``) gilt statt des alten
+Portal-Zugangs ``zustellweg_service.portal_moeglich`` (Zustimmung, aktiver Zugang), das
+Schreiben kommt ins Portal-Postfach (``portal_anbindung_service``) und eine Postkopie
+geht bei Bedarf über E-Post.
+
 Eine hinterlegte E-Mail-Adresse genügt für den Mailversand - die Zustimmung zur
 elektronischen Zustellung wird dann vorausgesetzt. Wer keine Adresse hat, bekommt einen
 Brief (E-Post). Die Verwaltung kann den Vorschlag je Empfänger überschreiben.
@@ -24,13 +29,17 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.utils import timezone
 
 from apps.korrespondenz.models import SchreibenVersandprotokoll
+from apps.portal.models import PortalZustellung
+from apps.portal.services import zustellweg_service
+from apps.portal.services.postfach_service import PostfachFehler
 
-from . import epost_service, kanal_service, schreiben_service
+from . import epost_service, kanal_service, portal_anbindung_service, schreiben_service
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +60,14 @@ class ZustellErgebnis:
 # --------------------------------------------------------------------------
 
 def _hat_portalzugang(person) -> bool:
-    """Aktiver Portal-Zugang der Person (``PortalZugang.status == 'aktiv'``)."""
+    """Aktiver Portal-Zugang der Person (``PortalZugang.status == 'aktiv'``).
+
+    Nur Eigentümer (Typ 100) zählen: ein eingeladener Zustellungsbevollmächtigter
+    (Typ 500) soll bei ausgeschaltetem Zustell-Schalter nicht in die alte
+    Portal-Übergangsablage geroutet werden (Architektur 10.5).
+    """
+    if getattr(person, 'person_typ', None) != '100':
+        return False
     try:
         zugang = person.portal_zugang
     except ObjectDoesNotExist:
@@ -66,11 +82,22 @@ def automatischer_kanal(person) -> str:
     ohne Adresse geht das Schreiben als Brief (E-Post).
     """
     zusteller = person.zustell_adressat()
-    if _hat_portalzugang(zusteller):
+    if _portal_zulaessig(zusteller):
         return PORTAL
-    if kanal_service.erste_email(zusteller):
-        return EMAIL
-    return EPOST
+    return _kanal_ohne_portal(zusteller)
+
+
+def _portal_zulaessig(zusteller) -> bool:
+    """Schalter an: Zustimmung, Zugang und Login-Adresse müssen passen (``portal_moeglich``);
+    Schalter aus: unverändert der alte Portal-Zugang."""
+    if settings.PORTAL_ZUSTELLUNG_AKTIV:
+        return zustellweg_service.portal_moeglich(zusteller)
+    return _hat_portalzugang(zusteller)
+
+
+def _kanal_ohne_portal(zusteller) -> str:
+    """Mail, wenn eine Adresse vorliegt, sonst E-Post."""
+    return EMAIL if kanal_service.erste_email(zusteller) else EPOST
 
 
 def _empfaenger_nachweis(schreiben, kanal: str) -> str:
@@ -186,12 +213,47 @@ def _zustelle_epost(schreiben, user) -> ZustellErgebnis:
     return ZustellErgebnis(schreiben, EPOST, 'erfolgreich', f'E-Post: {pfad.name}')
 
 
+def _zustelle_portal_postfach(schreiben, user) -> ZustellErgebnis:
+    """Portal-Postfach (Schalter an): Dokument bereitstellen, Benachrichtigung läuft über den
+    Portal-Mailservice (keine Mail-Brücke). Postkopie bei Kopie ``post`` über E-Post.
+
+    Lässt sich das Dokument nicht bereitstellen, geht das Schreiben auf dem bisherigen Weg
+    (Mail/E-Post) raus; der Lauf bricht nicht ab.
+    """
+    try:
+        zustellung, _ = portal_anbindung_service.stelle_bereit_und_protokolliere(
+            schreiben, user, quelle=PortalZustellung.QUELLE_SERIENLAUF)
+    except PostfachFehler as exc:
+        return _rueckfall_ohne_portal(schreiben, user, str(exc))
+    schreiben_service._uebergang(schreiben, 'versendet', versendet_am=timezone.now(), fehler='')
+    hinweis = 'Im Portal-Postfach bereitgestellt.'
+    if zustellung.kopie_status == PortalZustellung.KOPIE_ERLEDIGT:
+        hinweis += ' Postkopie über E-Post abgelegt.'
+    elif zustellung.kopie_status == PortalZustellung.KOPIE_FEHLGESCHLAGEN:
+        hinweis += f' Postkopie nicht abgelegt: {zustellung.kopie_fehler}'
+    return ZustellErgebnis(schreiben, PORTAL, 'abgelegt', hinweis)
+
+
+def _rueckfall_ohne_portal(schreiben, user, grund: str) -> ZustellErgebnis:
+    """Portal nicht möglich: bisheriger Weg (E-Mail, sonst E-Post) mit Hinweis."""
+    kanal = _kanal_ohne_portal(schreiben.empfaenger.zustell_adressat())
+    logger.warning('Serienlauf: Schreiben %s nicht im Portal bereitstellbar (%s) - Rückfall auf %s.',
+                   schreiben.nummer, grund, kanal)
+    schreiben.kanal = kanal
+    schreiben.save(update_fields=['kanal'])
+    ergebnis = _zustelle_email(schreiben, user) if kanal == EMAIL else _zustelle_epost(schreiben, user)
+    ergebnis.hinweis = f'Portal nicht möglich ({grund}) - zugestellt per {kanal}. {ergebnis.hinweis}'.strip()
+    return ergebnis
+
+
 def _zustelle_portal(schreiben, user) -> ZustellErgebnis:
     """Interim: Das revisionssichere Dokument liegt bereits in der Eigentümerakte
     (Personenbezug beim Freigeben). Es wird als ``abgelegt`` protokolliert; sobald die
     Portal-Dokumentenansicht existiert, wird es dort sichtbar. Falls eine E-Mail
     vorliegt, geht es als Brücke zusätzlich per Mail raus (best effort).
     """
+    if settings.PORTAL_ZUSTELLUNG_AKTIV:
+        return _zustelle_portal_postfach(schreiben, user)
     hinweis = 'Im Portal (Eigentümerakte) abgelegt.'
     if kanal_service.erste_email(schreiben.empfaenger.zustell_adressat()):
         message_id, fehler = schreiben_service._sende_mail(schreiben)
@@ -226,11 +288,29 @@ def zustelle(schreiben, user=None, *, kanal: str = None) -> ZustellErgebnis:
         _protokoll(schreiben, kanal or EPOST, 'fehlgeschlagen', user, fehlertext=fehler)
         return ZustellErgebnis(schreiben, kanal or EPOST, 'fehlgeschlagen', fehler)
     kanal = kanal or automatischer_kanal(schreiben.empfaenger)
+    vorab = ''
+    if kanal == PORTAL and settings.PORTAL_ZUSTELLUNG_AKTIV:
+        kanal, vorab = _pruefe_portal_override(schreiben, kanal)
     if schreiben.kanal != kanal:
         schreiben.kanal = kanal
         schreiben.save(update_fields=['kanal'])
     if kanal == EMAIL:
-        return _zustelle_email(schreiben, user)
-    if kanal == EPOST:
-        return _zustelle_epost(schreiben, user)
-    return _zustelle_portal(schreiben, user)
+        ergebnis = _zustelle_email(schreiben, user)
+    elif kanal == EPOST:
+        ergebnis = _zustelle_epost(schreiben, user)
+    else:
+        ergebnis = _zustelle_portal(schreiben, user)
+    if vorab:
+        ergebnis.hinweis = f'{vorab} {ergebnis.hinweis}'.strip()
+    return ergebnis
+
+
+def _pruefe_portal_override(schreiben, kanal: str) -> tuple:
+    """``(kanal, hinweis)``: Portal nur, wenn es für den Zusteller möglich ist, sonst
+    Rückfall auf den automatischen Kanal ohne Portal."""
+    zusteller = schreiben.empfaenger.zustell_adressat()
+    grund = zustellweg_service.ablehnungsgrund(zusteller)
+    if grund is None:
+        return kanal, ''
+    ersatz = _kanal_ohne_portal(zusteller)
+    return ersatz, f'Portal nicht möglich ({grund}) - zugestellt per {ersatz}.'

@@ -20,7 +20,10 @@ export function PortalAnmelden() {
     bereitsGesendet.current = true
 
     tokenEinloesen(token)
-      .then(() => navigate('/portal/einheiten', { replace: true }))
+      .then((ergebnis) => navigate(
+        ergebnis.einwilligung_erforderlich ? '/portal/willkommen' : '/portal/einheiten',
+        { replace: true },
+      ))
       .catch(() => setFehler(
         'Dieser Link ist ungültig oder abgelaufen. Fordern Sie bitte einen neuen Anmeldelink an.',
       ))

@@ -13,6 +13,7 @@ import {
 import { apiFehler } from '../../api/fehler'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
+import { usePortalKontext } from './PortalKontextContext'
 
 /**
  * Vorgänge-Reiter im Eigentümer-Portal (Spec 1, Kap. 8.2).
@@ -59,8 +60,9 @@ function anlegenFehlertext(fehler: unknown): string {
 }
 
 function VorgangListe({
-  vorgaenge, onOeffnen, onNeu, neuVerfuegbar,
+  vorgaenge, onOeffnen, onNeu, neuVerfuegbar, mitEigentuemer,
 }: {
+  mitEigentuemer: boolean
   vorgaenge: PortalVorgang[]
   onOeffnen: (id: string) => void
   onNeu: () => void
@@ -93,6 +95,7 @@ function VorgangListe({
               <div className="flex items-center justify-between gap-3 text-[11.5px] text-portal-soft">
                 <span>
                   {v.nummer}
+                  {mitEigentuemer && v.eigentuemer_name ? ` · ${v.eigentuemer_name}` : ''}
                   {!v.einheit_id && v.objekt_bezeichnung ? ` · WEG-weit (${v.objekt_bezeichnung})` : ''}
                 </span>
                 <span>{formatDatum(v.erstellt_am)}</span>
@@ -131,7 +134,7 @@ function PortalBubble({ eigen, text, label, datum }: {
   )
 }
 
-function VorgangDetailAnsicht({ vorgang, onZurueck }: { vorgang: PortalVorgangDetail; onZurueck: () => void }) {
+function VorgangDetailAnsicht({ vorgang, onZurueck, mitEigentuemer }: { vorgang: PortalVorgangDetail; onZurueck: () => void; mitEigentuemer: boolean }) {
   const queryClient = useQueryClient()
   const [antwortText, setAntwortText] = useState('')
   const [fehler, setFehler] = useState('')
@@ -161,7 +164,9 @@ function VorgangDetailAnsicht({ vorgang, onZurueck }: { vorgang: PortalVorgangDe
           <div>
             <h3 className="text-base font-semibold text-portal-ink">{vorgang.betreff}</h3>
             <p className="text-[11.5px] text-portal-soft mt-0.5">
-              {vorgang.nummer} · erstellt am {formatDatum(vorgang.erstellt_am)}
+              {vorgang.nummer}
+              {mitEigentuemer && vorgang.eigentuemer_name ? ` · ${vorgang.eigentuemer_name}` : ''}
+              {' '}· erstellt am {formatDatum(vorgang.erstellt_am)}
               {!vorgang.einheit_id && vorgang.objekt_bezeichnung ? ` · WEG-weit (${vorgang.objekt_bezeichnung})` : ''}
             </p>
           </div>
@@ -221,14 +226,20 @@ function VorgangDetailAnsicht({ vorgang, onZurueck }: { vorgang: PortalVorgangDe
 }
 
 function NeuerVorgangFormular({
-  einheitId, onAbbrechen, onAngelegt,
+  einheitId, eigentuemer, onAbbrechen, onAngelegt,
 }: {
   einheitId: string
+  eigentuemer?: { id: string; name: string }[]
   onAbbrechen: () => void
   onAngelegt: (id: string) => void
 }) {
   const queryClient = useQueryClient()
+  const { eigentuemerId: filterId, istBevollmaechtigter } = usePortalKontext()
   const typenQuery = useQuery({ queryKey: ['portal', 'vorgang-typen'], queryFn: vorgangTypen })
+  // Bei mehreren Vertretenen an der Einheit muss der Eigentümer gewählt werden;
+  // ist im Kopf schon einer gewählt, gilt dieser.
+  const waehlbar = istBevollmaechtigter && !filterId && (eigentuemer?.length ?? 0) > 1
+  const [gewaehlterEigentuemer, setGewaehlterEigentuemer] = useState('')
   const [typId, setTypId] = useState('')
   const [betreff, setBetreff] = useState('')
   const [beschreibung, setBeschreibung] = useState('')
@@ -252,6 +263,9 @@ function NeuerVorgangFormular({
       betreff,
       beschreibung: beschreibung || undefined,
       einheit_id: einheitId,
+      ...(istBevollmaechtigter && (filterId || gewaehlterEigentuemer)
+        ? { eigentuemer_id: filterId ?? gewaehlterEigentuemer }
+        : {}),
     })
   }
 
@@ -281,6 +295,22 @@ function NeuerVorgangFormular({
             </select>
           </div>
 
+          {waehlbar && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="vorgang-eigentuemer" className="text-sm font-medium text-portal-ink">Eigentümer</label>
+              <select
+                id="vorgang-eigentuemer"
+                value={gewaehlterEigentuemer}
+                onChange={e => setGewaehlterEigentuemer(e.target.value)}
+                required
+                className="rounded border px-3 py-2 text-sm outline-none transition border-portal-line focus:border-portal-brand focus:ring-1 focus:ring-portal-brand"
+              >
+                <option value="" disabled>Bitte wählen…</option>
+                {eigentuemer?.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </div>
+          )}
+
           <Input
             label="Betreff"
             value={betreff}
@@ -301,7 +331,7 @@ function NeuerVorgangFormular({
           {fehler && <p className="text-sm text-portal-debit">{fehler}</p>}
 
           <div className="flex gap-2">
-            <Button type="submit" variant="portal" disabled={mutation.isPending || !typId || !betreff}>
+            <Button type="submit" variant="portal" disabled={mutation.isPending || !typId || !betreff || (waehlbar && !gewaehlterEigentuemer)}>
               {mutation.isPending ? 'Wird gesendet…' : 'Vorgang anlegen'}
             </Button>
             <Button type="button" variant="portal-secondary" onClick={onAbbrechen} disabled={mutation.isPending}>
@@ -314,11 +344,20 @@ function NeuerVorgangFormular({
   )
 }
 
-export function VorgaengeReiter({ einheitId, objektId }: { einheitId: string; objektId: string }) {
+export function VorgaengeReiter({
+  einheitId, objektId, eigentuemer,
+}: {
+  einheitId: string
+  objektId: string
+  eigentuemer?: { id: string; name: string }[]
+}) {
+  const { eigentuemerId, istBevollmaechtigter } = usePortalKontext()
   const [ansicht, setAnsicht] = useState<'liste' | 'neu'>('liste')
   const [geoeffneterId, setGeoeffneterId] = useState<string | null>(null)
 
-  const listeQuery = useQuery({ queryKey: ['portal', 'vorgaenge'], queryFn: meineVorgaenge })
+  const listeQuery = useQuery({
+    queryKey: ['portal', 'vorgaenge', eigentuemerId], queryFn: () => meineVorgaenge(eigentuemerId),
+  })
   const typenQuery = useQuery({ queryKey: ['portal', 'vorgang-typen'], queryFn: vorgangTypen })
 
   const detailQuery = useQuery({
@@ -342,7 +381,11 @@ export function VorgaengeReiter({ einheitId, objektId }: { einheitId: string; ob
       return <p className="mt-4 text-sm text-portal-debit">Der Vorgang konnte nicht geladen werden.</p>
     }
     return (
-      <VorgangDetailAnsicht vorgang={detailQuery.data} onZurueck={() => setGeoeffneterId(null)} />
+      <VorgangDetailAnsicht
+        vorgang={detailQuery.data}
+        mitEigentuemer={istBevollmaechtigter}
+        onZurueck={() => setGeoeffneterId(null)}
+      />
     )
   }
 
@@ -350,6 +393,7 @@ export function VorgaengeReiter({ einheitId, objektId }: { einheitId: string; ob
     return (
       <NeuerVorgangFormular
         einheitId={einheitId}
+        eigentuemer={eigentuemer}
         onAbbrechen={() => setAnsicht('liste')}
         onAngelegt={(id) => {
           setAnsicht('liste')
@@ -372,6 +416,7 @@ export function VorgaengeReiter({ einheitId, objektId }: { einheitId: string; ob
       onOeffnen={setGeoeffneterId}
       onNeu={() => setAnsicht('neu')}
       neuVerfuegbar={(typenQuery.data?.length ?? 0) > 0}
+      mitEigentuemer={istBevollmaechtigter}
     />
   )
 }

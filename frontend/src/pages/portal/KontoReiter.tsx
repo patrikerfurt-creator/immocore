@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { usePortalKontext } from './PortalKontextContext'
 import { meinSaldo, meineFaelligkeiten, PortalFaelligkeit, PortalSaldo } from '../../api/portal'
 
 /**
@@ -37,13 +38,16 @@ function formatPeriode(periode: string): string {
   return datum.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })
 }
 
-function SaldoKarte({ saldo }: { saldo: PortalSaldo }) {
+function SaldoKarte({ saldo, mitEigentuemer }: { saldo: PortalSaldo; mitEigentuemer: boolean }) {
   const [aufschluesselungOffen, setAufschluesselungOffen] = useState(false)
   const istGuthaben = Number(saldo.gesamtsaldo) >= 0
 
   return (
     <div className="bg-white border border-portal-line rounded-[10px] px-5 py-4">
-      <div className="text-xs text-portal-soft mb-1">Personenkonto {saldo.kontonummer}</div>
+      <div className="text-xs text-portal-soft mb-1">
+        Personenkonto {saldo.kontonummer}
+        {mitEigentuemer && saldo.eigentuemer_name ? ` — ${saldo.eigentuemer_name}` : ''}
+      </div>
       <div className={`text-2xl font-semibold ${istGuthaben ? 'text-portal-credit' : 'text-portal-debit'}`}>
         {formatGeld(saldo.gesamtsaldo)}
       </div>
@@ -78,7 +82,7 @@ function SaldoKarte({ saldo }: { saldo: PortalSaldo }) {
   )
 }
 
-function FaelligkeitenListe({ faelligkeiten }: { faelligkeiten: PortalFaelligkeit[] }) {
+function FaelligkeitenListe({ faelligkeiten, mitEigentuemer }: { faelligkeiten: PortalFaelligkeit[]; mitEigentuemer: boolean }) {
   if (!faelligkeiten.length) {
     return (
       <p className="mt-3 px-4 py-3 text-[13.5px] text-portal-soft bg-white border border-dashed border-portal-line rounded-[10px]">
@@ -96,6 +100,7 @@ function FaelligkeitenListe({ faelligkeiten }: { faelligkeiten: PortalFaelligkei
           <div>
             <div className="text-[13.5px] font-medium text-portal-ink">{f.bezeichnung}</div>
             <div className="text-[11.5px] text-portal-soft">
+              {mitEigentuemer && f.eigentuemer_name ? `${f.eigentuemer_name} · ` : ''}
               {formatPeriode(f.periode)} · fällig am {formatDatum(f.faellig_am)}
               {f.ueberfaellig && <span className="ml-1.5 text-portal-debit">· überfällig</span>}
             </div>
@@ -110,8 +115,13 @@ function FaelligkeitenListe({ faelligkeiten }: { faelligkeiten: PortalFaelligkei
 }
 
 export function KontoReiter({ einheitId }: { einheitId: string }) {
-  const saldoQuery = useQuery({ queryKey: ['portal', 'saldo'], queryFn: meinSaldo })
-  const faelligkeitenQuery = useQuery({ queryKey: ['portal', 'faelligkeiten'], queryFn: meineFaelligkeiten })
+  const { eigentuemerId, istBevollmaechtigter } = usePortalKontext()
+  const saldoQuery = useQuery({
+    queryKey: ['portal', 'saldo', eigentuemerId], queryFn: () => meinSaldo(eigentuemerId),
+  })
+  const faelligkeitenQuery = useQuery({
+    queryKey: ['portal', 'faelligkeiten', eigentuemerId], queryFn: () => meineFaelligkeiten(eigentuemerId),
+  })
 
   if (saldoQuery.isLoading || faelligkeitenQuery.isLoading) {
     return <p className="mt-4 text-sm text-portal-soft">Wird geladen…</p>
@@ -120,13 +130,18 @@ export function KontoReiter({ einheitId }: { einheitId: string }) {
     return <p className="mt-4 text-sm text-portal-debit">Die Kontodaten konnten nicht geladen werden.</p>
   }
 
-  const saldo = saldoQuery.data?.find(s => s.einheit_id === einheitId)
+  // Bei Miteigentum mehrerer Vertretener gibt es je Eigentümer ein Konto.
+  const saldi = (saldoQuery.data ?? []).filter(s => s.einheit_id === einheitId)
   const faelligkeiten = (faelligkeitenQuery.data ?? []).filter(f => f.einheit_id === einheitId)
 
   return (
     <div className="mt-4">
-      {saldo ? (
-        <SaldoKarte saldo={saldo} />
+      {saldi.length ? (
+        <div className="flex flex-col gap-3">
+          {saldi.map((s, i) => (
+            <SaldoKarte key={s.kontonummer || i} saldo={s} mitEigentuemer={istBevollmaechtigter} />
+          ))}
+        </div>
       ) : (
         <p className="px-5 py-4 text-[13.5px] text-portal-soft bg-white border border-dashed border-portal-line rounded-[10px]">
           Für diese Einheit ist noch kein Personenkonto hinterlegt.
@@ -136,7 +151,7 @@ export function KontoReiter({ einheitId }: { einheitId: string }) {
       <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-portal-soft mt-6 mb-2">
         Nächste Fälligkeiten
       </p>
-      <FaelligkeitenListe faelligkeiten={faelligkeiten} />
+      <FaelligkeitenListe faelligkeiten={faelligkeiten} mitEigentuemer={istBevollmaechtigter} />
     </div>
   )
 }

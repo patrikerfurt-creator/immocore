@@ -21,6 +21,7 @@ from apps.vorgaenge.models import VorgangTyp
 from apps.vorgaenge.services import antwort_service, vorgang_service
 
 from .auth import IstPortalNutzer, PortalSessionAuthentication
+from .services import einheiten_service, zugang_service
 from .serializers_vorgaenge import (
     PortalVorgangAntwortSerializer,
     PortalVorgangCreateSerializer,
@@ -28,6 +29,19 @@ from .serializers_vorgaenge import (
     PortalVorgangListSerializer,
     PortalVorgangTypSerializer,
 )
+
+
+def _kontext(request) -> dict:
+    """Serializer-Kontext: die vertretenen Eigentümer als ``{id: Name}``."""
+    return {'vertretene': {str(p.pk): p.name for p in request.portal_vertretene}}
+
+
+def _vorspann(zugang) -> str:
+    """Bei einem Bevollmächtigten steht dessen Name im Text (keine Modelländerung)."""
+    if zugang_service.ist_bevollmaechtigter(zugang):
+        return (f'Eingereicht über das Portal von {zugang.person.name} '
+                '(Zustellungsbevollmächtigter)\n\n')
+    return ''
 
 
 class PortalVorgangTypenView(APIView):
@@ -67,12 +81,14 @@ class PortalVorgaengeView(APIView):
         return []
 
     def get(self, request):
-        person = request.portal_zugang.person
-        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(person)
-        return Response(PortalVorgangListSerializer(vorgaenge, many=True).data)
+        auswahl = zugang_service.eigentuemer_auswahl(
+            request.portal_zugang, request.query_params.get('eigentuemer'))
+        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(auswahl)
+        return Response(PortalVorgangListSerializer(
+            vorgaenge, many=True, context=_kontext(request)).data)
 
     def post(self, request):
-        person = request.portal_zugang.person
+        zugang = request.portal_zugang
 
         eingabe = PortalVorgangCreateSerializer(data=request.data)
         eingabe.is_valid(raise_exception=True)
@@ -89,7 +105,24 @@ class PortalVorgaengeView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        einheit = vorgang_service.portal_aktive_einheit(person, daten['einheit_id'])
+        # Eigentümer des Vorgangs: ausdrücklich gewählt (nur aus der eigenen
+        # Liste, sonst 404) oder der eine vertretene Eigentümer mit aktivem
+        # Eigentumsverhältnis an der Einheit.
+        if daten.get('eigentuemer_id'):
+            kandidaten = [zugang_service.eigentuemer_einzeln(zugang, daten['eigentuemer_id'])]
+        else:
+            kandidaten = einheiten_service.vertretene_mit_aktivem_ev(
+                request.portal_vertretene, daten['einheit_id'])
+        if len(kandidaten) > 1:
+            return Response(
+                {'detail': zugang_service.HINWEIS_EIGENTUEMER_WAEHLEN},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        person = kandidaten[0] if kandidaten else None
+        einheit = (
+            vorgang_service.portal_aktive_einheit(person, daten['einheit_id'])
+            if person is not None else None
+        )
         if einheit is None:
             return Response(
                 {'detail': 'Diese Einheit gehört nicht zu einem aktuellen Eigentumsverhältnis dieser Person.'},
@@ -99,7 +132,7 @@ class PortalVorgaengeView(APIView):
         vorgang = vorgang_service.erstelle_vorgang(
             typ=typ,
             betreff=daten['betreff'],
-            beschreibung=daten.get('beschreibung'),
+            beschreibung=(_vorspann(zugang) + (daten.get('beschreibung') or '')).strip() or None,
             erstellt_von=vorgang_service.portal_system_user(),
             quelle='portal',
             objekt=einheit.objekt,
@@ -108,7 +141,7 @@ class PortalVorgaengeView(APIView):
             portal_sichtbar=True,
         )
         return Response(
-            PortalVorgangDetailSerializer(vorgang).data,
+            PortalVorgangDetailSerializer(vorgang, context=_kontext(request)).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -120,10 +153,9 @@ class PortalVorgangDetailView(APIView):
     permission_classes = [IstPortalNutzer]
 
     def get(self, request, vorgang_id):
-        person = request.portal_zugang.person
-        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(person)
+        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(request.portal_vertretene)
         vorgang = get_object_or_404(vorgaenge, pk=vorgang_id)
-        return Response(PortalVorgangDetailSerializer(vorgang).data)
+        return Response(PortalVorgangDetailSerializer(vorgang, context=_kontext(request)).data)
 
 
 class PortalVorgangAntwortView(APIView):
@@ -141,18 +173,17 @@ class PortalVorgangAntwortView(APIView):
     throttle_classes = [ScopedRateThrottle]
 
     def post(self, request, vorgang_id):
-        person = request.portal_zugang.person
-        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(person)
+        vorgaenge = vorgang_service.portal_sichtbare_vorgaenge(request.portal_vertretene)
         vorgang = get_object_or_404(vorgaenge, pk=vorgang_id)
 
         eingabe = PortalVorgangAntwortSerializer(data=request.data)
         eingabe.is_valid(raise_exception=True)
 
         antwort_service.portal_antwort(
-            vorgang, eingabe.validated_data['text'],
+            vorgang, _vorspann(request.portal_zugang) + eingabe.validated_data['text'],
             erstellt_von=vorgang_service.portal_system_user(),
         )
         return Response(
-            PortalVorgangDetailSerializer(vorgang).data,
+            PortalVorgangDetailSerializer(vorgang, context=_kontext(request)).data,
             status=status.HTTP_201_CREATED,
         )

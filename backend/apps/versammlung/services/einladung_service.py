@@ -36,6 +36,9 @@ from apps.dokumente.models import Dokument
 from apps.dokumente.services import beleg_service
 from apps.korrespondenz.services.anschrift_service import AnschriftZuLang
 from apps.korrespondenz.services.render_service import RenderFehler
+from apps.portal.models import PortalZustellung
+from apps.portal.services import postfach_service, zugang_service, zustellweg_service
+from apps.portal.services.postfach_service import PostfachFehler
 from apps.versammlung.models import EVVersandprotokoll
 from apps.versammlung.services import (
     einladung_anschreiben_service, ev_service, tagesordnung_service,
@@ -97,18 +100,17 @@ def _erste_email(person) -> str:
 
 
 def _hat_portalzugang(person) -> bool:
-    """Portalzugang der Person.
+    """Ob die Einladung an ``person`` (den Zusteller) ins Portal-Postfach gehen kann.
 
-    Gibt weiterhin immer ``False`` zurück — der Kanal ``portal`` ist
-    vorbereitet, aber nie das Ergebnis der Kanalermittlung.
-
-    Seit dem WEG-Portal „Mini" (Spec 1a) existiert zwar ``PortalZugang``
-    (``apps.portal``), das Portal hat in dieser Ausbaustufe aber bewusst
-    KEINEN Dokumentenbereich — eine Einladung, die dort abgelegt würde,
-    könnte der Eigentümer nicht abrufen. Umstellen erst, wenn Spec 1
-    (vollständig) den Dokumente-Tab bringt.
+    Bei ausgeschaltetem Schalter ``PORTAL_ZUSTELLUNG_AKTIV`` immer ``False`` — der
+    Kanal ``portal`` ist dann vorbereitet, aber nie das Ergebnis der
+    Kanalermittlung. Eingeschaltet entscheidet ``zustellweg_service.portal_moeglich``
+    (Zugang aktiv, nicht ruhend, gültige Zustimmung, Login-Adresse). Übergeben wird
+    immer der Zusteller (``person.zustell_adressat()``), nie der Eigentümer.
     """
-    return False
+    if not settings.PORTAL_ZUSTELLUNG_AKTIV:
+        return False
+    return zustellweg_service.portal_moeglich(person)
 
 
 def pruefe_ladungsfrist(ev) -> dict:
@@ -344,6 +346,29 @@ def erzeuge_einladungs_pdf(ev, erstellt_von, anlagen_ids=None) -> Dokument:
     return dokument
 
 
+PORTAL_HINWEIS_AUS = (
+    'Der Kanal "Portal" ist erst nutzbar, wenn das Modul '
+    'Eigentümer-Portal umgesetzt ist (Spec Kap. 11). Bis dahin werden '
+    'alle Eigentümer per E-Mail oder EPost geladen.'
+)
+PORTAL_HINWEIS_AN = (
+    'Eigentümer mit Portal-Zugang und Zustimmung zur Portal-Zustellung erhalten die '
+    'Einladung im Portal-Postfach und werden per E-Mail benachrichtigt. Die '
+    'Einladung gilt erst mit dem Abruf im Portal als zur Kenntnis genommen — eine '
+    'Zugangsfiktion gibt es nicht. Wer eine Postkopie gewählt hat, bekommt '
+    'zusätzlich einen Brief. Alle anderen werden per E-Mail oder EPost geladen.'
+)
+
+
+def portal_aktiv() -> bool:
+    """Schalter ``PORTAL_ZUSTELLUNG_AKTIV`` (Portal-Postfach als Zustellweg)."""
+    return bool(settings.PORTAL_ZUSTELLUNG_AKTIV)
+
+
+def portal_hinweis() -> str:
+    return PORTAL_HINWEIS_AN if portal_aktiv() else PORTAL_HINWEIS_AUS
+
+
 def versandplan(ev) -> dict:
     """Ermittelt je Teilnehmer den vorgeschlagenen Versandkanal (Spec Kap. 8.1).
 
@@ -403,12 +428,8 @@ def versandplan(ev) -> dict:
         'zusammenfassung': zusammenfassung,
         'anzahl': len(eintraege),
         'ladungsfrist': pruefe_ladungsfrist(ev),
-        'portal_verfuegbar': False,
-        'portal_hinweis': (
-            'Der Kanal "Portal" ist erst nutzbar, wenn das Modul '
-            'Eigentümer-Portal umgesetzt ist (Spec Kap. 11). Bis dahin werden '
-            'alle Eigentümer per E-Mail oder EPost geladen.'
-        ),
+        'portal_verfuegbar': portal_aktiv(),
+        'portal_hinweis': portal_hinweis(),
     }
 
 
@@ -528,6 +549,138 @@ def _versende_mail(ev, teilnehmer, adresse: str, pdf_bytes: bytes, dateiname: st
     mail.send()
 
 
+KEINE_ANSCHRIFT_POSTKOPIE = 'Keine Anschrift hinterlegt - Postkopie nicht zustellbar.'
+
+
+def _portal_titel(ev) -> str:
+    return (
+        f'Einladung zur Eigentümerversammlung {ev.objekt.bezeichnung} '
+        f'am {ev.termin:%d.%m.%Y}'
+    )
+
+
+def _bereits_bereitgestellt(ev, person, zusteller):
+    """Aktive Postfach-Zustellung dieser Einladung (EV + Eigentümer), sonst ``None``.
+
+    Eine Zustellung gilt nur, solange sie nicht älter ist als die aktuelle Fassung des
+    Einladungs-PDFs: wurde die Einladung neu erzeugt (Nachtrag), wird neu zugestellt.
+    """
+    zugang = zustellweg_service.zugang_fuer_empfaenger(person)
+    if zugang is None:
+        return None
+    zustellung = PortalZustellung.objects.filter(
+        zugang=zugang, person=person, ev=ev, quelle=PortalZustellung.QUELLE_VERSAMMLUNG,
+        zurueckgezogen_am__isnull=True,
+    ).order_by('-bereitgestellt_am').first()
+    if zustellung is None:
+        return None
+    if zustellung.bereitgestellt_am < ev.einladungs_pdf.hochgeladen_am:
+        return None
+    return zustellung
+
+
+def _stelle_einladung_bereit(ev, teilnehmer, zusteller, persoenlich: bytes, versendet_von):
+    """Legt die persönliche Einladung ab und stellt sie im Portal-Postfach bereit.
+
+    Rückgabe ``(zustellung, dokument, neu)``. Der Eigentümer (nicht der Zusteller) ist
+    die ``person`` der Zustellung. Wirft ``PostfachFehler``; Dokument und Zustellung
+    entstehen dann gemeinsam oder gar nicht (Savepoint).
+    """
+    person = teilnehmer.person
+    if not zustellweg_service.portal_moeglich(zusteller):
+        raise PostfachFehler(
+            zustellweg_service.ablehnungsgrund(zusteller) or 'Portal-Zustellung nicht möglich.'
+        )
+    vorhanden = _bereits_bereitgestellt(ev, person, zusteller)
+    if vorhanden is not None:
+        return vorhanden, vorhanden.dokument, False
+    with transaction.atomic():
+        dokument = _lege_persoenliche_einladung_ab(ev, person, persoenlich, versendet_von)
+        zustellung = postfach_service.stelle_bereit(
+            person, dokument, quelle=PortalZustellung.QUELLE_VERSAMMLUNG,
+            titel=_portal_titel(ev), kategorie='Versammlung', objekt=ev.objekt, ev=ev,
+        )
+    return zustellung, dokument, True
+
+
+def _rueckfall_kanal(eintrag) -> str:
+    """Bisheriger Weg, wenn die Portal-Zustellung scheitert: E-Mail, sonst E-Post."""
+    return 'email' if eintrag['hat_email'] else 'epost'
+
+
+def _verknuepfe_portal_protokoll(zustellung, protokoll) -> None:
+    """Hängt die Portal-Protokollzeile an die Zustellung (einmalig, One-to-One)."""
+    if zustellung.ev_versandprotokoll_id is None:
+        zustellung.ev_versandprotokoll = protokoll
+        zustellung.save(update_fields=['ev_versandprotokoll'])
+
+
+def _lege_postkopie_ab(ev, teilnehmer, zusteller, zustellung, dokument, persoenlich,
+                       epost_ordner, epost_zeilen, versendet_von):
+    """Postkopie der Portal-Einladung über den E-Post-Weg (Ordner, PDF, ``versand.csv``-Zeile).
+
+    Geht an die Anschrift des Zustellers; schreibt eine zweite Protokollzeile
+    ``kanal='epost'``. Ergebnis (erledigt/fehlgeschlagen) landet an der Zustellung.
+    Rückgabe: ``True`` bei geschriebener Kopie.
+    """
+    if not (zusteller.adresse or '').strip():
+        postfach_service.vermerke_postkopie(zustellung, fehler=KEINE_ANSCHRIFT_POSTKOPIE)
+        return False
+    try:
+        pdf = persoenlich if _hat_anschrift(zusteller) else rendere_einladung(
+            ev, empfaenger=teilnehmer)
+        pfad = _schreibe_epost(teilnehmer, epost_ordner, pdf)
+    except (ValidationError, OSError) as fehler:
+        logger.warning('Postkopie der EV-Einladung an %s nicht erzeugt: %s', zusteller.name, fehler)
+        text = ' '.join(fehler.messages) if isinstance(fehler, ValidationError) else str(fehler)
+        postfach_service.vermerke_postkopie(zustellung, fehler=f'Postkopie nicht erzeugt: {text}')
+        return False
+    anschrift = (zusteller.adresse or '').replace('\n', ', ')
+    epost_zeilen.append([
+        zusteller.name, anschrift,
+        ', '.join(teilnehmer.anteile.values_list('einheit_nr_snapshot', flat=True)),
+        pfad.name,
+    ])
+    kopie_protokoll = EVVersandprotokoll.objects.create(
+        ev=ev, person=teilnehmer.person, kanal='epost', status='erfolgreich',
+        empfaenger=anschrift[:255], epost_pfad=str(pfad)[:500], fehlertext='',
+        versendet_von=versendet_von, dokument=dokument,
+    )
+    postfach_service.vermerke_postkopie(zustellung, ev_protokoll=kopie_protokoll)
+    return True
+
+
+def _schliesse_portal_zustellung_ab(ev, teilnehmer, zusteller, zustellung, protokoll,
+                                    persoenlich, epost_ordner, epost_zeilen, ergebnis,
+                                    versendet_von):
+    """Nach der Portal-Protokollzeile: Zustellung verknüpfen, offene Postkopie ablegen.
+
+    Rückgabe: der (ggf. neu angelegte) E-Post-Ordner. Ein nicht anlegbarer Ordner
+    macht die Postkopie zur fehlgeschlagenen Kopie (Aufgabe), nicht den Versand.
+    """
+    _verknuepfe_portal_protokoll(zustellung, protokoll)
+    if zustellung.kopie_status not in (
+        PortalZustellung.KOPIE_OFFEN, PortalZustellung.KOPIE_FEHLGESCHLAGEN,
+    ):
+        return epost_ordner
+    try:
+        if epost_ordner is None:
+            epost_ordner = epost_verzeichnis(ev)
+            epost_ordner.mkdir(parents=True, exist_ok=True)
+    except OSError as fehler:
+        epost_ordner = None
+        postfach_service.vermerke_postkopie(
+            zustellung, fehler=f'E-Post-Ablage fehlgeschlagen: {fehler}')
+        ergebnis['postkopien_fehlgeschlagen'] += 1
+        return epost_ordner
+    geschrieben = _lege_postkopie_ab(
+        ev, teilnehmer, zusteller, zustellung, protokoll.dokument, persoenlich,
+        epost_ordner, epost_zeilen, versendet_von,
+    )
+    ergebnis['postkopien' if geschrieben else 'postkopien_fehlgeschlagen'] += 1
+    return epost_ordner
+
+
 def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
     """Versendet die Einladungen über die gewählten Kanäle (Spec Kap. 8).
 
@@ -541,6 +694,14 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
 
     Rückgabe: ``{'gesamt', 'erfolgreich', 'fehlgeschlagen', 'uebersprungen',
     'kanaele', 'epost_ordner', 'fehler'}``.
+
+    Bei eingeschaltetem ``PORTAL_ZUSTELLUNG_AKTIV`` kommen hinzu: ``postkopien``
+    (geschriebene Postkopien zu Portal-Zustellungen, NICHT in ``gesamt``),
+    ``postkopien_fehlgeschlagen`` und ``rueckfaelle`` (Portal-Zustellung gescheitert,
+    stattdessen E-Mail/E-Post: ``[{'name', 'kanal', 'text'}]``). Der Kanal
+    ``portal`` stellt das persönliche PDF im Portal-Postfach bereit (Benachrichtigung
+    macht das Portal; das Mail-Gate ``mailversand_aktiv`` gilt dafür nicht) und
+    fällt bei ``PostfachFehler`` auf den bisherigen Weg zurück.
     """
     if ev.einladungs_pdf_id is None:
         raise ValidationError(
@@ -576,6 +737,9 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
         'kanaele': {'portal': 0, 'email': 0, 'epost': 0},
         'epost_ordner': '', 'fehler': [],
     }
+    mit_portal = portal_aktiv()
+    if mit_portal:
+        ergebnis.update(postkopien=0, postkopien_fehlgeschlagen=0, rueckfaelle=[])
 
     for eintrag in vorschlag['eintraege']:
         teilnehmer = teilnehmer_nach_id[eintrag['teilnehmer_id']]
@@ -590,9 +754,28 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
         empfaenger = eintrag['empfaenger']
         epost_pfad = ''
         dokument = None
+        zustellung = None
+        persoenlich = None
 
         try:
-            if kanal == 'portal':
+            if kanal == 'portal' and mit_portal:
+                persoenlich = _email_pdf(ev, teilnehmer, zusteller)
+                try:
+                    zustellung, dokument, _ = _stelle_einladung_bereit(
+                        ev, teilnehmer, zusteller, persoenlich, versendet_von,
+                    )
+                except PostfachFehler as grund:
+                    kanal = _rueckfall_kanal(eintrag)
+                    rueckfall_text = (
+                        f'Portal-Zustellung nicht möglich ({grund}) — '
+                        f'stattdessen Versand per {"E-Mail" if kanal == "email" else "EPost"}.'
+                    )
+                    ergebnis['rueckfaelle'].append(
+                        {'name': person.name, 'kanal': kanal, 'text': rueckfall_text})
+                    fehlertext = rueckfall_text
+            if zustellung is not None:
+                empfaenger = zugang_service.person_email(zusteller)
+            elif kanal == 'portal':
                 # Ohne Portalmodul gibt es keinen Zustellweg — nicht als
                 # Erfolg verbuchen, sonst gilt der Eigentümer als geladen.
                 status = 'uebersprungen'
@@ -655,12 +838,18 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
             status = 'fehlgeschlagen'
             fehlertext = str(fehler)
 
-        EVVersandprotokoll.objects.create(
+        protokoll = EVVersandprotokoll.objects.create(
             ev=ev, person=person, kanal=kanal, status=status,
             empfaenger=empfaenger[:255], epost_pfad=epost_pfad[:500],
             fehlertext=fehlertext, versendet_von=versendet_von,
             dokument=dokument,
         )
+
+        if zustellung is not None and status == 'erfolgreich':
+            epost_ordner = _schliesse_portal_zustellung_ab(
+                ev, teilnehmer, zusteller, zustellung, protokoll, persoenlich,
+                epost_ordner, epost_zeilen, ergebnis, versendet_von,
+            )
 
         if status == 'erfolgreich':
             ergebnis['erfolgreich'] += 1
@@ -676,13 +865,18 @@ def versende_einladungen(ev, versendet_von, plan: dict = None) -> dict:
         _schreibe_epost_csv(epost_ordner, epost_zeilen)
         ergebnis['epost_ordner'] = str(epost_ordner)
 
+    kanaltext = f'E-Mail {ergebnis["kanaele"]["email"]}, EPost {ergebnis["kanaele"]["epost"]}'
+    if mit_portal:
+        kanaltext = (
+            f'Portal {ergebnis["kanaele"]["portal"]}, {kanaltext}, '
+            f'Postkopien {ergebnis["postkopien"]}'
+        )
     ev_service.vermerke_ereignis(
         ev, 'einladung_versendet', versendet_von,
         text=(
             f'Versand abgeschlossen: {ergebnis["erfolgreich"]} von '
             f'{ergebnis["gesamt"]} erfolgreich '
-            f'(E-Mail {ergebnis["kanaele"]["email"]}, '
-            f'EPost {ergebnis["kanaele"]["epost"]}), '
+            f'({kanaltext}), '
             f'{ergebnis["fehlgeschlagen"]} fehlgeschlagen, '
             f'{ergebnis["uebersprungen"]} übersprungen.'
         ),

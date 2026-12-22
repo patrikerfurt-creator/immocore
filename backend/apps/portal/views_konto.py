@@ -18,8 +18,10 @@ wäre genau die zweite Saldo-Berechnung, die Kap. 6.2 verbietet. Deshalb wird
 stattdessen nach `sollstellungs_typ` aufgeschlüsselt — denselben Zahlen, die
 auch in den Gesamtsaldo eingehen (`soll_je_typ` aus dem Service).
 
-Kernregel (siehe auch `apps.portal.auth`): die Person kommt ausschließlich
-aus der Portal-Sitzung, niemals aus einer vom Client mitgeschickten ID.
+Kernregel (siehe auch `apps.portal.auth`): die Eigentümer kommen aus der
+Portal-Sitzung (Typ 100: die Person selbst, Bevollmächtigter: die Vertretenen).
+Der Client darf mit ``?eigentuemer=<uuid>`` nur innerhalb dieser Liste
+einschränken; eine fremde ID liefert 404.
 """
 from django.utils import timezone
 from rest_framework import generics
@@ -32,6 +34,7 @@ from apps.konten.models import Personenkonto
 from apps.konten.services.personenkonto_service import saldi_je_personenkonto
 
 from .auth import IstPortalNutzer, PortalSessionAuthentication
+from .services import zugang_service
 from .serializers_konto import TYP_LABEL, FaelligkeitSerializer, SaldoSerializer
 
 
@@ -46,10 +49,12 @@ class PortalSaldoView(APIView):
     permission_classes = [IstPortalNutzer]
 
     def get(self, request, *args, **kwargs):
+        auswahl = zugang_service.eigentuemer_auswahl(
+            request.portal_zugang, request.query_params.get('eigentuemer'))
         personenkonten = (
             Personenkonto.objects
-            .filter(vertrag__person=request.portal_zugang.person)
-            .select_related('objekt', 'vertrag__einheit')
+            .filter(vertrag__person__in=auswahl)
+            .select_related('objekt', 'vertrag__einheit', 'vertrag__person')
             .order_by('objekt__bezeichnung', 'kontonummer')
         )
         salden = saldi_je_personenkonto(personenkonten)
@@ -74,6 +79,8 @@ class PortalSaldoView(APIView):
                 'objekt_bezeichnung': pk.objekt.bezeichnung,
                 'einheit_id': pk.vertrag.einheit_id,
                 'einheit_nr': pk.vertrag.einheit.einheit_nr,
+                'eigentuemer_id': pk.vertrag.person_id,
+                'eigentuemer_name': pk.vertrag.person.name,
                 'kontonummer': pk.kontonummer,
                 'gesamtsaldo': werte['saldo'],
                 'stand_am': timezone.now(),
@@ -106,10 +113,12 @@ class PortalFaelligkeitenView(generics.ListAPIView):
         return (
             HausgeldSollstellung.objects
             .filter(
-                eigentumsverhaeltnis__person=self.request.portal_zugang.person,
+                eigentumsverhaeltnis__person__in=zugang_service.eigentuemer_auswahl(
+                    self.request.portal_zugang,
+                    self.request.query_params.get('eigentuemer')),
                 status_cached__in=['offen', 'teilbezahlt'],
                 storniert_am__isnull=True,
             )
-            .select_related('objekt', 'eigentumsverhaeltnis__einheit')
+            .select_related('objekt', 'eigentumsverhaeltnis__einheit', 'eigentumsverhaeltnis__person')
             .order_by('faellig_am')
         )

@@ -17,6 +17,7 @@ import pymupdf
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -45,6 +46,8 @@ def druckbereite_schreiben(objekt=None):
         Q(bk_mieterabrechnung__isnull=True)
         | Q(bk_mieterabrechnung__abrechnung__status__in=BK_KOPF_VERSENDBAR, bk_mieterabrechnung__dokument__isnull=False)
     ).select_related('objekt', 'empfaenger', 'einheit', 'dokument', 'vorlage_version__vorlage')
+    if settings.PORTAL_ZUSTELLUNG_AKTIV:
+        qs = qs.exclude(kanal='portal')     # Portal-Zustellung: Postkopie nur über E-Post
     if objekt is not None:
         qs = qs.filter(objekt=objekt)
     return qs

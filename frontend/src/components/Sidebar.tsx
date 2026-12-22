@@ -22,6 +22,7 @@ const stammdatenItems: NavItemDef[] = [
   { to: '/stammdaten/abrechnungsarten',    label: 'Abrechnungsarten',   icon: '📊', objektAware: true },
   { to: '/stammdaten/verteilerschluessel', label: 'Verteilerschlüssel', icon: '🔑', objektAware: true },
   { to: '/stammdaten/kontenplan',          label: 'Kontenplan',         icon: '📈', objektAware: true },
+  { to: '/stammdaten/porto-staffel',       label: 'Porto-Staffel',      icon: '✉️' },
 ]
 
 export const buchhaltungItems: NavItemDef[] = [
@@ -66,6 +67,8 @@ const korrespondenzItems: NavItemDef[] = [
   { to: '/korrespondenz/postausgang', label: 'Postausgang',      icon: '📤' },
   { to: '/korrespondenz/druckstapel',  label: 'Druckstapel',      icon: '🖨️' },
   { to: '/korrespondenz/serienbrief',  label: 'Serienbrief',      icon: '📑' },
+  { to: '/korrespondenz/postkopien',     label: 'Postkopien Einzelschreiben', icon: '📬' },
+  { to: '/korrespondenz/werbe-einwilligungen', label: 'Werbe-Einwilligungen', icon: '📣' },
   { to: '/korrespondenz/vorlagen',     label: 'Vorlagen & Briefe', icon: '✉️' },
   { to: '/korrespondenz/briefboegen',  label: 'Briefbögen (Admin)', icon: '🖋️' },
 ]

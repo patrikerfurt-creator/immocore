@@ -1,0 +1,18 @@
+Erinnerung: Dokument im Eigentümer-Portal
+
+{% if person.briefanrede %}{{ person.briefanrede }}{% else %}Sehr geehrte Damen und Herren,{% endif %}
+{% if person.briefanrede2 %}{{ person.briefanrede2 }}{% endif %}
+
+wir möchten Sie daran erinnern, dass {% if fuer_eigentuemer %}für {{ fuer_eigentuemer }} {% endif %}im Eigentümer-Portal ein Dokument für Sie bereitliegt, das noch nicht geöffnet wurde:
+
+{{ titel }}
+Bereitgestellt am: {{ bereitgestellt_am|date:"d.m.Y H:i" }} Uhr
+
+Sie finden das Dokument nach der Anmeldung im Portal unter "Dokumente":
+
+{{ link }}
+
+Aus Datenschutzgründen enthält diese E-Mail keinen Inhalt des Dokuments.
+
+Mit freundlichen Grüßen
+Demme Immobilien Verwaltung GmbH
