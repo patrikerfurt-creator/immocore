@@ -788,9 +788,16 @@ function EinladungPanel({ ev }: { ev: EVDetail }) {
           + (e.kanaele.portal ? `Portal ${e.kanaele.portal}, ` : '')
           + (typeof e.postkopien === 'number' ? `Postkopien ${e.postkopien}, `
             : typeof e.postkopien?.anzahl === 'number' ? `Postkopien ${e.postkopien.anzahl}, ` : '')
+          + (e.postkopien_fehlgeschlagen ? `Postkopien fehlgeschlagen ${e.postkopien_fehlgeschlagen}, ` : '')
           + `fehlgeschlagen ${e.fehlgeschlagen}, `
           + `übersprungen ${e.uebersprungen}.`
-          + (e.epost_ordner ? ` EPost-Ordner: ${e.epost_ordner}` : ''),
+          + (e.epost_ordner ? ` EPost-Ordner: ${e.epost_ordner}` : '')
+          + (Array.isArray(e.rueckfaelle) && e.rueckfaelle.length
+            ? ` Statt Portal: ${e.rueckfaelle
+              .map((r: { name: string; kanal: string; text?: string }) =>
+                `${r.name} (${r.kanal === 'email' ? 'E-Mail' : r.kanal === 'epost' ? 'EPost' : r.kanal}${r.text ? `: ${r.text}` : ''})`)
+              .join('; ')}.`
+            : ''),
         )
       }
       queryClient.invalidateQueries({ queryKey: ['versammlung', ev.id] })
