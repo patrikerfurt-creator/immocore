@@ -189,7 +189,7 @@ class AblageNachDokTypTest(VersandTestBasis):
         self.pruefe('einladung_etv', 'EV-Einladung', 'korrespondenz', 'E04')
 
     def test_sonderumlage(self):
-        self.pruefe('sonderumlage', 'Sonderumlage', 'korrespondenz', 'WE01')
+        self.pruefe('sonderumlage', 'Sonderumlage', 'korrespondenz', 'WE02')
 
     def test_weg_abrechnung(self):
         self.pruefe('weg_abrechnung', 'Jahresabrechnung', 'abrechnung', 'WE01')

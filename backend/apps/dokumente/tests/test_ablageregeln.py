@@ -73,12 +73,12 @@ class SeedTest(AblageBasis):
     def test_wohnungsakte_hat_eigene_register_plus_we01_und_21(self):
         codes = [r.code for r in akten_service.register_einer_akte(
             Aktenregister.AKTENART_WOHNUNG)]
-        self.assertEqual(codes, ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'WE01', '21'])
+        self.assertEqual(codes, ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'WE01', 'WE02', '21'])
 
     def test_eigentuemerakte_hat_eigene_register_plus_we01_und_21(self):
         codes = [r.code for r in akten_service.register_einer_akte(
             Aktenregister.AKTENART_EIGENTUEMER)]
-        self.assertEqual(codes, ['E01', 'E02', 'E03', 'E04', 'E05', 'WE01', '21'])
+        self.assertEqual(codes, ['E01', 'E02', 'E03', 'E04', 'E05', 'WE01', 'WE02', '21'])
 
     def test_hausakte_bleibt_unveraendert(self):
         codes = [r.code for r in akten_service.register_einer_akte(

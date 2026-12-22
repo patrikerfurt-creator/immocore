@@ -181,7 +181,7 @@ class WohnungsUndEigentuemerakteApiTest(AktenApiBasis):
         # Eigene W-Register, das gemeinsame WE01 (Wohnungs- + Eigentuemerakte)
         # und "21 Schriftwechsel" — keine Hausakten- oder E-Register.
         self.assertEqual([r['code'] for r in antwort.data['register']],
-                         ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'WE01', '21'])
+                         ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'WE01', 'WE02', '21'])
 
     def test_eigentuemerakte_liefert_die_person(self):
         person = Person.objects.create(
