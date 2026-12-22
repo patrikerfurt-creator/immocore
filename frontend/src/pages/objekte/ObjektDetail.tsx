@@ -11,6 +11,7 @@ import { Badge } from '../../components/ui/Badge'
 import { IbanInput } from '../../components/ui/IbanInput'
 import { useObjektStore } from '../../stores/objekt'
 import { MahnEinstellungSection } from './MahnEinstellungSection'
+import { SammeleinladungSection } from './SammeleinladungSection'
 import type { Objekt, Eingang, Bankkonto, AutoLaufStatus, ObjektDokument } from '../../types'
 import { ABTEILUNG_LABELS, DOKUMENT_TYP_CHOICES } from '../../types'
 
@@ -1390,6 +1391,7 @@ export function ObjektDetail() {
 
       {/* ── Mitarbeiter-Zuordnung ─────────────────────────────────── */}
       <MitarbeiterZuordnungSection objektId={id!} />
+      <SammeleinladungSection objektId={id!} />
 
       {/* ── Handwerkerzuordnung ───────────────────────────────────── */}
       <HandwerkerZuordnungSection objektId={id!} />

@@ -726,3 +726,36 @@ class WerbeExport(models.Model):
 
     def __str__(self):
         return f'Werbe-Export {self.firma} {self.zeitpunkt:%d.%m.%Y %H:%M}'
+
+
+class PortalSammeleinladung(models.Model):
+    """Protokoll eines Sammel-Einladungslaufs für alle Eigentümer einer Liegenschaft."""
+
+    STATUS_LAUFEND = 'laufend'
+    STATUS_FERTIG = 'fertig'
+    STATUS_CHOICES = [(STATUS_LAUFEND, 'Läuft'), (STATUS_FERTIG, 'Fertig')]
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    objekt = models.ForeignKey(
+        'objekte.Objekt', on_delete=models.CASCADE, related_name='portal_sammeleinladungen',
+    )
+    erstellt_von = models.ForeignKey(
+        'mitarbeiter.Mitarbeiter', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='+',
+    )
+    erstellt_am = models.DateTimeField(default=timezone.now)
+    anzahl_geplant = models.PositiveIntegerField(default=0)
+    anzahl_versendet = models.PositiveIntegerField(default=0)
+    anzahl_fehler = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_LAUFEND)
+    # Auswahl, die der Server geprüft hat (Personen-IDs als Text) — der Task arbeitet nur sie ab.
+    person_ids = models.JSONField(default=list, blank=True)
+    fehler = models.JSONField(default=list, blank=True)  # [{person, text}]
+
+    class Meta:
+        verbose_name = 'Portal-Sammeleinladung'
+        verbose_name_plural = 'Portal-Sammeleinladungen'
+        ordering = ['-erstellt_am']
+
+    def __str__(self):
+        return f'Sammeleinladung {self.objekt_id} {self.erstellt_am:%d.%m.%Y %H:%M}'

@@ -32,6 +32,11 @@ from .views_listen_verwaltung import (
 )
 from .views_postfach_verwaltung import PortalZustellungViewSet, PortoStaffelViewSet
 from .views_konto import PortalFaelligkeitenView, PortalSaldoView
+from .views_sammeleinladung import (
+    SammeleinladungDetailView,
+    SammeleinladungListeView,
+    SammeleinladungVorschauView,
+)
 from .views_verwaltung import PortalZugangViewSet
 from .views_vorgaenge import (
     PortalVorgangAntwortView,
@@ -54,6 +59,12 @@ router.register(
 )
 
 urlpatterns = router.urls + [
+    path('portal-verwaltung/sammeleinladung/vorschau/', SammeleinladungVorschauView.as_view(),
+         name='portal-sammeleinladung-vorschau'),
+    path('portal-verwaltung/sammeleinladung/', SammeleinladungListeView.as_view(),
+         name='portal-sammeleinladung'),
+    path('portal-verwaltung/sammeleinladung/<uuid:protokoll_id>/',
+         SammeleinladungDetailView.as_view(), name='portal-sammeleinladung-detail'),
     path('portal-verwaltung/postkopien/', PostkopienListeView.as_view(),
          name='portal-postkopien'),
     path('portal-verwaltung/postkopien/csv/', PostkopienCsvView.as_view(),
