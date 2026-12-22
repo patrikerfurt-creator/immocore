@@ -25,3 +25,11 @@ def erinnere_ungeoeffnete() -> dict:
     ergebnis = postfach_service.erinnere_ungeoeffnete()
     logger.info('Portal-Erinnerungen: %s', ergebnis)
     return ergebnis
+
+
+@shared_task(name='portal.sammeleinladung_versenden')
+def sammeleinladung_versenden(protokoll_id: str) -> None:
+    """Versendet eine geprüfte Sammeleinladung (je Person eigene Fehlerbehandlung)."""
+    from .services import sammeleinladung_service
+
+    sammeleinladung_service.versende(protokoll_id)
