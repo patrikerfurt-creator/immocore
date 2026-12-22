@@ -14,6 +14,8 @@ Reine Funktionen, kein Statuswechsel, keine Datenbankschreibzugriffe.
 """
 from dataclasses import dataclass
 
+from django.conf import settings
+
 STUFE_3_ANLASS = 'mahnung_stufe_3'      # Vorlage der letzten Mahnstufe (mahn_anbindung_service)
 STUFE_3 = 3                              # Fallback der letzten Stufe, wenn keine MahnEinstellung existiert
 
@@ -22,7 +24,7 @@ STUFE_3 = 3                              # Fallback der letzten Stufe, wenn kein
 class KanalEntscheidung:
     """Ergebnis der Kanal-Auflösung.
 
-    ``kanal``: Hauptkanal (``brief``/``email``). ``auch_brief``: zusätzlich ein
+    ``kanal``: Hauptkanal (``brief``/``email``/``portal``). ``auch_brief``: zusätzlich ein
     Brief (nur bei ``kanal='email'`` relevant). ``hinweis``: Grund, wenn der
     Wunsch nicht erfüllt werden konnte (leer = Wunsch erfüllt).
     """
@@ -80,6 +82,9 @@ ist_mahnstufe_3 = ist_letzte_mahnstufe      # alter Name
 def kanal_aufloesen(vorlage, person, *, kanal=None, mahnstufe=None, letzte_stufe=None) -> KanalEntscheidung:
     """Löst den Kanal für ``person`` auf (siehe Modul-Docstring).
 
+    ``person`` ist der Zusteller. Mit eingeschalteter Portal-Zustellung gewinnt das Portal
+    (Kanal ``portal``), sobald es möglich ist und der Wunsch nicht ``brief`` lautet.
+
     ``kanal``: expliziter Wunsch (``brief``/``email``/``beides``), sonst
     ``vorlage.kanal_standard``. ``mahnstufe``: ``Mahnung.mahnstufe`` des
     verknüpften Schreibens (oder ``None``). ``letzte_stufe``: letzte Mahnstufe
@@ -88,6 +93,9 @@ def kanal_aufloesen(vorlage, person, *, kanal=None, mahnstufe=None, letzte_stufe
     wunsch = kanal or vorlage.kanal_standard
     if wunsch not in ('brief', 'email', 'beides'):
         raise ValueError(f'Unbekannter Kanal: {wunsch!r}')
+    from apps.portal.services import zustellweg_service
+    if wunsch != 'brief' and zustellweg_service.portal_moeglich(person):
+        return KanalEntscheidung('portal')
     if wunsch == 'brief':
         return KanalEntscheidung('brief')
 
@@ -100,7 +108,12 @@ def kanal_aufloesen(vorlage, person, *, kanal=None, mahnstufe=None, letzte_stufe
 
 
 def auch_brief(schreiben) -> bool:
-    """Geht zu diesem (E-Mail-)Schreiben zusätzlich ein Brief raus?"""
+    """Geht zu diesem (E-Mail-)Schreiben zusätzlich ein Brief raus?
+
+    Nie bei Portal-Zustellung: die Postkopie läuft dort über E-Post, nicht über den Druckstapel.
+    """
+    if schreiben.kanal == 'portal' and settings.PORTAL_ZUSTELLUNG_AKTIV:
+        return False
     vorlage = schreiben.vorlage_version.vorlage
     mahnstufe = schreiben.mahnung.mahnstufe if schreiben.mahnung_id else None
     return vorlage.kanal_standard == 'beides' or ist_letzte_mahnstufe(

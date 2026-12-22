@@ -35,7 +35,7 @@ from apps.vorgaenge.models import VorgangEreignis
 
 from . import (
     anlagen_service, brief_layout_service, kanal_service, kontext_service, mail_versand_service,
-    pdf_service, render_service, vorlage_service,
+    pdf_service, portal_anbindung_service, render_service, vorlage_service,
 )
 from .render_service import RenderErgebnis, RenderFehler
 
@@ -513,6 +513,8 @@ def versenden(schreiben: Schreiben, user=None, *, kanal: str = None) -> VersandE
         letzte_stufe=kanal_service.letzte_stufe_von(schreiben.mahnung) if schreiben.mahnung_id else None,
     )
     schreiben.kanal = entscheidung.kanal
+    if entscheidung.kanal == 'portal':
+        portal_anbindung_service.stelle_schreiben_bereit(schreiben, user)
 
     if entscheidung.kanal == 'email' and not schreiben.mail_message_id:
         message_id, fehler = _sende_mail(schreiben)

@@ -17,6 +17,7 @@ import pymupdf
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -40,6 +41,8 @@ def druckbereite_schreiben(objekt=None):
         | Q(mahnung__mahnstufe__gte=kanal_service.STUFE_3)
         | Q(mahnung__mahnstufe=F('mahnung__personenkonto__objekt__mahn_einstellung__anzahl_mahnstufen'))
     ).select_related('objekt', 'empfaenger', 'einheit', 'dokument', 'vorlage_version__vorlage')
+    if settings.PORTAL_ZUSTELLUNG_AKTIV:
+        qs = qs.exclude(kanal='portal')     # Portal-Zustellung: Postkopie nur über E-Post
     if objekt is not None:
         qs = qs.filter(objekt=objekt)
     return qs
