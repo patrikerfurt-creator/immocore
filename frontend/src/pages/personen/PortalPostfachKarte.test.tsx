@@ -72,13 +72,13 @@ describe('PortalPostfachKarte', () => {
   it('Bereitstellen zeigt die 400-Meldung', async () => {
     vi.mocked(zustellungenLaden).mockResolvedValue([])
     vi.mocked(dokumenteApi.list).mockResolvedValue([
-      { id: 'd9', dateiname: 'brief.pdf', person: 'p1' }, { id: 'dx', dateiname: 'fremd.pdf', person: 'p2' },
+      { id: 'd9', dateiname: 'brief.pdf', person: 'p1' },
     ] as never)
     vi.mocked(zustellungBereitstellen).mockRejectedValue({ response: { data: { detail: 'Portal nicht möglich: keine Einwilligung' } } })
     rendere()
     const auswahl = await screen.findByLabelText('Dokument auswählen')
     await waitFor(() => expect(screen.getByRole('option', { name: 'brief.pdf' })).toBeInTheDocument())
-    expect(screen.queryByRole('option', { name: 'fremd.pdf' })).not.toBeInTheDocument()
+    expect(dokumenteApi.list).toHaveBeenCalledWith({ person: 'p1' })
     await userEvent.selectOptions(auswahl, 'd9')
     await userEvent.click(screen.getByRole('button', { name: 'Dokument bereitstellen' }))
     expect(await screen.findByText('Portal nicht möglich: keine Einwilligung')).toBeInTheDocument()

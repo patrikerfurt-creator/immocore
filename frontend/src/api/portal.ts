@@ -1,5 +1,6 @@
 import axios from 'axios'
 import client from './client'
+import { csvHerunterladen } from './download'
 import type { IbanCheckResult } from '../components/ui/IbanInput'
 
 /**
@@ -811,10 +812,16 @@ export interface PortalZustellung {
 }
 
 export async function zustellungenLaden(
-  filter: { person?: string; nichtAbgerufen?: boolean; benachrichtigungFehlgeschlagen?: boolean } = {},
+  filter: {
+    person?: string; serienlauf?: string; schreiben?: string; ev?: string
+    nichtAbgerufen?: boolean; benachrichtigungFehlgeschlagen?: boolean
+  } = {},
 ): Promise<PortalZustellung[]> {
   const params: Record<string, string> = {}
   if (filter.person) params.person = filter.person
+  if (filter.serienlauf) params.serienlauf = filter.serienlauf
+  if (filter.schreiben) params.schreiben = filter.schreiben
+  if (filter.ev) params.ev = filter.ev
   if (filter.nichtAbgerufen) params.nicht_abgerufen = 'true'
   if (filter.benachrichtigungFehlgeschlagen) params.benachrichtigung_fehlgeschlagen = 'true'
   const { data } = await client.get<PortalZustellung[]>('/portal-verwaltung/zustellungen/', { params })
@@ -883,4 +890,96 @@ export async function portoStaffelKopieren(gueltigAb: string, vonGueltigAb?: str
     gueltig_ab: gueltigAb, ...(vonGueltigAb ? { von_gueltig_ab: vonGueltigAb } : {}),
   })
   return data
+}
+
+// ── Postkopien-Listen und Werbe-Export (P4c) ────────────────────────────────
+
+/** Genau einer der Filter ist zu setzen (sonst 400 vom Backend). */
+export type PostkopienFilter = { serienlauf: string } | { ev: string } | { monat: string }
+
+export interface PostkopieZeile {
+  id: string
+  eigentuemer_nr: string
+  eigentuemer_name: string
+  zu_haenden: string
+  anschrift: string
+  objekt: string
+  einheit: string
+  dokument: string
+  datum: string
+  seiten: number
+  blatt: number
+  porto_stufe: string
+  porto_eur: string
+  seitenpreis_eur: string
+  seiten_eur: string
+  summe_eur: string
+  kostenfrei: 'ja' | 'nein'
+  kopie_status: string
+  hinweis: string
+  porto_cent: number | null
+  seiten_cent: number | null
+  summe_cent: number | null
+  porto_fehlt: boolean
+}
+
+export interface PostkopienSumme {
+  anzahl: number
+  seiten: number
+  blatt: number
+  porto_cent: number
+  seiten_cent: number
+  summe_cent: number
+  anzahl_porto_fehlt: number
+}
+
+export interface PostkopienListe {
+  zeilen: PostkopieZeile[]
+  summe: PostkopienSumme
+}
+
+export async function postkopienLaden(filter: PostkopienFilter): Promise<PostkopienListe> {
+  const { data } = await client.get<PostkopienListe>('/portal-verwaltung/postkopien/', { params: filter })
+  return data
+}
+
+export type WerbeFirma = 'maurer' | 'demme'
+
+export interface WerbeExport {
+  id: string
+  zeitpunkt: string
+  firma: WerbeFirma
+  anzahl_neu: number
+  anzahl_widerrufen: number
+  erstellt_von: string
+  csv_url: string
+}
+
+export async function werbeExporteLaden(firma?: WerbeFirma): Promise<WerbeExport[]> {
+  const { data } = await client.get<WerbeExport[]>('/portal-verwaltung/werbe-export/', {
+    params: firma ? { firma } : undefined,
+  })
+  return data
+}
+
+export async function werbeExportErstellen(firma: WerbeFirma): Promise<WerbeExport> {
+  const { data } = await client.post<WerbeExport>('/portal-verwaltung/werbe-export/', { firma })
+  return data
+}
+
+/** CSV-Downloads (Blob über den Mitarbeiter-Client, damit der Auth-Header mitgeht). */
+export function postkopienCsvHerunterladen(filter: PostkopienFilter): Promise<void> {
+  return csvHerunterladen('/portal-verwaltung/postkopien/csv/', filter, 'postkopien.csv')
+}
+
+export function werbeExportCsvHerunterladen(export_: WerbeExport): Promise<void> {
+  // csv_url ist ein absoluter Pfad inkl. /api/v1; der Client hat denselben baseURL-Präfix.
+  const pfad = export_.csv_url.replace(/^\/api\/v1/, '')
+  return csvHerunterladen(pfad, undefined, `werbe_export_${export_.firma}_${export_.id}.csv`)
+}
+
+export function werbeGesamtlisteHerunterladen(firma: WerbeFirma): Promise<void> {
+  return csvHerunterladen(
+    '/portal-verwaltung/werbe-export/gesamtliste/', { firma }, `werbe_gesamtliste_${firma}.csv`,
+  )
 }

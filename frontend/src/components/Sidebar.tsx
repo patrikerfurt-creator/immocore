@@ -50,6 +50,8 @@ const korrespondenzItems: NavItemDef[] = [
   { to: '/korrespondenz/postausgang', label: 'Postausgang',      icon: '📤' },
   { to: '/korrespondenz/druckstapel',  label: 'Druckstapel',      icon: '🖨️' },
   { to: '/korrespondenz/serienbrief',  label: 'Serienbrief',      icon: '📑' },
+  { to: '/korrespondenz/postkopien',     label: 'Postkopien Einzelschreiben', icon: '📬' },
+  { to: '/korrespondenz/werbe-einwilligungen', label: 'Werbe-Einwilligungen', icon: '📣' },
   { to: '/korrespondenz/vorlagen',     label: 'Vorlagen & Briefe', icon: '✉️' },
   { to: '/korrespondenz/briefboegen',  label: 'Briefbögen (Admin)', icon: '🖋️' },
 ]

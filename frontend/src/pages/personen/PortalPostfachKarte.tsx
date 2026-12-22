@@ -173,17 +173,14 @@ function ZustellungZeile({ z }: { z: PortalZustellung }) {
   )
 }
 
-/** Dokumente dieser Person; die Dokumenten-API kennt keinen Personenfilter, daher clientseitig. */
+/** Dokumente dieser Person (serverseitig gefiltert über ?person=). */
 function BereitstellenFormular({ personId }: { personId: string }) {
   const qc = useQueryClient()
   const [dokumentId, setDokumentId] = useState('')
   const [fehler, setFehler] = useState<string | null>(null)
   const dokumente = useQuery({
     queryKey: ['dokumente', 'person', personId],
-    queryFn: async () => {
-      const alle = await dokumenteApi.list()
-      return alle.filter(d => (d as unknown as { person?: string | null }).person === personId)
-    },
+    queryFn: () => dokumenteApi.list({ person: personId }),
   })
   const mut = useMutation({
     mutationFn: () => zustellungBereitstellen(personId, dokumentId),

@@ -7,6 +7,8 @@ import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { StimmgrundlagenErgaenzenPanel } from './StimmgrundlagenErgaenzenPanel'
+import { ZustellungenUebersicht } from '../../components/ZustellungenUebersicht'
+import { ZustellKanalBadge } from '../../components/ZustellKanalBadge'
 import type {
   EVAbstimmungsmodus, EVDetail, EVVersandkanal, Tagesordnungspunkt,
 } from '../../types'
@@ -24,7 +26,7 @@ const MODUS_OPTIONEN: { value: EVAbstimmungsmodus; label: string }[] = [
 const KANAL_OPTIONEN: { value: EVVersandkanal; label: string }[] = [
   { value: 'email', label: 'E-Mail mit PDF' },
   { value: 'epost', label: 'EPost (Postversand)' },
-  { value: 'portal', label: 'Portal (noch nicht verfügbar)' },
+  { value: 'portal', label: 'Portal' },
 ]
 
 /** ISO-Zeitstempel → Wert für <input type="datetime-local"> (lokale Zeit). */
@@ -782,7 +784,11 @@ function EinladungPanel({ ev }: { ev: EVDetail }) {
         const e = daten as any
         setMeldung(
           `${e.erfolgreich} von ${e.gesamt} versendet — E-Mail ${e.kanaele.email}, `
-          + `EPost ${e.kanaele.epost}, fehlgeschlagen ${e.fehlgeschlagen}, `
+          + `EPost ${e.kanaele.epost}, `
+          + (e.kanaele.portal ? `Portal ${e.kanaele.portal}, ` : '')
+          + (typeof e.postkopien === 'number' ? `Postkopien ${e.postkopien}, `
+            : typeof e.postkopien?.anzahl === 'number' ? `Postkopien ${e.postkopien.anzahl}, ` : '')
+          + `fehlgeschlagen ${e.fehlgeschlagen}, `
           + `übersprungen ${e.uebersprungen}.`
           + (e.epost_ordner ? ` EPost-Ordner: ${e.epost_ordner}` : ''),
         )
@@ -925,6 +931,8 @@ function EinladungPanel({ ev }: { ev: EVDetail }) {
       {meldung && <p className="text-sm text-green-700">{meldung}</p>}
       {fehler && <p className="text-sm text-red-600">{fehler}</p>}
 
+      <ZustellungenUebersicht quelle={{ ev: ev.id }} />
+
       {(protokoll ?? []).length > 0 && (
         <div className="space-y-2">
           <div className="text-sm font-medium text-gray-700">Versandprotokoll</div>
@@ -944,7 +952,7 @@ function EinladungPanel({ ev }: { ev: EVDetail }) {
                   <tr key={p.id}>
                     <td className="px-3 py-2 text-gray-500">{zeit(p.versendet_am)}</td>
                     <td className="px-3 py-2">{p.person_name}</td>
-                    <td className="px-3 py-2">{p.kanal_display}</td>
+                    <td className="px-3 py-2"><ZustellKanalBadge kanal={p.kanal} /></td>
                     <td className="px-3 py-2">
                       <Badge
                         value={p.status === 'erfolgreich' ? 'angenommen'

@@ -6,6 +6,7 @@ import { mitarbeiterApi } from '../../../api/mitarbeiter'
 import { objekteApi } from '../../../api/objekte'
 import { Badge } from '../../../components/ui/Badge'
 import { Button } from '../../../components/ui/Button'
+import { ZustellKanalBadge } from '../../../components/ZustellKanalBadge'
 import type { Schreiben, SchreibenListeParams, ZustellKanal } from '../../../types'
 import { ANLASS_LABEL, ANLASS_OPTIONEN, SCHREIBEN_KANAL_LABEL, ZUSTELL_KANAL_LABEL } from '../konstanten'
 import {
@@ -269,7 +270,7 @@ function PostausgangZeile({ s }: { s: Schreiben }) {
         )}
       </td>
       <td className="px-3 py-2 whitespace-nowrap">
-        {SCHREIBEN_KANAL_LABEL[s.kanal] ?? s.kanal}{s.auch_brief && s.kanal !== 'brief' ? ' + Brief' : ''}
+        {s.kanal === 'portal' ? <ZustellKanalBadge kanal={s.kanal} /> : (SCHREIBEN_KANAL_LABEL[s.kanal] ?? s.kanal)}{s.auch_brief && s.kanal !== 'brief' ? ' + Brief' : ''}
       </td>
       <td className="px-3 py-2 whitespace-nowrap">
         <Badge value={ANZEIGE_STATUS_BADGE[status]} label={ANZEIGE_STATUS_LABEL[status]} />

@@ -44,6 +44,8 @@ import { BriefbogenVerwaltung } from './pages/korrespondenz/BriefbogenVerwaltung
 import { PostausgangPage } from './pages/korrespondenz/schreiben/PostausgangPage'
 import { SchreibenPruefungPage } from './pages/korrespondenz/schreiben/SchreibenPruefungPage'
 import { DruckstapelPage } from './pages/korrespondenz/schreiben/DruckstapelPage'
+import { PostkopienEinzelschreibenPage } from './pages/korrespondenz/PostkopienEinzelschreibenPage'
+import { WerbeEinwilligungenPage } from './pages/korrespondenz/WerbeEinwilligungenPage'
 import { SerienbriefAssistentPage } from './pages/korrespondenz/serienbrief/SerienbriefAssistentPage'
 import Hausakte from './pages/dokumente/Hausakte'
 import Wohnungsakte from './pages/dokumente/Wohnungsakte'
@@ -177,6 +179,8 @@ export default function App() {
             <Route path="korrespondenz/postausgang" element={<PostausgangPage />} />
             <Route path="korrespondenz/postausgang/:id" element={<SchreibenPruefungPage />} />
             <Route path="korrespondenz/druckstapel" element={<DruckstapelPage />} />
+            <Route path="korrespondenz/postkopien" element={<PostkopienEinzelschreibenPage />} />
+            <Route path="korrespondenz/werbe-einwilligungen" element={<WerbeEinwilligungenPage />} />
             <Route path="korrespondenz/serienbrief" element={<SerienbriefAssistentPage />} />
             <Route path="handwerker/auftraege" element={<HandwerkerauftraegeListe />} />
             <Route path="handwerker/auftraege/:id" element={<HandwerkerauftragDetail />} />
