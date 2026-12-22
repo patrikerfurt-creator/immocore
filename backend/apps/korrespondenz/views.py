@@ -325,7 +325,7 @@ class VorlageViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
                      viewsets.GenericViewSet):
     """``/vorlagen/`` (Liste, Anlegen), ``/vorlagen/{id}/`` (Detail, PATCH), ``/vorlagen/{id}/versionen/``.
 
-    Filter der Liste: ``anlass``, ``code``, ``aktiv``, ``objekt`` (Id oder ``null`` = global).
+    Filter der Liste: ``anlass``, ``dok_typ``, ``code``, ``aktiv``, ``objekt`` (Id oder ``null`` = global).
     """
     permission_classes = [IsAuthenticated]
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
@@ -337,6 +337,8 @@ class VorlageViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         p = self.request.query_params
         if p.get('anlass'):
             qs = qs.filter(anlass=p['anlass'])
+        if p.get('dok_typ'):
+            qs = qs.filter(dok_typ=p['dok_typ'])
         if p.get('code'):
             qs = qs.filter(code=p['code'])
         if p.get('aktiv'):

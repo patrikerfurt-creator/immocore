@@ -4,6 +4,7 @@ Phase 5a: Vorlagen, Versionen, Textbausteine, Briefbögen, Vorschau, KI-Assisten
 Nur Ein-/Ausgabeformate - keine Geschäftslogik (liegt in ``services/``).
 """
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from apps.objekte.models import Einheit, Objekt
@@ -316,19 +317,20 @@ class VersionAnlegenSerializer(VorlagenVersionSerializer):
 
 class VorlageListSerializer(serializers.ModelSerializer):
     anlass_anzeige = serializers.CharField(source='get_anlass_display', read_only=True)
+    dok_typ_anzeige = serializers.CharField(source='get_dok_typ_display', read_only=True)
     objekt_bezeichnung = serializers.SerializerMethodField()
     aktive_version_info = serializers.SerializerMethodField()
 
     class Meta:
         model = Vorlage
         fields = [
-            'id', 'code', 'bezeichnung', 'anlass', 'anlass_anzeige', 'objekt',
+            'id', 'code', 'bezeichnung', 'anlass', 'anlass_anzeige', 'dok_typ', 'dok_typ_anzeige', 'objekt',
             'objekt_bezeichnung', 'briefbogen', 'kanal_standard', 'einzeln_bearbeitbar',
             'aktiv', 'aktive_version', 'aktive_version_info', 'erstellt_am', 'geaendert_am',
         ]
         read_only_fields = ['id', 'aktive_version', 'erstellt_am', 'geaendert_am']
         # DRF erkennt bedingte UniqueConstraints nicht (macht ``code`` fälschlich global eindeutig).
-        extra_kwargs = {'code': {'validators': []}}
+        extra_kwargs = {'code': {'validators': []}, 'dok_typ': {'required': True}}
         validators = []  # Eindeutigkeit (auch global, objekt=NULL) prüft ``vorlage_service.lege_vorlage_an``
 
     def get_objekt_bezeichnung(self, obj):
@@ -361,12 +363,18 @@ class VorlageAendernSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Vorlage
-        fields = ['bezeichnung', 'briefbogen', 'kanal_standard', 'einzeln_bearbeitbar', 'aktiv']
+        fields = ['bezeichnung', 'dok_typ', 'briefbogen', 'kanal_standard', 'einzeln_bearbeitbar', 'aktiv']
 
     def validate(self, attrs):
         # Spec 9.3: Vorlagen des Anlasses "vorgang_antwort" bleiben einzeln bearbeitbar.
         if self.instance is not None and self.instance.anlass in vorlage_service.IMMER_EINZELN_BEARBEITBAR:
             attrs['einzeln_bearbeitbar'] = True
+        if self.instance is not None and 'dok_typ' in attrs and self.instance.objekt_id:
+            try:
+                vorlage_service.pruefe_dok_typ_zu_objektart(
+                    attrs['dok_typ'], self.instance.objekt.objekt_typ)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({'dok_typ': exc.messages})
         return attrs
 
 

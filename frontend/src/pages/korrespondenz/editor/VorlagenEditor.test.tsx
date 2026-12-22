@@ -38,7 +38,7 @@ const PLATZHALTER: Platzhalter[] = [
 ]
 
 const VORLAGE: Vorlage = {
-  id: 'v1', code: 'etv_einladung', bezeichnung: 'ETV-Einladung', anlass: 'etv_einladung', objekt: null,
+  id: 'v1', code: 'etv_einladung', bezeichnung: 'ETV-Einladung', anlass: 'etv_einladung', dok_typ: 'einladung_etv', objekt: null,
   briefbogen: null, kanal_standard: 'brief', einzeln_bearbeitbar: false, aktive_version: null, aktiv: true,
 }
 

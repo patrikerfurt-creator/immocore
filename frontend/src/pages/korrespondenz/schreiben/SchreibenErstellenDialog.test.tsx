@@ -26,7 +26,7 @@ const erstellen = vi.mocked(schreibenApi.create)
 
 function vorlage(teil: Partial<Vorlage>): Vorlage {
   return {
-    id: 'v1', code: 'x', bezeichnung: 'X', anlass: 'eigentuemer_allgemein', objekt: null, briefbogen: null,
+    id: 'v1', code: 'x', bezeichnung: 'X', anlass: 'eigentuemer_allgemein', dok_typ: 'allg_schriftverkehr', objekt: null, briefbogen: null,
     kanal_standard: 'brief', einzeln_bearbeitbar: false, aktive_version: 'ver1', aktiv: true, ...teil,
   }
 }

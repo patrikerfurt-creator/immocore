@@ -299,6 +299,7 @@ def erstelle_aus_version(
     objekt = _ermittle_objekt(
         objekt, einheit, eigentumsverhaeltnis, vorgang, mahnung, eigentuemerwechsel,
     )
+    vorlage_service.pruefe_dok_typ_zu_objekt(version.vorlage, objekt)
     # Kanalwahl (Post/E-Mail) richtet sich nach dem tatsächlichen Zusteller.
     entscheidung = kanal_service.kanal_aufloesen(
         version.vorlage, empfaenger.zustell_adressat(), kanal=kanal,

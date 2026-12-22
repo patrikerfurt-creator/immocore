@@ -5,8 +5,8 @@ import { briefboegenApi, vorlagenApi, vorlagenVersionenApi } from '../../api/kor
 import { objekteApi } from '../../api/objekte'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
-import type { Vorlage, VorlagenKanal, VorlagenVersion, VorlagenVersionPayload } from '../../types'
-import { ANLASS_LABEL, KANAL_LABEL, VERSION_STATUS_LABEL, fehlerMeldung } from './konstanten'
+import type { Vorlage, VorlagenDokTyp, VorlagenKanal, VorlagenVersion, VorlagenVersionPayload } from '../../types'
+import { ANLASS_LABEL, KANAL_LABEL, VERSION_STATUS_LABEL, dokTypOptionenFuer, fehlerMeldung } from './konstanten'
 
 function datum(s: string | null | undefined) {
   return s ? new Date(s).toLocaleString('de-DE') : '–'
@@ -18,7 +18,7 @@ export function KorrVorlageDetail() {
   const qc = useQueryClient()
   const [meldung, setMeldung] = useState<{ art: 'ok' | 'fehler'; text: string } | null>(null)
   const [form, setForm] = useState<Pick<Vorlage,
-    'bezeichnung' | 'kanal_standard' | 'einzeln_bearbeitbar' | 'aktiv' | 'briefbogen'> | null>(null)
+    'bezeichnung' | 'dok_typ' | 'kanal_standard' | 'einzeln_bearbeitbar' | 'aktiv' | 'briefbogen'> | null>(null)
 
   const { data: vorlage, isLoading, error } = useQuery({
     queryKey: ['korrespondenz-vorlage', id],
@@ -42,6 +42,7 @@ export function KorrVorlageDetail() {
     if (vorlage) {
       setForm({
         bezeichnung: vorlage.bezeichnung,
+        dok_typ: vorlage.dok_typ,
         kanal_standard: vorlage.kanal_standard,
         einzeln_bearbeitbar: vorlage.einzeln_bearbeitbar,
         aktiv: vorlage.aktiv,
@@ -111,9 +112,12 @@ export function KorrVorlageDetail() {
   const objektText = vorlage.objekt
     ? (vorlage.objekt_bezeichnung ?? objekte?.find(o => o.id === vorlage.objekt)?.bezeichnung ?? 'Objekt')
     : 'Global'
+  // Objektbezogene Vorlage: nur Dok-Typen, die zur Objektart passen.
+  const dokTypOptionen = dokTypOptionenFuer(
+    vorlage.objekt ? objekte?.find(o => o.id === vorlage.objekt)?.objekt_typ : null)
   const geordnet = [...(versionen ?? [])].sort((a, b) => b.version - a.version)
   const geaendert =
-    form.bezeichnung !== vorlage.bezeichnung || form.kanal_standard !== vorlage.kanal_standard ||
+    form.bezeichnung !== vorlage.bezeichnung || form.dok_typ !== vorlage.dok_typ || form.kanal_standard !== vorlage.kanal_standard ||
     form.einzeln_bearbeitbar !== vorlage.einzeln_bearbeitbar || form.aktiv !== vorlage.aktiv ||
     form.briefbogen !== vorlage.briefbogen
 
@@ -140,6 +144,14 @@ export function KorrVorlageDetail() {
           <span className="text-gray-700">Bezeichnung</span>
           <input value={form.bezeichnung} onChange={e => setForm({ ...form, bezeichnung: e.target.value })}
             className="mt-1 w-full border border-gray-300 rounded px-2 py-1.5" />
+        </label>
+        <label className="text-sm">
+          <span className="text-gray-700">Dok-Typ (Ablage des Briefs)</span>
+          <select value={form.dok_typ ?? vorlage.dok_typ}
+            onChange={e => setForm({ ...form, dok_typ: e.target.value as VorlagenDokTyp })}
+            className="mt-1 w-full border border-gray-300 rounded px-2 py-1.5">
+            {dokTypOptionen.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
         </label>
         <label className="text-sm">
           <span className="text-gray-700">Standard-Kanal</span>

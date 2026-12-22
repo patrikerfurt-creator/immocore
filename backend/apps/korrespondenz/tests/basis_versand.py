@@ -73,10 +73,11 @@ class VersandTestBasis(TestCase):
     # --- Hilfen ---
     def vorlage(self, code='eigentuemer_allgemein', anlass=None, *, kanal_standard='brief',
                 inhalt=None, eingabefelder=None, einzeln_bearbeitbar=False, objekt=None,
-                begleittext='') -> VorlagenVersion:
+                begleittext='', dok_typ=None) -> VorlagenVersion:
         vorlage = Vorlage.objects.create(
             code=code, bezeichnung=f'Vorlage {code}', anlass=anlass or code, objekt=objekt,
             kanal_standard=kanal_standard, einzeln_bearbeitbar=einzeln_bearbeitbar,
+            **({'dok_typ': dok_typ} if dok_typ else {}),
         )
         version = VorlagenVersion.objects.create(
             vorlage=vorlage, version=1, betreff='Information zum Objekt',

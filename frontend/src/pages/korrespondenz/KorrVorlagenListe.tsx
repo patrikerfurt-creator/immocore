@@ -5,8 +5,11 @@ import { vorlagenApi } from '../../api/korrespondenz'
 import { objekteApi } from '../../api/objekte'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
-import type { VorlageCreatePayload, VorlagenAnlass, VorlagenKanal } from '../../types'
-import { ANLASS_LABEL, ANLASS_OPTIONEN, KANAL_LABEL, fehlerMeldung } from './konstanten'
+import type { VorlageCreatePayload, VorlagenAnlass, VorlagenDokTyp, VorlagenKanal } from '../../types'
+import {
+  ANLASS_LABEL, ANLASS_OPTIONEN, DOK_TYP_LABEL, DOK_TYP_OPTIONEN, KANAL_LABEL, dokTypAusAnlass,
+  dokTypOptionenFuer, dokTypPasstZuObjektart, fehlerMeldung,
+} from './konstanten'
 
 // Geltungsbereich-Filter: alle | global (objekt = null) | <objekt-id>
 const GLOBAL = 'global'
@@ -15,10 +18,15 @@ export function KorrVorlagenListe() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [bereich, setBereich] = useState('')
+  const [dokTypFilter, setDokTypFilter] = useState('')
   const [formOffen, setFormOffen] = useState(false)
   const [neu, setNeu] = useState<{
-    code: string; bezeichnung: string; anlass: VorlagenAnlass; objekt: string; kanal_standard: VorlagenKanal
-  }>({ code: '', bezeichnung: '', anlass: 'eigentuemer_allgemein', objekt: '', kanal_standard: 'brief' })
+    code: string; bezeichnung: string; anlass: VorlagenAnlass; dok_typ: VorlagenDokTyp
+    objekt: string; kanal_standard: VorlagenKanal
+  }>({
+    code: '', bezeichnung: '', anlass: 'eigentuemer_allgemein', dok_typ: 'allg_schriftverkehr',
+    objekt: '', kanal_standard: 'brief',
+  })
   const [fehler, setFehler] = useState<string | null>(null)
 
   const { data: vorlagen, isLoading, error } = useQuery({
@@ -33,10 +41,15 @@ export function KorrVorlagenListe() {
   )
 
   const sichtbar = useMemo(() => (vorlagen ?? []).filter(v => {
+    if (dokTypFilter && v.dok_typ !== dokTypFilter) return false
     if (!bereich) return true
     if (bereich === GLOBAL) return v.objekt == null
     return v.objekt === bereich
-  }), [vorlagen, bereich])
+  }), [vorlagen, bereich, dokTypFilter])
+
+  // Bei objektbezogener Vorlage nur Dok-Typen, die zur Objektart passen.
+  const neuesObjekt = (objekte ?? []).find(o => o.id === neu.objekt)
+  const dokTypOptionen = dokTypOptionenFuer(neuesObjekt?.objekt_typ)
 
   const anlegen = useMutation({
     mutationFn: () => {
@@ -44,6 +57,7 @@ export function KorrVorlagenListe() {
         code: neu.code.trim(),
         bezeichnung: neu.bezeichnung.trim(),
         anlass: neu.anlass,
+        dok_typ: neu.dok_typ,
         objekt: neu.objekt || null,
         kanal_standard: neu.kanal_standard,
       }
@@ -63,6 +77,12 @@ export function KorrVorlagenListe() {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">Vorlagen &amp; Korrespondenz</h1>
         <div className="ml-auto flex items-center gap-2">
+          <label className="text-sm text-gray-600" htmlFor="vorlagen-dok-typ">Dok-Typ</label>
+          <select id="vorlagen-dok-typ" value={dokTypFilter} onChange={e => setDokTypFilter(e.target.value)}
+            className="border border-gray-300 rounded px-2 py-1.5 text-sm">
+            <option value="">Alle</option>
+            {DOK_TYP_OPTIONEN.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
           <label className="text-sm text-gray-600" htmlFor="vorlagen-bereich">Geltungsbereich</label>
           <select id="vorlagen-bereich" value={bereich} onChange={e => setBereich(e.target.value)}
             className="border border-gray-300 rounded px-2 py-1.5 text-sm">
@@ -80,7 +100,7 @@ export function KorrVorlagenListe() {
 
       {formOffen && (
         <form
-          className="bg-white border border-gray-200 rounded-lg p-4 grid gap-3 md:grid-cols-5 items-end"
+          className="bg-white border border-gray-200 rounded-lg p-4 grid gap-3 md:grid-cols-6 items-end"
           onSubmit={e => { e.preventDefault(); setFehler(null); if (gueltig) anlegen.mutate() }}
         >
           <label className="text-sm">
@@ -96,14 +116,39 @@ export function KorrVorlagenListe() {
           </label>
           <label className="text-sm">
             <span className="text-gray-700">Anlass</span>
-            <select value={neu.anlass} onChange={e => setNeu(n => ({ ...n, anlass: e.target.value as VorlagenAnlass }))}
+            <select value={neu.anlass}
+              onChange={e => {
+                const anlass = e.target.value as VorlagenAnlass
+                // Dok-Typ aus dem Anlass vorbelegen, sofern er zum gewählten Objekt passt.
+                const vorschlag = dokTypAusAnlass(anlass)
+                setNeu(n => ({
+                  ...n, anlass,
+                  dok_typ: dokTypPasstZuObjektart(vorschlag, neuesObjekt?.objekt_typ) ? vorschlag : n.dok_typ,
+                }))
+              }}
               className="mt-1 w-full border border-gray-300 rounded px-2 py-1.5">
               {ANLASS_OPTIONEN.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
           <label className="text-sm">
+            <span className="text-gray-700">Dok-Typ (Pflicht)</span>
+            <select value={neu.dok_typ} required aria-label="Dok-Typ der neuen Vorlage"
+              onChange={e => setNeu(n => ({ ...n, dok_typ: e.target.value as VorlagenDokTyp }))}
+              className="mt-1 w-full border border-gray-300 rounded px-2 py-1.5">
+              {dokTypOptionen.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">
             <span className="text-gray-700">Objekt (leer = global)</span>
-            <select value={neu.objekt} onChange={e => setNeu(n => ({ ...n, objekt: e.target.value }))}
+            <select value={neu.objekt}
+              onChange={e => {
+                const art = (objekte ?? []).find(o => o.id === e.target.value)?.objekt_typ
+                setNeu(n => ({
+                  ...n, objekt: e.target.value,
+                  // unpassender Dok-Typ zur neuen Objektart -> zurueck auf Allg. Schriftverkehr
+                  dok_typ: dokTypPasstZuObjektart(n.dok_typ, art) ? n.dok_typ : 'allg_schriftverkehr',
+                }))
+              }}
               className="mt-1 w-full border border-gray-300 rounded px-2 py-1.5">
               <option value="">— global —</option>
               {(objekte ?? []).map(o => <option key={o.id} value={o.id}>{o.objektnummer} {o.bezeichnung}</option>)}
@@ -120,7 +165,7 @@ export function KorrVorlagenListe() {
             </label>
             <Button type="submit" disabled={!gueltig || anlegen.isPending}>Anlegen</Button>
           </div>
-          {fehler && <p role="alert" className="md:col-span-5 text-sm text-red-600">{fehler}</p>}
+          {fehler && <p role="alert" className="md:col-span-6 text-sm text-red-600">{fehler}</p>}
         </form>
       )}
 
@@ -135,6 +180,7 @@ export function KorrVorlagenListe() {
                 <th className="px-3 py-2">Bezeichnung</th>
                 <th className="px-3 py-2">Code</th>
                 <th className="px-3 py-2">Anlass</th>
+                <th className="px-3 py-2">Dok-Typ</th>
                 <th className="px-3 py-2">Geltung</th>
                 <th className="px-3 py-2">Kanal</th>
                 <th className="px-3 py-2">Aktive Version</th>
@@ -143,7 +189,7 @@ export function KorrVorlagenListe() {
             </thead>
             <tbody>
               {sichtbar.length === 0 && (
-                <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">Keine Vorlagen.</td></tr>
+                <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">Keine Vorlagen.</td></tr>
               )}
               {sichtbar.map(v => (
                 <tr key={v.id} className="border-t border-gray-100 hover:bg-gray-50">
@@ -154,6 +200,7 @@ export function KorrVorlagenListe() {
                   </td>
                   <td className="px-3 py-2 font-mono text-xs">{v.code}</td>
                   <td className="px-3 py-2">{ANLASS_LABEL[v.anlass] ?? v.anlass}</td>
+                  <td className="px-3 py-2">{DOK_TYP_LABEL[v.dok_typ] ?? v.dok_typ_anzeige ?? v.dok_typ}</td>
                   <td className="px-3 py-2">
                     {v.objekt ? (v.objekt_bezeichnung ?? objektName.get(v.objekt) ?? 'Objekt') : 'Global'}
                   </td>

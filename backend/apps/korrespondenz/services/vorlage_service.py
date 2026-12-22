@@ -14,6 +14,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from apps.korrespondenz import dok_typen
 from apps.korrespondenz.models import Textbaustein, Vorlage, VorlagenVersion
 
 BEARBEITBARE_FELDER = (
@@ -141,17 +142,48 @@ def freigeben(version: VorlagenVersion, user) -> VorlagenVersion:
     return version
 
 
-def lege_vorlage_an(*, code: str, bezeichnung: str, anlass: str, objekt=None, briefbogen=None,
+def pruefe_dok_typ_zu_objekt(vorlage: Vorlage, objekt) -> None:
+    """``ValidationError``, wenn der Dok-Typ der Vorlage nicht zur Objektart passt.
+
+    ``objekt=None`` (globale Vorlage ohne Objektbezug) ist immer in Ordnung - dort
+    prueft erst die Verwendung (Serienlauf / Schreiben) gegen das konkrete Objekt.
+    """
+    if objekt is None:
+        return
+    pruefe_dok_typ_zu_objektart(vorlage.dok_typ, objekt.objekt_typ)
+
+
+def pruefe_dok_typ_zu_objektart(dok_typ: str, objekt_typ: str) -> None:
+    if dok_typen.passt_zu_objektart(dok_typ, objekt_typ):
+        return
+    eintrag = dok_typen.eintrag(dok_typ)
+    arten = ' und '.join(eintrag.objektarten)
+    raise ValidationError(
+        f'Vorlage mit Dok-Typ {eintrag.anzeige} ist nur für {arten}-Objekte '
+        f'(dieses Objekt ist {objekt_typ}).')
+
+
+def lege_vorlage_an(*, code: str, bezeichnung: str, anlass: str, dok_typ: str = None,
+                    objekt=None, briefbogen=None,
                     kanal_standard: str = 'brief', einzeln_bearbeitbar: bool = False,
                     user=None) -> Vorlage:
-    """Legt eine Vorlage (ohne Version) an; ``code`` ist je Objekt (bzw. global) eindeutig."""
+    """Legt eine Vorlage (ohne Version) an; ``code`` ist je Objekt (bzw. global) eindeutig.
+
+    ``dok_typ`` leer -> Standard aus dem Anlass (``dok_typen.aus_anlass``).
+    """
+    dok_typ = dok_typ or dok_typen.aus_anlass(anlass)
+    if dok_typ not in dict(dok_typen.CHOICES):
+        raise ValidationError(f'Unbekannter Dok-Typ "{dok_typ}".')
+    if objekt is not None:
+        pruefe_dok_typ_zu_objektart(dok_typ, objekt.objekt_typ)
     if Vorlage.objects.filter(code=code, objekt=objekt).exists():
         wo = 'für dieses Objekt' if objekt is not None else 'global'
         raise ValidationError(f'Es gibt bereits eine Vorlage mit dem Code "{code}" ({wo}).')
     if anlass in IMMER_EINZELN_BEARBEITBAR:
         einzeln_bearbeitbar = True
     return Vorlage.objects.create(
-        code=code, bezeichnung=bezeichnung, anlass=anlass, objekt=objekt, briefbogen=briefbogen,
+        code=code, bezeichnung=bezeichnung, anlass=anlass, dok_typ=dok_typ, objekt=objekt,
+        briefbogen=briefbogen,
         kanal_standard=kanal_standard, einzeln_bearbeitbar=einzeln_bearbeitbar, erstellt_von=user,
     )
 

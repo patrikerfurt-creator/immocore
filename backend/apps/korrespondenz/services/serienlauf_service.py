@@ -36,7 +36,7 @@ from django.utils import timezone
 from apps.korrespondenz.models import Schreiben, Serienlauf
 from apps.personen.models import EigentumsVerhaeltnis
 
-from . import druckstapel_service, eingabefelder_service, schreiben_service, zustell_service
+from . import druckstapel_service, eingabefelder_service, schreiben_service, vorlage_service, zustell_service
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,7 @@ def anlegen(version, objekt, *, empfaenger_filter=None, eingabewerte=None,
         raise ValidationError(f'{version} ist nicht freigegeben.')
     if version.vorlage.objekt_id not in (None, objekt.pk):
         raise ValidationError('Die Vorlage gehört zu einem anderen Objekt.')
+    vorlage_service.pruefe_dok_typ_zu_objekt(version.vorlage, objekt)
     # Ein Sonderumlage-Anschreiben braucht den konkreten Sonderumlage-Bezug (Pro-Eigentümer-Betrag,
     # Raten). Ohne ihn fehlt dem Render der ``sonderumlage``-Kontext. Der generische Serienbrief kann
     # den Bezug nicht liefern - solche Anschreiben entstehen nur über die Sonderumlage-Detailseite.

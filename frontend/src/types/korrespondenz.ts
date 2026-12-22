@@ -13,6 +13,16 @@ export type VorlagenAnlass =
   | 'vorgang_antwort'
   | 'sonderumlage'
 
+/** Dok-Typ der Vorlage: bestimmt die Ablage des fertigen Briefs (Spiegel von korrespondenz/dok_typen.py). */
+export type VorlagenDokTyp =
+  | 'allg_schriftverkehr'
+  | 'weg_abrechnung'
+  | 'einzelwirtschaftsplan'
+  | 'mahnung'
+  | 'bk_abrechnung'
+  | 'einladung_etv'
+  | 'sonderumlage'
+
 export type VorlagenKanal = 'brief' | 'email' | 'beides'
 
 export type VorlagenVersionStatus = 'entwurf' | 'freigegeben' | 'abgeloest'
@@ -59,6 +69,8 @@ export interface Vorlage {
   code: string
   bezeichnung: string
   anlass: VorlagenAnlass
+  dok_typ: VorlagenDokTyp
+  dok_typ_anzeige?: string
   objekt: string | null
   objekt_bezeichnung?: string | null
   briefbogen: string | null
@@ -72,12 +84,12 @@ export interface Vorlage {
   geaendert_am?: string
 }
 
-export type VorlageCreatePayload = Pick<Vorlage, 'code' | 'bezeichnung' | 'anlass'> &
+export type VorlageCreatePayload = Pick<Vorlage, 'code' | 'bezeichnung' | 'anlass' | 'dok_typ'> &
   Partial<Pick<Vorlage, 'objekt' | 'briefbogen' | 'kanal_standard' | 'einzeln_bearbeitbar' | 'aktiv'>>
 
 // Code, Anlass und Objekt sind nach dem Anlegen fest (Backend: VorlageAendernSerializer).
 export type VorlageUpdatePayload = Partial<
-  Pick<Vorlage, 'bezeichnung' | 'briefbogen' | 'kanal_standard' | 'einzeln_bearbeitbar' | 'aktiv'>
+  Pick<Vorlage, 'bezeichnung' | 'dok_typ' | 'briefbogen' | 'kanal_standard' | 'einzeln_bearbeitbar' | 'aktiv'>
 >
 
 export interface VorlagenVersion {

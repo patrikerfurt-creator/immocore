@@ -24,8 +24,8 @@ class VorlageAnlageInline(admin.TabularInline):
 @admin.register(Vorlage)
 class VorlageAdmin(admin.ModelAdmin):
     inlines = [VorlageAnlageInline]
-    list_display = ('code', 'bezeichnung', 'anlass', 'objekt', 'kanal_standard', 'aktiv')
-    list_filter = ('anlass', 'kanal_standard', 'aktiv')
+    list_display = ('code', 'bezeichnung', 'anlass', 'dok_typ', 'objekt', 'kanal_standard', 'aktiv')
+    list_filter = ('anlass', 'dok_typ', 'kanal_standard', 'aktiv')
     search_fields = ('code', 'bezeichnung')
     raw_id_fields = ('objekt', 'briefbogen', 'aktive_version')
 

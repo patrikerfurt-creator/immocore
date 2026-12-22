@@ -10,7 +10,9 @@ import { useObjektStore } from '../../../stores/objekt'
 import { ZustellungenUebersicht } from '../../../components/ZustellungenUebersicht'
 import type { Eingabefeld, Serienlauf, Vorlage, ZustellKanal } from '../../../types'
 import { eingabewerteAufbereiten } from '../editor/PdfVorschauPanel'
-import { ANLASS_LABEL, KANAL_LABEL, ZUSTELL_KANAL_LABEL } from '../konstanten'
+import {
+  ANLASS_LABEL, DOK_TYP_LABEL, KANAL_LABEL, ZUSTELL_KANAL_LABEL, dokTypObjektHinweis, dokTypPasstZuObjektart,
+} from '../konstanten'
 import { EingabefelderFormular } from '../schreiben/EingabefelderFormular'
 import { PdfAnzeige } from '../schreiben/PdfAnzeige'
 import { fehlendePflichtfelder, istMahnAnlass, type EingabeWerte } from '../schreiben/schreibenKonstanten'
@@ -55,6 +57,13 @@ export function SerienbriefAssistentPage() {
   const moegliche = useMemo(() => serienbriefVorlagen(vorlagen ?? []), [vorlagen])
   const vorlage = moegliche.find(v => v.id === vorlageId) ?? null
   const objektFest = !!vorlage?.objekt
+  // Objekte, zu deren Objektart der Dok-Typ der Vorlage passt (WEG-Abrechnung nur WEG, BK-Abrechnung nur ZH/SEV).
+  const passendeObjekte = useMemo(
+    () => (objekte ?? []).filter(o => !vorlage || dokTypPasstZuObjektart(vorlage.dok_typ, o.objekt_typ)),
+    [objekte, vorlage],
+  )
+  const gewaehltesObjekt = (objekte ?? []).find(o => o.id === objektId)
+  const dokTypHinweis = vorlage && gewaehltesObjekt ? dokTypObjektHinweis(vorlage.dok_typ, gewaehltesObjekt.objekt_typ) : null
 
   const { data: versionen } = useQuery({
     queryKey: ['korrespondenz-vorlage-versionen', vorlage?.id],
@@ -109,7 +118,7 @@ export function SerienbriefAssistentPage() {
   const gesperrt = !!laufId // Schreiben sind schon erzeugt: Schritte 1–3 lassen sich nicht mehr ändern
   const weiterOk: Record<number, boolean> = {
     1: !!vorlage,
-    2: !!objektId,
+    2: !!objektId && !dokTypHinweis,
     3: fehlend.length === 0,
   }
 
@@ -149,6 +158,7 @@ export function SerienbriefAssistentPage() {
                       <span className="block text-gray-500">
                         {ANLASS_LABEL[v.anlass] ?? v.anlass} · {KANAL_LABEL[v.kanal_standard] ?? v.kanal_standard}
                         {' · '}{v.objekt ? (v.objekt_bezeichnung ?? 'Objekt') : 'Global'}
+                        {v.dok_typ && ` · Dok-Typ: ${DOK_TYP_LABEL[v.dok_typ] ?? v.dok_typ}`}
                       </span>
                     </span>
                   </label>
@@ -161,9 +171,10 @@ export function SerienbriefAssistentPage() {
         {schritt === 2 && (
           <section aria-label="Empfängerkreis" className="space-y-3">
             <h2 className="font-medium text-gray-800">2. Empfängerkreis</h2>
-            <EmpfaengerkreisSchritt objekte={objekte ?? []} objektId={objektId} objektFest={objektFest}
+            <EmpfaengerkreisSchritt objekte={passendeObjekte} objektId={objektId} objektFest={objektFest}
               onObjekt={id => { setObjektId(id); setAuswahl(a => ({ ...a, ausnahmen: {} })) }}
               auswahl={auswahl} onChange={setAuswahl} />
+            {dokTypHinweis && <p role="alert" className="text-sm text-red-600">{dokTypHinweis}</p>}
           </section>
         )}
 

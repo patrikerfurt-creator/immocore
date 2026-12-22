@@ -18,6 +18,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from apps.dokumente.models import Dokument
+from apps.korrespondenz import dok_typen
 
 from . import brief_layout_service
 from .render_service import RenderFehler
@@ -99,15 +100,27 @@ def _dokument_datum(kontext: dict):
     return (kontext.get('schreiben') or {}).get('datum') or timezone.localdate()
 
 
+def _dok_typ_des_schreibens(schreiben):
+    """Katalogeintrag aus der Vorlage des Schreibens (ohne Vorlage: Allg. Schriftverkehr)."""
+    version = schreiben.vorlage_version if schreiben.vorlage_version_id else None
+    wert = version.vorlage.dok_typ if version is not None else ''
+    return dok_typen.eintrag(wert)
+
+
 def lege_pdf_ab(pdf: bytes, schreiben, betreff: str, kontext: dict, hochgeladen_von) -> Dokument:
-    """Legt das PDF als revisionssicheres ``Dokument`` (Typ ``korrespondenz``) ab."""
+    """Legt das PDF als revisionssicheres ``Dokument`` ab.
+
+    ``kategorie`` und ``dokument_typ`` stammen aus dem Dok-Typ der Vorlage; die
+    Ablageregeln sortieren das Dokument daraufhin in die Akte ein.
+    """
+    dok_typ = _dok_typ_des_schreibens(schreiben)
     dateiname = f'{schreiben.nummer}.pdf'
     return Dokument.objects.create(
         datei=ContentFile(pdf, name=dateiname),
         dateiname=dateiname,
         titel=f'{schreiben.nummer} {betreff}'[:200],
-        kategorie=DOKUMENT_KATEGORIE,
-        dokument_typ='korrespondenz',
+        kategorie=dok_typ.kategorie,
+        dokument_typ=dok_typ.dokument_typ,
         beschreibung=betreff,
         dokument_datum=_dokument_datum(kontext),
         hochgeladen_von=hochgeladen_von,

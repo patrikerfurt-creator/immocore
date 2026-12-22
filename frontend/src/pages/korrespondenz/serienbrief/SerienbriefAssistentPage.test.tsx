@@ -37,7 +37,7 @@ const epostLaden = vi.mocked(serienlaeufeApi.epostPaket)
 
 function vorlage(teil: Partial<Vorlage> = {}): Vorlage {
   return {
-    id: 'v1', code: 'etv_einladung', bezeichnung: 'ETV-Einladung', anlass: 'etv_einladung', objekt: null,
+    id: 'v1', code: 'etv_einladung', bezeichnung: 'ETV-Einladung', anlass: 'etv_einladung', dok_typ: 'einladung_etv', objekt: null,
     briefbogen: null, kanal_standard: 'brief', einzeln_bearbeitbar: false, aktive_version: 'ver1', aktiv: true, ...teil,
   }
 }
@@ -118,6 +118,25 @@ beforeEach(() => {
   epostLaden.mockResolvedValue(new Blob(['PK'], { type: 'application/zip' }))
   URL.createObjectURL = vi.fn(() => 'blob:serienbrief-1')
   URL.revokeObjectURL = vi.fn()
+})
+
+describe('Dok-Typ und Objektart', () => {
+  it('bietet bei einer WEG-Abrechnungs-Vorlage nur WEG-Objekte an', async () => {
+    vi.mocked(vorlagenApi.list).mockResolvedValue([
+      vorlage({ id: 'v-weg', code: 'weg_abr', bezeichnung: 'WEG-Abrechnung Anschreiben', anlass: 'eigentuemer_allgemein', dok_typ: 'weg_abrechnung' }),
+    ])
+    vi.mocked(objekteApi.list).mockResolvedValue([
+      { id: 'o1', objektnummer: '1001', bezeichnung: 'WEG Haus', objekt_typ: 'WEG' } as never,
+      { id: 'o2', objektnummer: '1002', bezeichnung: 'Zinshaus', objekt_typ: 'ZH' } as never,
+    ])
+    rendere()
+    expect(await screen.findByText(/Dok-Typ: WEG-Abrechnung/)).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('radio', { name: /WEG-Abrechnung Anschreiben/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Weiter' }))
+    const objektAuswahl = screen.getByLabelText(/^Objekt [*]/)
+    expect(within(objektAuswahl).queryByRole('option', { name: /Zinshaus/ })).not.toBeInTheDocument()
+    expect(within(objektAuswahl).getByRole('option', { name: /WEG Haus/ })).toBeInTheDocument()
+  })
 })
 
 describe('serienbriefVorlagen', () => {

@@ -8,7 +8,7 @@ import type {
   Eingabefeld, PersonList, SchreibenCreatePayload, SchreibenDetail, SchreibenKanal, Vorlage, VorlagenAnlass,
 } from '../../../types'
 import { eingabewerteAufbereiten } from '../editor/PdfVorschauPanel'
-import { ANLASS_LABEL } from '../konstanten'
+import { ANLASS_LABEL, DOK_TYP_LABEL } from '../konstanten'
 import { EingabefelderFormular } from './EingabefelderFormular'
 import {
   KANAL_WAHL, fehlendePflichtfelder, istMahnAnlass, type EingabeWerte,
@@ -235,6 +235,11 @@ export function SchreibenErstellenDialog({
                 ))}
               </select>
             </label>
+            {vorlage?.dok_typ && (
+              <p className="text-sm text-gray-600">
+                Dok-Typ (Ablage in der Akte): <span className="font-medium">{DOK_TYP_LABEL[vorlage.dok_typ] ?? vorlage.dok_typ}</span>
+              </p>
+            )}
             {vorlagen && zurAuswahl.length === 0 && (
               <p className="text-sm text-amber-700">Keine aktive Vorlage mit freigegebener Version für diesen Anlass.</p>
             )}

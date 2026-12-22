@@ -13,6 +13,8 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
+from apps.korrespondenz import dok_typen
+
 
 class Briefbogen(models.Model):
     """Absender-, Infoblock- und Fußzeilendaten des Briefbogens (3.1)."""
@@ -82,6 +84,11 @@ class Vorlage(models.Model):
     code = models.CharField(max_length=50)
     bezeichnung = models.CharField(max_length=150)
     anlass = models.CharField(max_length=40, choices=ANLASS_CHOICES)
+    dok_typ = models.CharField(
+        max_length=30, choices=dok_typen.CHOICES, default=dok_typen.DEFAULT,
+        help_text='Bestimmt, als welches Dokument der fertige Brief abgelegt wird '
+                  '(Gliederung der Akte). Gilt immer aus der Vorlage.',
+    )
     objekt = models.ForeignKey(
         'objekte.Objekt', on_delete=models.PROTECT,
         null=True, blank=True, related_name='korrespondenz_vorlagen',

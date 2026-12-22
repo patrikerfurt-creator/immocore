@@ -30,7 +30,8 @@ class EditorBasis(VersandTestBasis):
         return user
 
     def neue_vorlage(self, **kw):
-        daten = {'code': 'neu', 'bezeichnung': 'Neue Vorlage', 'anlass': 'eigentuemer_allgemein'}
+        daten = {'code': 'neu', 'bezeichnung': 'Neue Vorlage', 'anlass': 'eigentuemer_allgemein',
+                 'dok_typ': 'allg_schriftverkehr'}
         daten.update(kw)
         antwort = self.client.post(BASIS + 'vorlagen/', daten, format='json')
         self.assertEqual(antwort.status_code, 201, antwort.content)
@@ -94,6 +95,7 @@ class VorlagenApiTest(EditorBasis):
         self.neue_vorlage(objekt=objekt)
         antwort = self.client.post(BASIS + 'vorlagen/', {
             'code': 'neu', 'bezeichnung': 'x', 'anlass': 'eigentuemer_allgemein', 'objekt': objekt,
+            'dok_typ': 'allg_schriftverkehr',
         }, format='json')
         self.assertEqual(antwort.status_code, 400)
         self.assertIn('bereits', antwort.json()['detail'])

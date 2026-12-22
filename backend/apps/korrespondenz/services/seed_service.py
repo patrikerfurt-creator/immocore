@@ -24,6 +24,7 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 
 from apps.dokumente.models import Dokument
+from apps.korrespondenz import dok_typen
 from apps.korrespondenz.models import Briefbogen, Vorlage, VorlageAnlage, VorlagenVersion
 
 from . import blockstruktur_service, eingabefelder_service, seed_daten
@@ -78,6 +79,7 @@ def pruefe_vorlagen_daten(daten: dict) -> list:
 def _lege_vorlage_an(daten: dict) -> Vorlage:
     vorlage = Vorlage.objects.create(
         code=daten['code'], bezeichnung=daten['bezeichnung'], anlass=daten['anlass'],
+        dok_typ=daten.get('dok_typ') or dok_typen.aus_anlass(daten['anlass']),
         objekt=None, briefbogen=None, kanal_standard=daten['kanal_standard'],
         einzeln_bearbeitbar=daten['einzeln_bearbeitbar'], aktive_version=None, aktiv=True,
     )
