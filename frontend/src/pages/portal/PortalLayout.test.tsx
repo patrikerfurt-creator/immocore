@@ -4,12 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PortalLayout } from './PortalLayout'
-import { sepaMandatStatus } from '../../api/portal'
+import { portalKontext, sepaMandatStatus } from '../../api/portal'
 import type { SepaMandatStatus } from '../../api/portal'
 
 vi.mock('../../api/portal', async () => {
   const echt = await vi.importActual<typeof import('../../api/portal')>('../../api/portal')
-  return { ...echt, sepaMandatStatus: vi.fn() }
+  return { ...echt, sepaMandatStatus: vi.fn(), portalKontext: vi.fn() }
 })
 
 function status(teil: Partial<SepaMandatStatus>): SepaMandatStatus {
@@ -38,6 +38,7 @@ function rendere() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.setItem('portal_token', 'abc')
+  vi.mocked(portalKontext).mockResolvedValue({ rolle: 'eigentuemer', name: 'Eva Eigen', vertretene: [] })
 })
 
 describe('PortalLayout SEPA-Button', () => {

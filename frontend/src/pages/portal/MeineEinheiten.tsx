@@ -6,6 +6,8 @@ import {
 } from '../../api/portal'
 import { findNaechsteFaelligkeit, findSaldoFuerEinheit, formatDatum, formatGeld, KontoReiter } from './KontoReiter'
 import { VorgaengeReiter } from './VorgaengeReiter'
+import { DokumenteListe } from './DokumenteListe'
+import { usePortalKontext } from './PortalKontextContext'
 
 /**
  * Einheiten-Ansicht im Button-Layout (Layout-Update v1.0).
@@ -17,7 +19,7 @@ import { VorgaengeReiter } from './VorgaengeReiter'
  *
  * Stammdaten je Einheit (Spec 1a, Kap. 6.1) sowie Personenkonto und
  * Vorgänge (Spec 1, Kap. 8) sind hier mit echten Daten gefüllt; der
- * Dokumente-Reiter bleibt bewusst Platzhalter (folgt separat).
+ * Dokumente-Reiter zeigt das Portal-Postfach der Einheit.
  */
 const NUTZUNGSART_LABEL: Record<string, string> = {
   Wohnung: 'Wohnung',
@@ -71,11 +73,12 @@ function KennzahlKarte({
  * Lade-/Fehler-/Leer-Fallunterscheidung nicht den Hauptrender aufbläht. */
 function KennzahlKartenPaar({
   einheit,
-  saldo, saldoLaedt, saldoFehler,
+  saldo, saldoMehrere, saldoLaedt, saldoFehler,
   faelligkeit, faelligkeitLaedt, faelligkeitFehler,
 }: {
   einheit: PortalEinheit
   saldo: PortalSaldo | undefined
+  saldoMehrere?: boolean
   saldoLaedt: boolean
   saldoFehler: boolean
   faelligkeit: PortalFaelligkeit | undefined
@@ -89,7 +92,10 @@ function KennzahlKartenPaar({
     saldoWert = '—'
     saldoHinweis = 'Konnte nicht geladen werden.'
   } else if (!saldoLaedt) {
-    if (saldo) {
+    if (saldoMehrere) {
+      saldoWert = '—'
+      saldoHinweis = 'Mehrere Eigentümer — siehe Reiter „Konto“'
+    } else if (saldo) {
       saldoWert = formatGeld(saldo.gesamtsaldo)
       const istGuthaben = Number(saldo.gesamtsaldo) >= 0
       saldoHinweis = istGuthaben ? 'Guthaben' : 'Rückstand'
@@ -132,9 +138,12 @@ function KennzahlKartenPaar({
   )
 }
 
-function EinheitDetails({ einheit }: { einheit: PortalEinheit }) {
+function EinheitDetails({ einheit, mitEigentuemer }: { einheit: PortalEinheit; mitEigentuemer: boolean }) {
   const zeilen: [string, string][] = [
     ['Einheitsnummer', einheit.einheit_nr],
+    ...(mitEigentuemer && einheit.eigentuemer?.length
+      ? [['Eigentümer', einheit.eigentuemer.map(e => e.name).join(', ')] as [string, string]]
+      : []),
     ['Lage', einheit.lage || '—'],
     ['Nutzungsart', NUTZUNGSART_LABEL[einheit.nutzungsart] ?? einheit.nutzungsart],
     ['Miteigentumsanteil', formatMea(einheit.miteigentumsanteil)],
@@ -158,26 +167,23 @@ function EinheitDetails({ einheit }: { einheit: PortalEinheit }) {
   )
 }
 
-/** Gestrichelte Platzhalterfläche aus dem Mockup (.placeholder). */
-function Platzhalter({ text }: { text: string }) {
-  return (
-    <div className="mt-[18px] px-6 py-[26px] text-center text-[13.5px] text-portal-soft bg-white border border-dashed border-portal-line rounded-[10px]">
-      {text}
-    </div>
-  )
-}
-
 export function MeineEinheiten() {
+  // Der Eigentümer-Filter des Bevollmächtigten gehört in jeden queryKey.
+  const { eigentuemerId, istBevollmaechtigter } = usePortalKontext()
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['portal', 'einheiten'],
-    queryFn: meineEinheiten,
+    queryKey: ['portal', 'einheiten', eigentuemerId],
+    queryFn: () => meineEinheiten(eigentuemerId),
   })
 
   // Dieselben queryKeys wie in KontoReiter — react-query teilt sich die
   // Anfrage, die Kennzahl-Karten oben brauchen die Werte aber unabhängig
   // vom gerade aktiven Reiter.
-  const saldoQuery = useQuery({ queryKey: ['portal', 'saldo'], queryFn: meinSaldo })
-  const faelligkeitenQuery = useQuery({ queryKey: ['portal', 'faelligkeiten'], queryFn: meineFaelligkeiten })
+  const saldoQuery = useQuery({
+    queryKey: ['portal', 'saldo', eigentuemerId], queryFn: () => meinSaldo(eigentuemerId),
+  })
+  const faelligkeitenQuery = useQuery({
+    queryKey: ['portal', 'faelligkeiten', eigentuemerId], queryFn: () => meineFaelligkeiten(eigentuemerId),
+  })
 
   // Auswahl über IDs statt Indizes: so bleibt die Auswahl stabil, wenn der
   // Server die Liste in anderer Reihenfolge liefert. `null` heißt "noch nichts
@@ -271,6 +277,11 @@ export function MeineEinheiten() {
                 }`}
               >
                 {e.einheit_nr}
+                {istBevollmaechtigter && e.eigentuemer?.length ? (
+                  <span className="block text-[11px] font-normal opacity-80">
+                    {e.eigentuemer.map(x => x.name).join(', ')}
+                  </span>
+                ) : null}
               </button>
             )
           })}
@@ -285,6 +296,7 @@ export function MeineEinheiten() {
           <KennzahlKartenPaar
             einheit={einheit}
             saldo={findSaldoFuerEinheit(saldoQuery.data, einheit.einheit_id)}
+            saldoMehrere={(saldoQuery.data ?? []).filter(s => s.einheit_id === einheit.einheit_id).length > 1}
             saldoLaedt={saldoQuery.isLoading}
             saldoFehler={saldoQuery.isError}
             faelligkeit={findNaechsteFaelligkeit(faelligkeitenQuery.data, einheit.einheit_id)}
@@ -311,23 +323,29 @@ export function MeineEinheiten() {
 
           {reiter === 'konto' && (
             <>
-              <EinheitDetails einheit={einheit} />
+              <EinheitDetails einheit={einheit} mitEigentuemer={istBevollmaechtigter} />
               <KontoReiter einheitId={einheit.einheit_id} />
             </>
           )}
           {reiter === 'dokumente' && (
-            <Platzhalter text="Dokumente zu dieser Einheit erscheinen hier." />
+            <DokumenteListe einheitId={einheit.einheit_id} />
           )}
           {reiter === 'vorgaenge' && (
-            <VorgaengeReiter einheitId={einheit.einheit_id} objektId={weg.objekt_id} />
+            <VorgaengeReiter
+              einheitId={einheit.einheit_id}
+              objektId={weg.objekt_id}
+              eigentuemer={einheit.eigentuemer}
+            />
           )}
         </>
       )}
 
       <div className="mt-[22px] bg-white border border-portal-line rounded-[10px] px-3.5 py-3 text-xs text-portal-soft">
-        Diese Ansicht zeigt ausschließlich Ihre eigenen Einheiten — serverseitig
+        {istBevollmaechtigter
+          ? 'Diese Ansicht zeigt ausschließlich die Einheiten der Eigentümer, die Sie vertreten.'
+          : `Diese Ansicht zeigt ausschließlich Ihre eigenen Einheiten — serverseitig
         gefiltert auf Ihre Person, unabhängig davon, wie viele WEGs oder Einheiten Sie
-        besitzen. Andere Eigentümer sind für Sie nicht einsehbar.
+        besitzen. Andere Eigentümer sind für Sie nicht einsehbar.`}
       </div>
     </div>
   )

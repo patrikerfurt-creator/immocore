@@ -178,8 +178,11 @@ class PortalKontoTest(APITestCase):
     def test_saldo_liefert_keine_internen_felder(self):
         response = self.client.get(SALDO_URL)
         eintrag = response.data[0]
-        for verbotenes_feld in ('status', 'sepa_mandat', 'eigentuemer_id', 'eigentuemer_ibans'):
+        # ``eigentuemer_id``/``eigentuemer_name`` sind seit P2c gewollt (Architektur 10.1):
+        # sie bezeichnen den vertretenen Eigentümer und müssen die eigene Person sein.
+        for verbotenes_feld in ('status', 'sepa_mandat', 'eigentuemer_ibans'):
             self.assertNotIn(verbotenes_feld, eintrag)
+        self.assertEqual(str(eintrag['eigentuemer_id']), str(self.person_a.id))
 
     # ------------------------------------------------------------------
     # Fälligkeiten

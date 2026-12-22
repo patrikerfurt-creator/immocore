@@ -2,10 +2,15 @@ from django.contrib import admin
 
 from .models import (
     PersonStammdatenAenderung,
+    PortalEinwilligung,
     PortalSepaMandatAenderung,
     PortalSession,
+    PortalDokumentAbruf,
     PortalToken,
     PortalZugang,
+    PortalZustellung,
+    WerbeExport,
+    PortoStaffel,
 )
 
 
@@ -15,7 +20,7 @@ class PortalZugangAdmin(admin.ModelAdmin):
                     'erstaktivierung_am', 'letzter_login')
     list_filter = ('aktiv',)
     search_fields = ('person__nachname', 'person__firmenname', 'person__personennummer')
-    readonly_fields = ('erstellt_am', 'geaendert_am')
+    readonly_fields = ('erstellt_am', 'geaendert_am', 'ruht_seit')
     raw_id_fields = ('person',)
 
 
@@ -45,7 +50,8 @@ class PersonStammdatenAenderungAdmin(admin.ModelAdmin):
     list_display = ('zeitstempel', 'person', 'feld', 'alter_wert', 'neuer_wert', 'quelle')
     list_filter = ('feld', 'quelle')
     search_fields = ('person__nachname', 'person__firmenname')
-    readonly_fields = ('person', 'feld', 'alter_wert', 'neuer_wert', 'quelle', 'zeitstempel')
+    readonly_fields = ('person', 'feld', 'alter_wert', 'neuer_wert', 'quelle', 'zugang',
+                       'zeitstempel')
 
     def has_add_permission(self, request):
         return False
@@ -77,3 +83,66 @@ class PortalSepaMandatAenderungAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(PortalEinwilligung)
+class PortalEinwilligungAdmin(admin.ModelAdmin):
+    """Einwilligungs-Nachweis — im Admin nur lesbar (append-only)."""
+
+    list_display = ('zeitpunkt', 'person', 'art', 'wert', 'quelle', 'text_version')
+    list_filter = ('art', 'wert', 'quelle')
+    search_fields = ('person__nachname', 'person__firmenname')
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class NurLesenAdmin(admin.ModelAdmin):
+    """Nachweis-Modelle: im Admin nur lesbar."""
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PortalZustellung)
+class PortalZustellungAdmin(NurLesenAdmin):
+    list_display = ('titel', 'person', 'zugang', 'quelle', 'bereitgestellt_am',
+                    'benachrichtigt_am', 'zuerst_abgerufen_am', 'zurueckgezogen_am')
+    list_filter = ('quelle', 'kopie_kanal', 'kopie_status')
+    search_fields = ('titel', 'person__nachname', 'person__firmenname')
+
+
+@admin.register(PortalDokumentAbruf)
+class PortalDokumentAbrufAdmin(NurLesenAdmin):
+    list_display = ('zeitpunkt', 'zustellung', 'zugang', 'art', 'ip')
+    list_filter = ('art',)
+
+
+@admin.register(PortoStaffel)
+class PortoStaffelAdmin(NurLesenAdmin):
+    list_display = ('gueltig_ab', 'bis_blatt', 'bezeichnung', 'preis_cent')
+    list_filter = ('gueltig_ab',)
+
+
+@admin.register(WerbeExport)
+class WerbeExportAdmin(NurLesenAdmin):
+    list_display = ('zeitpunkt', 'firma', 'anzahl_neu', 'anzahl_widerrufen', 'erstellt_von')
+    list_filter = ('firma',)

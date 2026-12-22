@@ -49,9 +49,11 @@ export function titelFuerAktion(aktion: SepaMandatAktion): string {
 interface Props {
   status: SepaMandatStatus
   onClose: () => void
+  /** Nur für Bevollmächtigte: Eigentümer, für den das Mandat gilt. */
+  eigentuemerId?: string | null
 }
 
-export function SepaMandatDialog({ status, onClose }: Props) {
+export function SepaMandatDialog({ status, onClose, eigentuemerId }: Props) {
   const queryClient = useQueryClient()
   const karteRef = useRef<HTMLDivElement>(null)
 
@@ -117,7 +119,10 @@ export function SepaMandatDialog({ status, onClose }: Props) {
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (!kannSenden) return
-    mutation.mutate({ schluessel, iban: ibanClean, ...(bic ? { bic } : {}) })
+    mutation.mutate({
+      schluessel, iban: ibanClean, ...(bic ? { bic } : {}),
+      ...(eigentuemerId ? { eigentuemer_id: eigentuemerId } : {}),
+    })
   }
 
   const titel = titelFuerAktion(erfolgAktion ?? aktion)
@@ -161,6 +166,17 @@ export function SepaMandatDialog({ status, onClose }: Props) {
                 Für {offenerBereich?.bezeichnung ?? 'den gewählten Bereich'} liegt bereits eine Anfrage vor
                 {offen.gueltig_bis ? ` (gültig bis ${formatDatumZeit(offen.gueltig_bis)})` : ''}.
                 {' '}Bitte prüfen Sie Ihr E-Mail-Postfach. Eine neue Anfrage ersetzt die bisherige.
+              </p>
+            )}
+            {offen && eigentuemerId && offen.eigentuemer_id && offen.eigentuemer_id !== eigentuemerId && (
+              <p role="note" className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded p-3">
+                Die offene Anfrage{offen.eigentuemer_name ? ` für ${offen.eigentuemer_name}` : ''} betrifft einen anderen
+                Eigentümer. Eine neue Anfrage verwirft die offene Anfrage (es gibt je Zugang nur eine).
+              </p>
+            )}
+            {eigentuemerId && status.eigentuemer_name && (
+              <p className="text-sm text-portal-ink">
+                Mandat für den Eigentümer <strong>{status.eigentuemer_name}</strong>.
               </p>
             )}
 
@@ -230,6 +246,7 @@ export function SepaMandatDialog({ status, onClose }: Props) {
             <p className="text-xs text-portal-soft">
               Sie erhalten einen Bestätigungslink an {status.empfaenger_email_maskiert ?? 'Ihre E-Mail-Adresse'}.
               {' '}Das Mandat wird erst mit Ihrer Bestätigung über diesen Link wirksam.
+              {eigentuemerId && ' Änderungen am Lastschriftmandat werden von der Verwaltung geprüft.'}
             </p>
 
             {mutation.isError && (

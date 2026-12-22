@@ -23,7 +23,7 @@ from django.db import transaction
 from apps.personen.models import Person, SEPAMandat
 from apps.personen.services.sepa_mandat import sammelmandat_fuer_person
 from ..models import PersonStammdatenAenderung, PortalZugang
-from . import zugang_service
+from . import bevollmaechtigter_service, zugang_service
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +92,25 @@ def _setze_ersten_listeneintrag(liste, wert: str, schluessel: tuple[str, ...]) -
 def protokolliere(
     person: Person, feld: str, alter_wert: str, neuer_wert: str,
     quelle: str = PersonStammdatenAenderung.QUELLE_PORTAL,
+    zugang: PortalZugang | None = None,
 ) -> None:
+    """``zugang`` = wer geändert hat (der handelnde Portal-Zugang), ``person`` = wessen
+    Daten geändert wurden; beides fällt bei Eigenänderungen zusammen."""
     PersonStammdatenAenderung.objects.create(
         person=person,
         feld=feld,
         alter_wert=alter_wert or '',
         neuer_wert=neuer_wert or '',
         quelle=quelle,
+        zugang=zugang,
     )
+
+
+def quelle_fuer(zugang: PortalZugang, person: Person, standard: str) -> str:
+    """Handelt ein Bevollmächtigter für ``person``, gilt die Quelle ``Portal-Bevollmächtigter``."""
+    if zugang.person_id != person.pk:
+        return PersonStammdatenAenderung.QUELLE_PORTAL_BEVOLLMAECHTIGTER
+    return standard
 
 
 # ---------------------------------------------------------------------------
@@ -113,9 +124,15 @@ ADRESSFELDER = ('strasse', 'hausnummer', 'plz', 'ort')
 
 
 @transaction.atomic
-def aktualisiere_kontakt(zugang: PortalZugang, daten: dict) -> Person:
-    """Adresse und/oder Telefon ändern. Nur übergebene Schlüssel wirken."""
-    person = zugang.person
+def aktualisiere_kontakt(zugang: PortalZugang, daten: dict, person: Person | None = None) -> Person:
+    """Adresse und/oder Telefon ändern. Nur übergebene Schlüssel wirken.
+
+    ``person=None`` → die eigenen Daten der handelnden Person; sonst die Daten
+    eines vom Zugang vertretenen Eigentümers (die Aufrufer lösen ihn über
+    ``zugang_service.eigentuemer_einzeln`` auf).
+    """
+    person = person or zugang.person
+    quelle = quelle_fuer(zugang, person, PersonStammdatenAenderung.QUELLE_PORTAL)
     zu_speichern: list[str] = []
 
     for feld in ADRESSFELDER:
@@ -126,7 +143,7 @@ def aktualisiere_kontakt(zugang: PortalZugang, daten: dict) -> Person:
         if neu != alt:
             setattr(person, feld, neu)
             zu_speichern.append(feld)
-            protokolliere(person, feld, alt, neu)
+            protokolliere(person, feld, alt, neu, quelle=quelle, zugang=zugang)
 
     if 'telefon' in daten:
         neu = (daten['telefon'] or '').strip()
@@ -137,7 +154,7 @@ def aktualisiere_kontakt(zugang: PortalZugang, daten: dict) -> Person:
                 person.telefonnummern, neu, ('nummer', 'telefon', 'wert')
             )
             zu_speichern.extend(['telefon', 'telefonnummern'])
-            protokolliere(person, 'telefon', alt, neu)
+            protokolliere(person, 'telefon', alt, neu, quelle=quelle, zugang=zugang)
 
     if zu_speichern:
         person.save(update_fields=zu_speichern)
@@ -159,6 +176,29 @@ def erste_iban(person: Person) -> str:
             return wert
     mandat = aktives_mandat(person)
     return mandat.iban if mandat else ''
+
+
+def eigentuemer_daten_dict(person: Person) -> dict:
+    """Daten eines (vertretenen) Eigentümers für ``GET portal/eigentuemer/<uuid>/``.
+
+    Bewusst ohne E-Mail: sie ist keine Login-Adresse des Zugangs, der den
+    Eigentümer vertritt, und wird im Portal nicht geändert."""
+    mandat = aktives_mandat(person)
+    return {
+        'id': person.id,
+        'personennummer': person.personennummer or '',
+        'name': person.name,
+        'anrede': person.anrede,
+        'strasse': person.strasse or '',
+        'hausnummer': person.hausnummer or '',
+        'plz': person.plz or '',
+        'ort': person.ort or '',
+        'telefon': erste_telefonnummer(person),
+        'iban': erste_iban(person),
+        'bic': mandat.bic if mandat else '',
+        'hat_aktives_mandat': mandat is not None,
+        'mandatsreferenz': mandat.mandatsreferenz if mandat else None,
+    }
 
 
 def _normalisiere_iban(wert: str) -> str:
@@ -188,7 +228,7 @@ MANDAT_HINWEIS = (
 
 
 @transaction.atomic
-def aktualisiere_bankverbindung(zugang: PortalZugang, daten: dict) -> dict:
+def aktualisiere_bankverbindung(zugang: PortalZugang, person: Person, daten: dict) -> dict:
     """IBAN auf der Person ändern — das SEPA-Mandat bleibt unangetastet.
 
     Seit dem Magic-Link-Flow (Architektur-Entscheid K2) ändert dieser Weg
@@ -198,11 +238,15 @@ def aktualisiere_bankverbindung(zugang: PortalZugang, daten: dict) -> dict:
     'iban'. Eine übergebene BIC hat keinen Speicherort mehr (Mandat-BIC wird
     nur über den Magic-Link-Flow gesetzt) und wird verworfen.
 
+    ``person`` ist der Eigentümer, dessen Bank geändert wird (bei Typ 100 die
+    eigene Person, bei einem Bevollmächtigten ein vertretener Eigentümer). Ein
+    Bevollmächtigter löst zusätzlich je Objekt eine Frontoffice-Aufgabe aus
+    (Lastschrift ohne Zustimmung des Kontoinhabers).
+
     Rückgabe: ``{'mandat_aktualisiert': False, 'mandatsreferenz': str|None}``
     — ``mandatsreferenz`` ist die des Sammelmandats; existiert ein Mandat,
     steht zusätzlich ``'hinweis'`` darin.
     """
-    person = zugang.person
     mandat = aktives_mandat(person)
 
     ergebnis = {
@@ -228,7 +272,13 @@ def aktualisiere_bankverbindung(zugang: PortalZugang, daten: dict) -> dict:
     alte_iban = _normalisiere_iban(erste_iban(person))
     if neue_iban != alte_iban:
         pflege_ibans(person, neue_iban)
-        protokolliere(person, 'iban', alte_iban, neue_iban)
+        protokolliere(
+            person, 'iban', alte_iban, neue_iban,
+            quelle=quelle_fuer(zugang, person, PersonStammdatenAenderung.QUELLE_PORTAL),
+            zugang=zugang,
+        )
+        if zugang.person_id != person.pk:
+            bevollmaechtigter_service.melde_bankaenderung(zugang, person, 'Bankverbindung (IBAN)')
 
     return ergebnis
 
@@ -283,7 +333,7 @@ def bestaetige_email(token_wert: str) -> Person:
         person.emails, neue_email, ('adresse', 'email', 'wert')
     )
     person.save(update_fields=['email', 'emails'])
-    protokolliere(person, 'email', alt, neue_email)
+    protokolliere(person, 'email', alt, neue_email, zugang=zugang)
 
     zugang.email_pending = ''
     zugang.save(update_fields=['email_pending', 'geaendert_am'])

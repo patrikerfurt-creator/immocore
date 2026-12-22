@@ -5,16 +5,19 @@ Eigene DRF-Authentication-Klasse statt SimpleJWT, weil ein Eigentümer
 bewusst keinen ``django.contrib.auth``-User hat (Begründung im Docstring
 von ``apps.portal.models``).
 
-Kernregel dieser Spec: die Person wird AUSSCHLIESSLICH aus dem
-Sitzungs-Token abgeleitet. Kein Portal-Endpunkt darf eine Personen- oder
-Einheiten-ID vom Client als Autorisierung akzeptieren.
+Kernregel dieser Spec: die handelnde Person und die Liste der von ihr
+vertretenen Eigentümer werden AUSSCHLIESSLICH aus dem Sitzungs-Token
+abgeleitet. Der Client wählt nur innerhalb der aus der Sitzung abgeleiteten
+Liste (``zugang_service.eigentuemer_auswahl``); eine fremde ID liefert 404.
 """
 from datetime import timedelta
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import authentication, exceptions, permissions
 
 from .models import PortalSession
+from .services import zugang_service
 
 _ZUGRIFF_SCHREIBINTERVALL = timedelta(minutes=5)
 
@@ -61,6 +64,14 @@ class PortalSessionAuthentication(authentication.BaseAuthentication):
         if not session.zugang.aktiv:
             raise exceptions.AuthenticationFailed('Sitzung ungültig oder abgelaufen.')
 
+        # Ruhender Zugang (Bevollmächtigter eingetragen, ausgetragen ohne neue
+        # Einladung, Bevollmächtigter ohne Vertretene): wirkt sofort auch auf
+        # laufende Sitzungen.
+        grund = zugang_service.ruht_grund(session.zugang)
+        if grund:
+            zugang_service.markiere_ruhend(session.zugang)
+            raise exceptions.AuthenticationFailed('Sitzung ungültig oder abgelaufen.')
+
         # Nur grob mitschreiben: ein DB-Write bei JEDEM Request wäre für
         # eine reine Aktivitätsanzeige unverhältnismäßig — eine Portal-Seite
         # setzt schnell mehrere Requests gleichzeitig ab.
@@ -71,10 +82,25 @@ class PortalSessionAuthentication(authentication.BaseAuthentication):
 
         request.portal_session = session
         request.portal_zugang = session.zugang
+        # Eine Abfrage je Request (am Zugang-Objekt gemerkt, siehe Service).
+        request.portal_vertretene = zugang_service.vertretene_eigentuemer(session.zugang)
         return (PortalNutzer(session.zugang), None)
 
     def authenticate_header(self, request):
         return self.keyword
+
+
+class EinwilligungErforderlich(exceptions.APIException):
+    """403 mit Code ``einwilligung_erforderlich`` (Spec 5.1, Sperre im Backend)."""
+
+    status_code = 403
+    default_code = 'einwilligung_erforderlich'
+
+    def __init__(self):
+        super().__init__(detail={
+            'code': 'einwilligung_erforderlich',
+            'detail': 'Bitte stimmen Sie zuerst der Zustellung über das Portal zu.',
+        })
 
 
 class PortalNutzer:
@@ -111,4 +137,20 @@ class IstPortalNutzer(permissions.BasePermission):
     message = 'Kein gültiger Portal-Zugang.'
 
     def has_permission(self, request, view):
-        return isinstance(getattr(request, 'user', None), PortalNutzer)
+        if not isinstance(getattr(request, 'user', None), PortalNutzer):
+            return False
+        # Einwilligungs-Sperre (Architektur 3): nur View-Attribut
+        # ``einwilligung_frei`` nimmt einen Endpunkt aus (Einwilligung, Abmelden).
+        if (not settings.PORTAL_EINWILLIGUNG_AKTIV
+                or getattr(view, 'einwilligung_frei', False)):
+            return True
+        # Import hier: einwilligung_service importiert models, auth wird von den
+        # Views geladen — vermeidet Importzyklen beim App-Start.
+        from .services import einwilligung_service
+        if not hasattr(request, 'portal_einwilligung_erforderlich'):
+            request.portal_einwilligung_erforderlich = (
+                einwilligung_service.einwilligung_erforderlich(request.portal_zugang)
+            )
+        if request.portal_einwilligung_erforderlich:
+            raise EinwilligungErforderlich()
+        return True

@@ -4,8 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { korrespondenzFehlerText, schreibenApi } from '../../../api/korrespondenz'
 import { Badge } from '../../../components/ui/Badge'
 import { Button } from '../../../components/ui/Button'
+import { ZustellKanalBadge } from '../../../components/ZustellKanalBadge'
+import { ZustellungenUebersicht } from '../../../components/ZustellungenUebersicht'
 import type { SchreibenDetail } from '../../../types'
-import { ANLASS_LABEL, KANAL_LABEL } from '../konstanten'
+import { ANLASS_LABEL, SCHREIBEN_KANAL_LABEL } from '../konstanten'
 import { PdfAnzeige } from './PdfAnzeige'
 import { SchreibenTextAnpassung } from './SchreibenTextAnpassung'
 import {
@@ -139,7 +141,7 @@ export function SchreibenPruefungPage() {
               <dt className="text-gray-500">Vorlage</dt>
               <dd>{schreiben.vorlage.bezeichnung}<br /><span className="text-xs text-gray-400">{ANLASS_LABEL[schreiben.vorlage.anlass] ?? schreiben.vorlage.anlass}</span></dd>
               <dt className="text-gray-500">Kanal</dt>
-              <dd>{KANAL_LABEL[schreiben.kanal as keyof typeof KANAL_LABEL] ?? schreiben.kanal}{schreiben.auch_brief && schreiben.kanal !== 'brief' ? ' + Brief' : ''}</dd>
+              <dd>{schreiben.kanal === 'portal' ? <ZustellKanalBadge kanal="portal" /> : (SCHREIBEN_KANAL_LABEL[schreiben.kanal] ?? schreiben.kanal)}{schreiben.auch_brief && schreiben.kanal !== 'brief' ? ' + Brief' : ''}</dd>
               <dt className="text-gray-500">Erstellt</dt><dd>{datumZeit(schreiben.erstellt_am)}</dd>
               {schreiben.freigegeben_am && (<><dt className="text-gray-500">Freigegeben</dt><dd>{datumZeit(schreiben.freigegeben_am)}</dd></>)}
               {schreiben.versendet_am && (<><dt className="text-gray-500">Versendet</dt><dd>{datumZeit(schreiben.versendet_am)}</dd></>)}
@@ -157,6 +159,8 @@ export function SchreibenPruefungPage() {
               <p>{schreiben.fehler}</p>
             </div>
           )}
+
+          {schreiben.kanal === 'portal' && <ZustellungenUebersicht quelle={{ schreiben: schreiben.id }} />}
 
           {meldung && (
             <div role={meldung.art === 'fehler' ? 'alert' : 'status'}
