@@ -107,6 +107,30 @@ def _dok_typ_des_schreibens(schreiben):
     return dok_typen.eintrag(wert)
 
 
+TITEL_MAX = 200
+
+
+def _einheit_text(schreiben) -> str:
+    """Einheit für den Dokumenttitel, z. B. ``Wohnung Nr. 416, 3. OG`` (ohne Einheit: leer)."""
+    if not schreiben.einheit_id:
+        return ''
+    nummer = (schreiben.einheit.einheit_nr or '').strip()
+    if nummer.isdigit():
+        nummer = f'Einheit {nummer}'
+    return ', '.join(t for t in (nummer, (schreiben.einheit.lage or '').strip()) if t)[:80]
+
+
+def dokument_titel(schreiben, betreff: str) -> str:
+    """``<Nummer> <Betreff> – <Einheit>``; bei Überlänge wird der Betreff gekürzt.
+
+    Ein Eigentümer mit mehreren Einheiten bekommt je Einheit ein Schreiben mit
+    gleichem Betreff - ohne die Einheit wären sie in der Akte nicht unterscheidbar.
+    """
+    einheit = _einheit_text(schreiben)
+    zusatz = f' – {einheit}' if einheit else ''
+    return f'{schreiben.nummer} {betreff}'[:TITEL_MAX - len(zusatz)].rstrip() + zusatz
+
+
 def lege_pdf_ab(pdf: bytes, schreiben, betreff: str, kontext: dict, hochgeladen_von) -> Dokument:
     """Legt das PDF als revisionssicheres ``Dokument`` ab.
 
@@ -118,7 +142,7 @@ def lege_pdf_ab(pdf: bytes, schreiben, betreff: str, kontext: dict, hochgeladen_
     return Dokument.objects.create(
         datei=ContentFile(pdf, name=dateiname),
         dateiname=dateiname,
-        titel=f'{schreiben.nummer} {betreff}'[:200],
+        titel=dokument_titel(schreiben, betreff),
         kategorie=dok_typ.kategorie,
         dokument_typ=dok_typ.dokument_typ,
         beschreibung=betreff,

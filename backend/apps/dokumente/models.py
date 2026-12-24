@@ -31,6 +31,12 @@ class DokumentQuerySet(models.QuerySet):
         return self.filter(
             Q(einheit=einheit)
             | Q(vorgang__einheit=einheit)
+            # Briefe haengen an der Person, kennen aber ihre Einheit. In die
+            # Wohnungsakte gehoeren nur die, deren Register ausdruecklich fuer
+            # Wohnungs- UND Eigentuemerakte gilt (WE01, WE02) - persoenlicher
+            # Schriftwechsel und Mahnungen bleiben allein beim Eigentuemer.
+            | Q(korrespondenz_schreiben__einheit=einheit,
+                register__aktenart=Aktenregister.AKTENART_WOHNUNG_EIGENTUEMER)
         ).distinct()
 
     def fuer_person(self, person):
