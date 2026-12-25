@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import {
   abmelden,
   einwilligungLaden,
@@ -134,7 +134,7 @@ export function PortalWillkommen() {
               {texte.zustellung.haken}
             </label>
           </div>
-          <p id="zustellung-erl" className="text-sm text-portal-soft mt-2 ml-7">
+          <p id="zustellung-erl" className="text-sm text-portal-soft mt-2 ml-7 whitespace-pre-line">
             {texte.zustellung.erlaeuterung}
           </p>
           {zeigeFehler && (
@@ -164,6 +164,7 @@ export function PortalWillkommen() {
               </div>
             ))}
           </fieldset>
+          <p className="text-sm text-portal-soft mt-3">{texte.zusatzkopie.hinweis}</p>
         </Abschnitt>
 
         <Abschnitt titel={texte.werbung.ueberschrift} kennzeichen="freiwillig">
@@ -183,6 +184,13 @@ export function PortalWillkommen() {
           </div>
           <p className="text-sm text-portal-soft mt-3">{texte.werbung.hinweis}</p>
         </Abschnitt>
+
+        <p className="text-sm text-portal-soft">
+          Wie wir Ihre Daten verarbeiten, lesen Sie in den{' '}
+          <Link to="/portal/datenschutz" target="_blank" className="text-portal-brand underline">
+            Datenschutzhinweisen zum Portal
+          </Link>.
+        </p>
 
         {serverFehler && <p role="alert" className="text-sm text-portal-debit">{serverFehler}</p>}
 
