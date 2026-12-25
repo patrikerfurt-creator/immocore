@@ -570,7 +570,7 @@ def _bereits_bereitgestellt(ev, person, zusteller):
         return None
     zustellung = PortalZustellung.objects.filter(
         zugang=zugang, person=person, ev=ev, quelle=PortalZustellung.QUELLE_VERSAMMLUNG,
-        zurueckgezogen_am__isnull=True,
+        zurueckgezogen_am__isnull=True, nachgetragen_am__isnull=True,
     ).order_by('-bereitgestellt_am').first()
     if zustellung is None:
         return None
