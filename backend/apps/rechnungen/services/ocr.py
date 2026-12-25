@@ -88,7 +88,7 @@ def ki_ocr_rechnung(rechnung) -> dict:
     pdf_data = base64.standard_b64encode(roh).decode("utf-8")
 
     client = anthropic.Anthropic(api_key=api_key)
-    model = getattr(settings, "ANTHROPIC_MODEL", "claude-sonnet-4-6")
+    model = settings.ANTHROPIC_MODEL
 
     message = client.messages.create(
         model=model,

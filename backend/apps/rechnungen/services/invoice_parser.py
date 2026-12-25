@@ -186,7 +186,7 @@ def _parse_with_ai(text: str) -> dict:
     try:
         client = anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
-            model=getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-6'),
+            model=settings.ANTHROPIC_MODEL,
             max_tokens=4000,  # claude-sonnet-5 denkt zuerst — Budget für Thinking + JSON
             system=_SYSTEM_PROMPT,
             messages=[{'role': 'user', 'content': f'Rechnungstext:\n\n{text[:8000]}'}],
@@ -217,7 +217,7 @@ def _parse_pdf_direct_with_ai(filepath: str) -> dict:
             pdf_data = base64.standard_b64encode(f.read()).decode('utf-8')
         client = anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
-            model=getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-6'),
+            model=settings.ANTHROPIC_MODEL,
             max_tokens=4000,  # claude-sonnet-5 denkt zuerst — Budget für Thinking + JSON
             system=_SYSTEM_PROMPT,
             messages=[{

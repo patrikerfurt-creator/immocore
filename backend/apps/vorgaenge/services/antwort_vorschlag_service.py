@@ -86,7 +86,7 @@ def _rufe_ki_auf(vorgang) -> tuple[str, str]:
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY nicht konfiguriert")
 
-    model = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+    model = settings.ANTHROPIC_MODEL
     client = anthropic.Anthropic(api_key=api_key)
 
     message = client.messages.create(
