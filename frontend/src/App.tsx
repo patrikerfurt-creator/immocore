@@ -85,6 +85,7 @@ import { PortalAnmelden } from './pages/portal/PortalAnmelden'
 import { PortalEmailBestaetigen } from './pages/portal/PortalEmailBestaetigen'
 import { PortalSepaMandatBestaetigen } from './pages/portal/PortalSepaMandatBestaetigen'
 import { PortalWillkommen } from './pages/portal/PortalWillkommen'
+import { PortalDatenschutz } from './pages/portal/PortalDatenschutz'
 import { MeineEinheiten } from './pages/portal/MeineEinheiten'
 import { MeineDaten } from './pages/portal/MeineDaten'
 import { PortalDokumenteSeite } from './pages/portal/DokumenteListe'
@@ -113,6 +114,7 @@ export default function App() {
           <Route path="/portal/anmelden/:token" element={<PortalAnmelden />} />
           <Route path="/portal/email-bestaetigen/:token" element={<PortalEmailBestaetigen />} />
           <Route path="/portal/sepa-mandat/bestaetigen/:token" element={<PortalSepaMandatBestaetigen />} />
+          <Route path="/portal/datenschutz" element={<PortalDatenschutz />} />
           <Route path="/portal/willkommen" element={<PortalWillkommen />} />
           <Route path="/portal" element={<PortalLayout />}>
             <Route index element={<Navigate to="/portal/einheiten" replace />} />

@@ -564,6 +564,7 @@ export interface EinwilligungTexte {
   zusatzkopie: {
     art: string
     ueberschrift: string
+    hinweis: string
     vorgabe: ZusatzkopieWert
     optionen: ZusatzkopieOption[]
   }

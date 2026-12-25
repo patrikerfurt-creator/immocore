@@ -111,8 +111,8 @@ def speichere_erstanmeldung(zugang, request, daten: dict) -> list:
 
     ``daten``: ``zustellung`` (Pflicht, True), ``zusatzkopie`` (Vorgabe
     ``keine``), ``werbung_demme``, ``werbung_maurer``. Schreibt immer
-    ``portal_zustellung`` und ``zusatzkopie``; Werbung nur bei Haken (bzw. als
-    Widerruf, wenn ein früherer Haken jetzt fehlt).
+    ``portal_zustellung`` und ``zusatzkopie``; Werbung nur bei neuem Haken oder
+    geändertem Text (bzw. als Widerruf, wenn ein früherer Haken jetzt fehlt).
     """
     if daten.get('zustellung') is not True:
         raise EinwilligungFehler(einwilligung_text.ZUSTELLUNG_HINWEIS_OHNE)
@@ -132,7 +132,11 @@ def speichere_erstanmeldung(zugang, request, daten: dict) -> list:
             wunsch = bool(daten.get(art))
             aktuell = _juengste(zugang, art)
             erteilt = aktuell is not None and aktuell.wert == PE.WERT_ERTEILT
-            if wunsch and not erteilt:
+            # Geänderter Wortlaut braucht einen neuen Nachweis: Die alte Zeile
+            # belegt nur den alten Text (z. B. ohne Weitergabe an Maurer).
+            text_neu = erteilt and aktuell.text_sha256 != einwilligung_text.text_mit_hash(
+                art, PE.WERT_ERTEILT, vertretene_namen(zugang))[2]
+            if wunsch and (not erteilt or text_neu):
                 wert = PE.WERT_ERTEILT
             elif not wunsch and erteilt:
                 wert = PE.WERT_WIDERRUFEN

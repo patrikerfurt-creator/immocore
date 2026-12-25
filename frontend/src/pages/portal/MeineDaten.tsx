@@ -393,7 +393,7 @@ function ZustellungSektion() {
               </p>
               <details className="mt-2">
                 <summary className="text-sm text-portal-brand cursor-pointer">Erteilten Text ansehen</summary>
-                <p className="text-sm text-portal-soft mt-2">{zustimmung.text}</p>
+                <p className="text-sm text-portal-soft mt-2 whitespace-pre-line">{zustimmung.text}</p>
               </details>
             </>
           ) : (
@@ -452,6 +452,10 @@ function ZustellungSektion() {
           })}
           <p className="text-sm text-portal-soft">{texte.werbung.hinweis}</p>
         </fieldset>
+
+        <a href="/portal/datenschutz" target="_blank" rel="noreferrer" className="text-sm text-portal-brand underline">
+          Datenschutzhinweise zum Portal
+        </a>
 
         <div aria-live="polite">
           {meldung && <p className="text-sm text-portal-credit">{meldung}</p>}

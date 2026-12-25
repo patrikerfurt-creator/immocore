@@ -30,7 +30,7 @@ const TEXTE: EinwilligungDaten['texte'] = {
     hinweis_ohne_zustimmung: 'Ohne Zustimmung geht es nicht.', text_sha256: 'x',
   },
   zusatzkopie: {
-    art: 'zusatzkopie', ueberschrift: 'Zusätzliche Kopie', vorgabe: 'keine',
+    art: 'zusatzkopie', ueberschrift: 'Zusätzliche Kopie', hinweis: 'Jederzeit änderbar', vorgabe: 'keine',
     optionen: [
       { wert: 'keine', bezeichnung: 'Nur im Portal', preis: 'kostenlos', beschreibung: 'b1', text_sha256: 'a' },
       { wert: 'email', bezeichnung: 'Per E-Mail', preis: 'kostenlos', beschreibung: 'b2', text_sha256: 'b' },
@@ -82,6 +82,13 @@ describe('PortalWillkommen', () => {
     expect(screen.getByLabelText(/Infos per E-Mail/)).not.toBeChecked()
     expect(screen.getByLabelText(/Angebote per Mail/)).not.toBeChecked()
     expect(screen.getByLabelText(/Nur im Portal/)).toBeChecked()
+  })
+
+  it('zeigt den Kopie-Hinweis und verlinkt die Datenschutzhinweise', async () => {
+    vi.mocked(einwilligungLaden).mockResolvedValue(daten())
+    rendere('/portal/willkommen', <PortalWillkommen />)
+    expect(await screen.findByText('Jederzeit änderbar')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Datenschutzhinweisen zum Portal' })).toHaveAttribute('href', '/portal/datenschutz')
   })
 
   it('zeigt ohne Pflicht-Haken den Fehler und speichert nichts', async () => {

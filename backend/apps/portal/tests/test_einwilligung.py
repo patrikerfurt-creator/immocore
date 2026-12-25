@@ -153,7 +153,7 @@ class SperreTest(Basis):
         self.assertEqual(zeile.wert, 'erteilt')
         self.assertEqual(zeile.portal_session_id, self.session.id)
         self.assertEqual(zeile.ip, '203.0.113.7')
-        self.assertIn('Verkaufsangebote von Immobilien per Mail', zeile.text)
+        self.assertIn('Verkaufsangebote von Immobilien per E-Mail', zeile.text)
         self.assertEqual(len(mail.outbox), 0)
         self.client.patch(ZUSTELLUNG_URL, {'werbung_maurer': False}, format='json')
         self.assertEqual(self.zeilen('werbung_maurer').count(), 2)
@@ -166,6 +166,26 @@ class SperreTest(Basis):
         self.assertIn(
             'Ich möchte Informationen rund um das Thema Wohnungseigentum per E-Mail erhalten.',
             einwilligung_text.text_fuer('werbung_demme'))
+
+    def test_freigegebene_texte_2026_12(self):
+        text = einwilligung_text.text_fuer('portal_zustellung')
+        for teil in ('Demme Immobilien Verwaltung GmbH', 'letzte Mahnung', 'widerrufen'):
+            self.assertIn(teil, text)
+        self.assertIn('0,30 € je Seite inkl. MwSt.',
+                      einwilligung_text.text_fuer('zusatzkopie', 'post'))
+        maurer = einwilligung_text.text_fuer('werbung_maurer')
+        self.assertIn('meinen Namen, meine Anschrift und meine E-Mail-Adresse', maurer)
+
+    def test_werbung_mit_geaendertem_text_wird_neu_nachgewiesen(self):
+        art = 'werbung_maurer'
+        alt = {**einwilligung_text._WERBUNG_NACH_ART[art], 'text': 'Alter Text'}
+        with mock.patch.dict(einwilligung_text._WERBUNG_NACH_ART, {art: alt}):
+            self.stimme_zu(werbung_maurer=True)
+        self.stimme_zu(werbung_maurer=True)
+        self.assertEqual(self.zeilen(art).filter(wert='erteilt').count(), 2)
+        self.assertIn('weitergeben', einwilligung_service.aktueller_stand(self.zugang)[art].text)
+        self.stimme_zu(werbung_maurer=True)  # gleicher Text: keine weitere Zeile
+        self.assertEqual(self.zeilen(art).count(), 2)
 
     def test_7_neue_textversion_sperrt_aber_zustellung_bleibt_gueltig(self):
         self.stimme_zu()

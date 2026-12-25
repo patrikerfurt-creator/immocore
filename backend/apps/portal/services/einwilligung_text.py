@@ -10,10 +10,10 @@ Bewusst nicht enthalten (E6): Zugangsfiktion und Fristhinweis.
 """
 import hashlib
 
-TEXT_VERSION = 'entwurf-1'
+TEXT_VERSION = '2026-12'
 # Variante für Zustellungsbevollmächtigte (Architektur 10.6): Zusatzsatz, dass die
 # Schreiben für die vertretenen Eigentümer an den Bevollmächtigten gehen.
-TEXT_VERSION_BEVOLLMAECHTIGTER = 'entwurf-1-bev'
+TEXT_VERSION_BEVOLLMAECHTIGTER = '2026-12-bev'
 
 ART_PORTAL_ZUSTELLUNG = 'portal_zustellung'
 ART_ZUSATZKOPIE = 'zusatzkopie'
@@ -23,10 +23,15 @@ ART_WERBUNG_MAURER = 'werbung_maurer'
 ZUSTELLUNG_UEBERSCHRIFT = 'Zustellung über das Portal'
 ZUSTELLUNG_HAKEN = 'Ich stimme der Zustellung über das Portal zu'
 ZUSTELLUNG_ERLAEUTERUNG = (
-    'Einladungen zur Eigentümerversammlung, Protokolle, Abrechnungen, Mahnungen '
-    'und andere Schreiben der Verwaltung werden mir im Portal bereitgestellt. '
-    'Über jedes neue Dokument werde ich per E-Mail benachrichtigt. Gerichtliche '
-    'und förmliche Zustellungen erfolgen weiterhin per Post.'
+    'Einladungen zur Eigentümerversammlung, Protokolle, Abrechnungen, '
+    'Wirtschaftspläne, Mahnungen und andere Schreiben der Demme Immobilien '
+    'Verwaltung GmbH werden mir im Portal bereitgestellt. Über jedes neue Dokument '
+    'werde ich per E-Mail benachrichtigt.\n\n'
+    'Die letzte Mahnung erhalte ich zusätzlich kostenlos per Post. Schreiben, für '
+    'die das Gesetz eine andere Form verlangt, erhalte ich weiterhin per Post.\n\n'
+    'Ich kann diese Zustimmung jederzeit unter „Meine Daten“ oder bei der '
+    'Verwaltung widerrufen. Danach kann ich das Portal nicht mehr nutzen und '
+    'erhalte meine Schreiben wieder per E-Mail oder Post.'
 )
 ZUSTELLUNG_HAKEN_BEVOLLMAECHTIGTER = (
     'Ich stimme der Zustellung über das Portal für mich und die von mir '
@@ -42,6 +47,7 @@ ZUSTELLUNG_HINWEIS_OHNE = (
 )
 
 ZUSATZKOPIE_UEBERSCHRIFT = 'Zusätzliche Kopie Ihrer Dokumente'
+ZUSATZKOPIE_HINWEIS = 'Sie können Ihre Auswahl jederzeit unter „Meine Daten“ ändern.'
 ZUSATZKOPIE_OPTIONEN = [
     {
         'wert': 'keine',
@@ -63,15 +69,17 @@ ZUSATZKOPIE_OPTIONEN = [
         'bezeichnung': 'Zusätzlich per Post',
         'preis': 'kostenpflichtig',
         'beschreibung': (
-            'Porto zzgl. 0,30 € je Seite. Beispiel: Einladung mit 6 Seiten = '
-            'Porto + 1,80 €. Die Kosten werden Ihnen gesondert berechnet.'
+            'Porto zuzüglich 0,30 € je Seite inkl. MwSt. Beispiel: Einladung mit '
+            '6 Seiten = Porto + 1,80 €. Die Kosten stellt Ihnen die Verwaltung in '
+            'Rechnung.'
         ),
     },
 ]
 
 WERBUNG_UEBERSCHRIFT = 'Informationen und Angebote'
 WERBUNG_HINWEIS = (
-    'Sie können die Einwilligung jederzeit unter „Meine Daten“ widerrufen. '
+    'Beide Einwilligungen sind freiwillig. Sie können sie jederzeit unter '
+    '„Meine Daten“ widerrufen. '
     'Ohne Haken nutzen Sie das Portal ganz normal.'
 )
 WERBUNG_OPTIONEN = [
@@ -86,7 +94,11 @@ WERBUNG_OPTIONEN = [
     {
         'art': ART_WERBUNG_MAURER,
         'firma': 'Maurer Immobilien Service',
-        'text': 'Ich möchte Verkaufsangebote von Immobilien per Mail erhalten.',
+        'text': (
+            'Ich möchte Verkaufsangebote von Immobilien per E-Mail erhalten. Dafür '
+            'darf die Demme Immobilien Verwaltung GmbH meinen Namen, meine Anschrift '
+            'und meine E-Mail-Adresse an Maurer Immobilien Service weitergeben.'
+        ),
     },
 ]
 
@@ -113,7 +125,7 @@ def zustellung_haken(vertretene_namen: list | None = None) -> str:
 def zustellung_erlaeuterung(vertretene_namen: list | None = None) -> str:
     if vertretene_namen is None:
         return ZUSTELLUNG_ERLAEUTERUNG
-    return f'{ZUSTELLUNG_ERLAEUTERUNG} {ZUSTELLUNG_ZUSATZ_BEVOLLMAECHTIGTER}'
+    return f'{ZUSTELLUNG_ERLAEUTERUNG}\n\n{ZUSTELLUNG_ZUSATZ_BEVOLLMAECHTIGTER}'
 
 
 def pflichttext_zustellung(vertretene_namen: list | None = None) -> str:
@@ -173,6 +185,7 @@ def hole_texte(vertretene_namen: list | None = None) -> dict:
         'zusatzkopie': {
             'art': ART_ZUSATZKOPIE,
             'ueberschrift': ZUSATZKOPIE_UEBERSCHRIFT,
+            'hinweis': ZUSATZKOPIE_HINWEIS,
             'vorgabe': 'keine',
             'optionen': zusatzkopie,
         },
