@@ -84,4 +84,23 @@ describe('Portal-Dokumente', () => {
     await waitFor(() => expect(meineDokumente).toHaveBeenLastCalledWith(
       { eigentuemerId: null, einheitId: null, ungelesen: true }))
   })
+
+  it('gliedert nach Dokumenttyp, zählt neue und lässt Gruppen zuklappen', async () => {
+    vi.mocked(meineDokumente).mockResolvedValue([
+      { ...DOK, id: '1', titel: 'Übernahme', kategorie: 'Allg. Schriftverkehr', neu: false },
+      { ...DOK, id: '2', titel: 'Umlage W1', kategorie: 'Sonderumlage' },
+      { ...DOK, id: '3', titel: 'Umlage W2', kategorie: 'Sonderumlage', neu: false },
+      { ...DOK, id: '4', titel: 'Hausordnung', kategorie: 'Hausordnung', neu: false },
+      { ...DOK, id: '5', titel: 'Unbenannt', kategorie: '', neu: false },
+    ])
+    rendere()
+    await screen.findByText('Umlage W1')
+    const gruppen = screen.getAllByRole('button', { expanded: true }).map(b => b.textContent)
+    expect(gruppen).toEqual([
+      '▾Sonderumlagen(2)1 neu', '▾Allgemeiner Schriftverkehr(1)', '▾Hausordnung(1)', '▾Sonstiges(1)',
+    ])
+    await userEvent.click(screen.getByRole('button', { name: /Sonderumlagen/ }))
+    expect(screen.queryByText('Umlage W1')).not.toBeInTheDocument()
+    expect(screen.getByText('Übernahme')).toBeInTheDocument()
+  })
 })

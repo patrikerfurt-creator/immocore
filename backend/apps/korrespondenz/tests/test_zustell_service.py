@@ -23,9 +23,9 @@ def _portal_person(nachname='Portalo', *, email='', aktiv=True):
 
 class AutomatischerKanalTest(VersandTestBasis):
 
-    def test_portal_zugang_gewinnt(self):
+    def test_portal_zugang_allein_genuegt_nicht(self):
         person = _portal_person(email='p@example.org')
-        self.assertEqual(zustell_service.automatischer_kanal(person), 'portal')
+        self.assertEqual(zustell_service.automatischer_kanal(person), 'email')
 
     def test_email_bei_zustimmung(self):
         person = neue_person('Mailer', email='m@example.org', zustimmung=True)
@@ -125,23 +125,23 @@ class ZustelleTest(VersandTestMixin, VersandTestBasis):
         prot = SchreibenVersandprotokoll.objects.get(schreiben=s)
         self.assertEqual(prot.status, 'erfolgreich')
 
-    def test_portal_ablage_ohne_mail(self):
+    def test_portalzugang_ohne_mail_geht_per_epost(self):
         person = _portal_person('PortalOhneMail')
         s = self.freigegeben(person=person)
         erg = zustell_service.zustelle(s, self.user)
         s.refresh_from_db()
-        self.assertEqual((erg.kanal, erg.status), ('portal', 'abgelegt'))
+        self.assertEqual((erg.kanal, erg.status), ('epost', 'erfolgreich'))
         self.assertEqual(s.status, 'versendet')
         self.assertEqual(len(mail.outbox), 0)
         prot = SchreibenVersandprotokoll.objects.get(schreiben=s)
-        self.assertEqual((prot.kanal, prot.status), ('portal', 'abgelegt'))
+        self.assertEqual((prot.kanal, prot.status), ('epost', 'erfolgreich'))
         self.assertEqual(prot.dokument_id, s.dokument_id)
 
-    def test_portal_mit_mail_bruecke(self):
+    def test_portalzugang_mit_mail_geht_per_email(self):
         person = _portal_person('PortalMitMail', email='pm@example.org')
         s = self.freigegeben(person=person)
-        zustell_service.zustelle(s, self.user)
-        self.assertEqual(len(mail.outbox), 1)   # Brücke bis die Portal-Ansicht existiert
+        self.assertEqual(zustell_service.zustelle(s, self.user).kanal, 'email')
+        self.assertEqual(len(mail.outbox), 1)
 
     def test_override_erzwingt_kanal(self):
         person = neue_person('Mailer', email='mailer@example.org', zustimmung=True)
@@ -167,7 +167,7 @@ class VersandplanTest(VersandTestMixin, VersandTestBasis):
                 version, person, objekt=self.s.objekt, serienlauf=lauf, user=self.user,
             )
         plan = zustell_service.versandplan(lauf)
-        self.assertEqual(plan['zusammenfassung'], {'portal': 1, 'email': 1, 'epost': 1})
+        self.assertEqual(plan['zusammenfassung'], {'portal': 0, 'email': 1, 'epost': 2})
         self.assertEqual(plan['anzahl'], 3)
 
 
