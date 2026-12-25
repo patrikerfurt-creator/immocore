@@ -13,6 +13,7 @@ import logging
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.db import transaction
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -24,7 +25,9 @@ from apps.dokumente.serializers_akten import (
     AktenregisterSerializer, DokumentVerschiebenSerializer,
     ObjektGruppeSerializer, RegisterGruppeSerializer,
 )
-from apps.dokumente.services import akten_service, register_vorschlag_service
+from apps.dokumente.services import (
+    ablage_service, akten_service, register_vorschlag_service,
+)
 from apps.objekte.models import Einheit, Objekt
 from apps.personen.models import Person
 from apps.rechnungen.models import Kreditor
@@ -163,7 +166,7 @@ class AktenregisterViewSet(mixins.ListModelMixin,
             qs = qs.filter(Q(objekt__isnull=True) | Q(objekt=objekt_id))
         aktenart = self.request.query_params.get('aktenart')
         if aktenart:
-            qs = qs.filter(aktenart__in=[aktenart, Aktenregister.AKTENART_ALLE])
+            qs = qs.filter(aktenart__in=Aktenregister.aktenarten_sichtbar_in(aktenart))
         return qs.order_by('sortierung', 'code')
 
     def perform_destroy(self, instance):
@@ -261,10 +264,63 @@ class DokumentEinsortierenView(APIView):
                                f'einsortiert werden.'},
                     status=status.HTTP_400_BAD_REQUEST)
 
-        dokument.register = register
-        dokument.save(update_fields=['register'])
+        ablage_service.einsortieren(dokument, register, quelle='hand')
         logger.info('Dokument %s einsortiert nach %s durch %s',
                     dokument.dateiname, register or '(kein Register)', request.user)
         return Response({'id': str(dokument.id),
                          'register': str(register.id) if register else None,
                          'register_bezeichnung': str(register) if register else ''})
+
+
+class DokumenteSammelEinsortierenView(APIView):
+    """``POST /api/v1/dokumente/einsortieren-sammel/``
+
+    ``{"dokumente": [<id>, ...], "register": <id>|null}`` — mehrere Dokumente
+    auf einmal einsortieren (Mehrfachauswahl in der Akte). Alles oder nichts:
+    passt ein Dokument nicht in ein objektspezifisches Register, wird keines
+    verschoben.
+    """
+    permission_classes = [IsAuthenticated]
+    MAX = 500
+
+    def post(self, request):
+        ids = request.data.get('dokumente') or []
+        if not isinstance(ids, list) or not ids:
+            return Response({'detail': 'Keine Dokumente uebergeben.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if len(ids) > self.MAX:
+            return Response({'detail': f'Hoechstens {self.MAX} Dokumente je Aufruf.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        eingabe = DokumentVerschiebenSerializer(data={'register': request.data.get('register')})
+        eingabe.is_valid(raise_exception=True)
+        register_id = eingabe.validated_data['register']
+        register = (get_object_or_404(Aktenregister, pk=register_id)
+                    if register_id else None)
+
+        try:
+            dokumente = list(Dokument.objects.filter(pk__in=ids))
+        except DjangoValidationError:
+            return Response({'detail': 'Ungueltige Dokument-ID.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if len(dokumente) != len(set(map(str, ids))):
+            return Response({'detail': 'Mindestens ein Dokument existiert nicht.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        if register and register.objekt_id:
+            sichtbar = set(Dokument.objects.fuer_objekt(register.objekt_id)
+                           .filter(pk__in=ids).values_list('pk', flat=True))
+            fremd = [d for d in dokumente if d.pk not in sichtbar]
+            if fremd:
+                return Response(
+                    {'detail': f'{len(fremd)} Dokument(e) gehoeren nicht zur Akte '
+                               f'von {register.objekt} und koennen dort nicht '
+                               f'einsortiert werden.'},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            for dokument in dokumente:
+                ablage_service.einsortieren(dokument, register, quelle='hand')
+        logger.info('%s Dokumente einsortiert nach %s durch %s', len(dokumente),
+                    register or '(kein Register)', request.user)
+        return Response({'anzahl': len(dokumente),
+                         'register': str(register.id) if register else None})

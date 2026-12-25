@@ -179,3 +179,51 @@ def render_einzel_bulk_zip(wp: Wirtschaftsplan) -> bytes:
             fname = f"EWP_{objekt.objektnummer}_{einheit.einheit_nr}_{wp.wirtschaftsjahr.jahr}.pdf"
             zf.writestr(fname, pdf)
     return buf.getvalue()
+
+
+def archiviere_einzelwirtschaftsplaene(wp: Wirtschaftsplan, user) -> int:
+    """Legt nach dem Beschluss je Einheit den Einzelwirtschaftsplan im DMS ab.
+
+    Owner ist die Einheit (Owner-Regel: genau ein Kontext-FK). Damit steht der
+    Plan in der Wohnungsakte und — ueber die Besitzzeit, maßgeblich
+    ``dokument_datum = wirkung_ab`` — in der Eigentuemerakte. Das Register
+    (WE01) setzt die Ablageregel fuer Kategorie "Einzelwirtschaftsplan".
+
+    Idempotent: ein schon abgelegter Plan derselben Fassung (gleicher
+    Dateiname an derselben Einheit) wird nicht noch einmal angelegt. Ein
+    Korrekturbeschluss hat ein anderes Beschlussdatum und damit einen eigenen
+    Dateinamen — beide Fassungen bleiben nachvollziehbar.
+
+    Entwuerfe werden nie archiviert. Gibt die Zahl neu abgelegter Plaene zurueck.
+    """
+    from django.core.files.base import ContentFile
+    from apps.dokumente.models import Dokument
+
+    if wp.status == 'entwurf':
+        return 0
+    objekt = wp.wirtschaftsjahr.objekt
+    jahr = wp.wirtschaftsjahr.jahr
+    stempel = wp.beschluss_datum.strftime('%Y%m%d') if wp.beschluss_datum else 'ohne-datum'
+    angelegt = 0
+    for einheit in Einheit.objects.filter(objekt=objekt).order_by('einheit_nr'):
+        dateiname = f"EWP_{objekt.objektnummer}_{einheit.einheit_nr}_{jahr}_{stempel}.pdf"
+        if Dokument.objects.filter(einheit=einheit, dateiname=dateiname).exists():
+            continue
+        pdf = render_einzel_pdf(wp, einheit)
+        Dokument.objects.create(
+            datei=ContentFile(pdf, name=dateiname),
+            dateiname=dateiname,
+            titel=f"Einzelwirtschaftsplan {jahr} – Einheit {einheit.einheit_nr}",
+            kategorie='Einzelwirtschaftsplan',
+            dokument_typ='abrechnung',
+            beschreibung=(
+                f"Einzelwirtschaftsplan {jahr}, beschlossen am "
+                f"{wp.beschluss_datum:%d.%m.%Y}, wirksam ab {wp.wirkung_ab:%d.%m.%Y}"
+                if wp.beschluss_datum else f"Einzelwirtschaftsplan {jahr}"
+            ),
+            dokument_datum=wp.wirkung_ab,
+            einheit=einheit,
+            hochgeladen_von=user,
+        )
+        angelegt += 1
+    return angelegt

@@ -19,7 +19,32 @@ import { Button } from '../ui/Button'
  *   Versicherungsbedarf. Die leere Zeile zeigt, wo etwas fehlt.
  * - "Ohne Register" steht am Ende und ist die Arbeitsliste: alles, was noch
  *   niemand einsortiert hat — vor allem die importierten Mails.
+ * - "In anderer Akte einsortiert" sammelt, was über den Beziehungsgraphen
+ *   hier erscheint, aber unter einem Register einer anderen Akte liegt
+ *   (z.B. Einzelabrechnungen in der Hausakte). Abgelegt, also keine Arbeit.
+ * - Innerhalb eines Registers wird nach Jahr gegliedert, sobald mehr als ein
+ *   Jahr vorkommt; mehrere Dokumente lassen sich per Auswahl gemeinsam
+ *   einsortieren.
  */
+
+/** Stabiler Schlüssel einer Gruppe — die beiden Sammelgruppen haben beide
+ *  keinen Code und keine register_id. */
+export function gruppenSchluessel(g: RegisterGruppe): string {
+  return g.register_id ?? g.art
+}
+
+/** Dokumente nach Jahr gruppiert, neueste zuerst; ohne Jahr ans Ende. */
+export function nachJahr(dokumente: AktenDokument[]): { jahr: number | null; dokumente: AktenDokument[] }[] {
+  const map = new Map<number | null, AktenDokument[]>()
+  for (const d of dokumente) {
+    const liste = map.get(d.jahr) ?? []
+    liste.push(d)
+    map.set(d.jahr, liste)
+  }
+  return [...map.entries()]
+    .sort(([a], [b]) => (b ?? -Infinity) - (a ?? -Infinity))
+    .map(([jahr, docs]) => ({ jahr, dokumente: docs }))
+}
 
 function datum(wert: string | null): string {
   if (!wert) return '—'
@@ -45,7 +70,7 @@ function RegisterZeile({ gruppe, aktiv, onWaehlen }: {
   onWaehlen: () => void
 }) {
   const leer = gruppe.anzahl === 0
-  const sammelgruppe = gruppe.register_id === null
+  const arbeitsliste = gruppe.art === 'ohne_register'
 
   return (
     <li>
@@ -70,7 +95,7 @@ function RegisterZeile({ gruppe, aktiv, onWaehlen }: {
           )}
         </span>
         <span className={`text-xs tabular-nums ${
-          sammelgruppe && gruppe.anzahl > 0 ? 'text-amber-700 font-medium'
+          arbeitsliste && gruppe.anzahl > 0 ? 'text-amber-700 font-medium'
             : leer ? 'text-gray-300' : 'text-gray-500'
         }`}>
           {gruppe.anzahl}
@@ -140,6 +165,7 @@ function UnterregisterFormular({ objektId, aktenart, eltern, onFertig, onAbbrech
 
 const QUELLE_LABEL: Record<Registervorschlag['quelle'], string> = {
   kreditor: 'Standardregister des Kreditors',
+  ablageregel: 'Ablageregel',
   dokumenttyp: 'Regel für den Dokumenttyp',
   ki: 'KI',
   keine: '',
@@ -196,13 +222,15 @@ function VorschlagHinweis({ vorschlag, uebernehmen, beschaeftigt }: {
 
 // ── Dokumentenliste (rechts) ───────────────────────────────────────────────
 
-function DokumentZeile({ dokument, register, aktuellesRegister, aktenart, objektId, onEinsortiert }: {
+function DokumentZeile({ dokument, register, aktuellesRegister, aktenart, objektId, onEinsortiert, ausgewaehlt, onAuswahl }: {
   dokument: AktenDokument
   register: RegisterGruppe[]
   aktuellesRegister: RegisterGruppe
   aktenart: Aktenart
   objektId?: string
   onEinsortiert: () => void
+  ausgewaehlt: boolean
+  onAuswahl: (an: boolean) => void
 }) {
   const [offen, setOffen] = useState(false)
   const [fehler, setFehler] = useState('')
@@ -230,6 +258,9 @@ function DokumentZeile({ dokument, register, aktuellesRegister, aktenart, objekt
   return (
     <li className="py-2 border-b border-gray-100 last:border-0">
       <div className="flex items-baseline justify-between gap-3">
+        <input type="checkbox" className="mt-0.5 shrink-0"
+               aria-label={`${dokument.anzeigename} auswählen`}
+               checked={ausgewaehlt} onChange={e => onAuswahl(e.target.checked)} />
         {/* Angezeigt wird der Anzeigename; der Originaldateiname steht im
             Tooltip — er bleibt der Bezug zur Datei im Archivordner. Kein
             truncate: lange Namen brechen um, statt unlesbar zu enden. */}
@@ -250,6 +281,13 @@ ${dokument.ist_mail ? 'Als Textvorschau öffnen' : 'Öffnen'}`}
       </div>
       <div className="flex items-center gap-3 mt-0.5">
         <span className="text-xs text-gray-500">{dokument.herkunft}</span>
+        {aktuellesRegister.art === 'andere_akte' && dokument.register_bezeichnung && (
+          <span className="text-xs text-gray-500">· liegt in {dokument.register_bezeichnung}</span>
+        )}
+        {dokument.register_quelle === 'regel' && (
+          <span className="text-[10px] bg-gray-100 text-gray-600 px-1 rounded"
+                title="Automatisch über eine Ablageregel einsortiert">Regel</span>
+        )}
         <button type="button" onClick={() => setOffen(!offen)}
                 className="text-xs text-gray-500 hover:text-gray-800 hover:underline">
           {offen ? 'abbrechen' : 'einsortieren'}
@@ -302,25 +340,51 @@ export default function Aktenansicht({ akte, aktenart, objektId, kontextKey, onR
   onReload: () => void
 }) {
   const qc = useQueryClient()
-  const [gewaehlterCode, setGewaehlterCode] = useState<string | null>(null)
+  const [gewaehlterSchluessel, setGewaehlterSchluessel] = useState<string | null>(null)
   const [neuesRegister, setNeuesRegister] = useState(false)
+  const [auswahl, setAuswahl] = useState<Set<string>>(new Set())
+  const [sammelFehler, setSammelFehler] = useState('')
 
-  // Beim Wechsel der Entität die Auswahl zurücksetzen — ein Registercode aus
+  // Beim Wechsel der Entität die Auswahl zurücksetzen — ein Register aus
   // der vorigen Akte kann hier ins Leere zeigen.
   useEffect(() => {
-    setGewaehlterCode(null)
+    setGewaehlterSchluessel(null)
     setNeuesRegister(false)
+    setAuswahl(new Set())
   }, [kontextKey])
 
   const gruppen = akte.register
-  const gewaehlt = gruppen.find(g => g.code === gewaehlterCode)
+  const gewaehlt = gruppen.find(g => gruppenSchluessel(g) === gewaehlterSchluessel)
     ?? gruppen.find(g => g.anzahl > 0)
     ?? gruppen[0]
 
   const neuLaden = () => {
     qc.invalidateQueries({ queryKey: ['registervorschlag'] })
+    setAuswahl(new Set())
     onReload()
   }
+
+  const sammel = useMutation({
+    mutationFn: (registerId: string | null) =>
+      aktenApi.sammelEinsortieren([...auswahl], registerId),
+    onSuccess: () => { setSammelFehler(''); neuLaden() },
+    onError: (f) => setSammelFehler(fehlertext(f, 'Das Einsortieren ist fehlgeschlagen.')),
+  })
+
+  const waehleGruppe = (g: RegisterGruppe) => {
+    setGewaehlterSchluessel(gruppenSchluessel(g))
+    setNeuesRegister(false)
+    setAuswahl(new Set())
+  }
+
+  const schalte = (id: string, an: boolean) => setAuswahl(alt => {
+    const neu = new Set(alt)
+    if (an) neu.add(id); else neu.delete(id)
+    return neu
+  })
+
+  const jahre = gewaehlt ? nachJahr(gewaehlt.dokumente) : []
+  const mitJahren = jahre.length > 1
 
   return (
     <div className="flex-1 min-h-0 flex border border-gray-200 rounded-lg overflow-hidden bg-white">
@@ -329,10 +393,10 @@ export default function Aktenansicht({ akte, aktenart, objektId, kontextKey, onR
         <ul className="py-1">
           {gruppen.map(gruppe => (
             <RegisterZeile
-              key={gruppe.code || 'ohne'}
+              key={gruppenSchluessel(gruppe)}
               gruppe={gruppe}
-              aktiv={gruppe.code === gewaehlt?.code}
-              onWaehlen={() => { setGewaehlterCode(gruppe.code); setNeuesRegister(false) }}
+              aktiv={!!gewaehlt && gruppenSchluessel(gruppe) === gruppenSchluessel(gewaehlt)}
+              onWaehlen={() => waehleGruppe(gruppe)}
             />
           ))}
         </ul>
@@ -376,24 +440,72 @@ export default function Aktenansicht({ akte, aktenart, objektId, kontextKey, onR
                 </div>
               )}
 
+              {auswahl.size > 0 && (
+                <div className="mb-2 flex flex-wrap items-center gap-2 rounded border border-blue-200 bg-blue-50 px-3 py-2"
+                     role="region" aria-label="Sammel-Einsortieren">
+                  <span className="text-xs text-blue-900">{auswahl.size} ausgewählt — einsortieren nach</span>
+                  <select
+                    aria-label="Register für die Auswahl"
+                    className="border rounded px-2 py-1 text-xs"
+                    defaultValue="__"
+                    disabled={sammel.isPending}
+                    onChange={e => {
+                      if (e.target.value === '__') return
+                      sammel.mutate(e.target.value || null)
+                    }}
+                  >
+                    <option value="__" disabled>Register wählen…</option>
+                    <option value="">— ohne Register —</option>
+                    {gruppen.filter(r => r.register_id).map(r => (
+                      <option key={r.register_id} value={r.register_id!}>
+                        {' '.repeat(r.ebene * 3)}{r.code} {r.bezeichnung}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className="text-xs text-blue-800 hover:underline"
+                          onClick={() => setAuswahl(new Set())}>Auswahl aufheben</button>
+                  {sammelFehler && <span className="text-xs text-red-700">{sammelFehler}</span>}
+                </div>
+              )}
+
               {gewaehlt.anzahl === 0 ? (
                 <p className="text-sm text-gray-400 py-4">
                   Noch nichts abgelegt.
                 </p>
               ) : (
-                <ul>
-                  {gewaehlt.dokumente.map(d => (
-                    <DokumentZeile
-                      key={d.id}
-                      dokument={d}
-                      register={gruppen}
-                      aktuellesRegister={gewaehlt}
-                      aktenart={aktenart}
-                      objektId={objektId}
-                      onEinsortiert={neuLaden}
-                    />
+                <>
+                  <label className="flex items-center gap-2 text-xs text-gray-500 py-1">
+                    <input type="checkbox"
+                           checked={auswahl.size === gewaehlt.dokumente.length}
+                           onChange={e => setAuswahl(e.target.checked
+                             ? new Set(gewaehlt.dokumente.map(d => d.id)) : new Set())} />
+                    Alle {gewaehlt.anzahl} auswählen
+                  </label>
+                  {jahre.map(({ jahr, dokumente }) => (
+                    <section key={jahr ?? 'ohne-jahr'}>
+                      {mitJahren && (
+                        <h3 className="mt-3 mb-1 text-xs font-semibold text-gray-600 border-b border-gray-200 pb-0.5">
+                          {jahr ?? 'Ohne Datum'} <span className="font-normal text-gray-400">({dokumente.length})</span>
+                        </h3>
+                      )}
+                      <ul>
+                        {dokumente.map(d => (
+                          <DokumentZeile
+                            key={d.id}
+                            dokument={d}
+                            register={gruppen}
+                            aktuellesRegister={gewaehlt}
+                            aktenart={aktenart}
+                            objektId={objektId}
+                            onEinsortiert={neuLaden}
+                            ausgewaehlt={auswahl.has(d.id)}
+                            onAuswahl={an => schalte(d.id, an)}
+                          />
+                        ))}
+                      </ul>
+                    </section>
                   ))}
-                </ul>
+                </>
               )}
             </div>
           </>
