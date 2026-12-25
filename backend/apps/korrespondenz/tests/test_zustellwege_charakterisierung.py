@@ -1,11 +1,13 @@
 """Charakterisierungstests der Zustellwege VOR der Portal-Anbindung (P4a).
 
 Sie halten das Verhalten bei ausgeschaltetem Schalter ``PORTAL_ZUSTELLUNG_AKTIV`` fest
-(Serienlauf ``automatischer_kanal``/``zustelle``/Portal-Übergangsablage/E-Post,
+(Serienlauf ``automatischer_kanal``/``zustelle``/E-Post,
 ``kanal_service.kanal_aufloesen``/``auch_brief``, ``schreiben_service.versenden``).
-Sie müssen vor und nach der Anbindung unverändert grün sein.
+Die frühere Portal-Übergangsablage ist entfernt: sie meldete Schreiben als versendet, die
+niemand sehen konnte.
 """
 from types import SimpleNamespace
+from unittest import mock
 
 from django.core import mail
 from django.test import SimpleTestCase, override_settings
@@ -56,9 +58,11 @@ class SerienlaufSchalterAusTest(VersandTestMixin, VersandTestBasis):
         self.mail_aktiv()
         self.person = neue_person('Standard')
 
-    def test_automatischer_kanal_nur_alter_portalzugang(self):
-        # Portal-Zugang aktiv, aber ohne jede Zustimmung: Schalter aus -> trotzdem 'portal'
-        self.assertEqual(zustell_service.automatischer_kanal(portal_zugang(neue_person('P1'))), 'portal')
+    def test_automatischer_kanal_nie_portal(self):
+        # Schalter aus: im Portal wäre das Schreiben nicht zu sehen -> E-Mail bzw. E-Post
+        self.assertEqual(zustell_service.automatischer_kanal(portal_zugang(neue_person('P1'))), 'epost')
+        self.assertEqual(zustell_service.automatischer_kanal(
+            portal_zugang(neue_person('P1M'), 'p1m@example.org')), 'email')
 
     def test_automatischer_kanal_bevollmaechtigter_typ_500_nicht_portal(self):
         bev = portal_zugang(neue_person('Bev', email='bev@example.org'))
@@ -75,22 +79,30 @@ class SerienlaufSchalterAusTest(VersandTestMixin, VersandTestBasis):
         eigentuemer.save()
         self.assertEqual(zustell_service.automatischer_kanal(eigentuemer), 'email')
 
-    def test_portal_ablage_legt_keine_portalzustellung_an(self):
+    def test_portalzugang_bekommt_mail_und_keine_portalzustellung(self):
         s = self.freigegeben(person=portal_zugang(neue_person('P2'), 'p2@example.org'))
         erg = zustell_service.zustelle(s, self.user)
         s.refresh_from_db()
-        self.assertEqual((erg.kanal, erg.status), ('portal', 'abgelegt'))
-        self.assertEqual(erg.hinweis, 'Im Portal (Eigentümerakte) abgelegt. Zusätzlich per E-Mail-Brücke versendet.')
-        self.assertEqual((s.status, s.kanal), ('versendet', 'portal'))
+        self.assertEqual((erg.kanal, erg.status), ('email', 'erfolgreich'))
+        self.assertEqual((s.status, s.kanal), ('versendet', 'email'))
         self.assertEqual(len(mail.outbox), 1)
         self.assertFalse(PortalZustellung.objects.exists())
         prot = SchreibenVersandprotokoll.objects.get(schreiben=s)
-        self.assertEqual((prot.kanal, prot.status, prot.empfaenger), ('portal', 'abgelegt', 'p2@example.org'))
+        self.assertEqual((prot.kanal, prot.status, prot.empfaenger), ('email', 'erfolgreich', 'p2@example.org'))
 
-    def test_override_portal_ohne_zugang_wird_nicht_abgefangen(self):
+    def test_gescheiterte_mail_gilt_nicht_als_versendet(self):
+        s = self.freigegeben(person=portal_zugang(neue_person('P3'), 'p3@example.org'))
+        with mock.patch.object(schreiben_service, '_sende_mail', return_value=('', 'SMTP weg')):
+            erg = zustell_service.zustelle(s, self.user)
+        s.refresh_from_db()
+        self.assertEqual((erg.kanal, erg.status, s.status),
+                         ('email', 'fehlgeschlagen', 'versand_fehlgeschlagen'))
+
+    def test_override_portal_faellt_auf_den_bisherigen_weg_zurueck(self):
         s = self.freigegeben(person=neue_person('OhneZugang'))
         erg = zustell_service.zustelle(s, self.user, kanal='portal')
-        self.assertEqual((erg.kanal, erg.status), ('portal', 'abgelegt'))
+        self.assertEqual((erg.kanal, erg.status), ('epost', 'erfolgreich'))
+        self.assertIn('Portal-Zustellung ist ausgeschaltet', erg.hinweis)
         self.assertFalse(PortalZustellung.objects.exists())
 
     def test_versandplan_und_lauf_ende_zu_ende(self):
@@ -107,7 +119,7 @@ class SerienlaufSchalterAusTest(VersandTestMixin, VersandTestBasis):
         lauf = serienlauf_service.verarbeite(lauf, self.user)
         self.assertEqual(lauf.status, 'versendet')
         kanaele = {s.empfaenger.nachname: (s.kanal, s.status) for s in lauf.schreiben.all()}
-        self.assertEqual(kanaele['LP'], ('portal', 'versendet'))
+        self.assertEqual(kanaele['LP'], ('epost', 'versendet'))
         self.assertEqual(kanaele['LM'], ('email', 'versendet'))
         self.assertEqual(kanaele['LE'], ('epost', 'versendet'))
         self.assertFalse(PortalZustellung.objects.exists())

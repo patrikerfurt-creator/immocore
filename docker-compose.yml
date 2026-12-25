@@ -63,6 +63,9 @@ services:
       REDIS_URL: redis://redis:6379/0
     volumes:
       - ./backend:/app
+      # Gleicher Dokumentenspeicher wie das Backend: der Worker erzeugt Serienbriefe
+      # (Logo lesen, PDF ablegen).
+      - backend_media:/app/media
       - ./CamtDAT:/app/camt_dat
       - ./Rechnungen:/app/rechnungen
       - ./Maileingang:/app/maileingang

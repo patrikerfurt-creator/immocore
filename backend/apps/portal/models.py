@@ -619,6 +619,13 @@ class PortalZustellung(models.Model):
         related_name='+',
     )
     aufgabe_gemeldet = models.BooleanField(default=False)
+    nachgetragen_am = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Gesetzt = früheres Dokument, das bereits auf anderem Weg versendet und erst '
+                  'nach der Portal-Zustimmung ins Postfach übernommen wurde. Keine Zustellung '
+                  'im Sinne des Nachweises: nie „neu“, keine Benachrichtigung, keine Kopie. '
+                  'bereitgestellt_am trägt dann das Datum des ursprünglichen Versands.',
+    )
 
     class Meta:
         verbose_name = 'Portal-Zustellung'

@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 PZ = PortalZustellung
 QUELLEN = tuple(wert for wert, _ in PZ.QUELLE_CHOICES)
 PORTO_FEHLT_TEXT = 'Porto-Staffel fehlt'
+ERSETZT_GRUND = 'Durch eine Portal-Zustellung ersetzt.'
 
 
 class PostfachFehler(Exception):
@@ -198,7 +199,7 @@ def stelle_bereit(person, dokument, *, quelle, titel, kategorie='', objekt=None,
         raise PostfachFehler(f'{zusteller.name} hat keinen Portal-Zugang.')
 
     vorhanden = _aktiv(person, dokument, zugang)
-    if vorhanden is not None:
+    if vorhanden is not None and vorhanden.nachgetragen_am is None:
         return vorhanden
 
     stand = einwilligung_service.aktueller_stand(zugang)
@@ -219,6 +220,10 @@ def stelle_bereit(person, dokument, *, quelle, titel, kategorie='', objekt=None,
 
     try:
         with transaction.atomic():
+            if vorhanden is not None:
+                # Bisher nur nachgetragen: die echte Zustellung ersetzt die Zeile.
+                PZ.objects.filter(pk=vorhanden.pk, zurueckgezogen_am__isnull=True).update(
+                    zurueckgezogen_am=timezone.now(), zurueckgezogen_grund=ERSETZT_GRUND)
             zustellung = PZ.objects.create(
                 zugang=zugang, person=person, quelle=quelle, objekt=objekt, einheit=einheit,
                 dokument=dokument, titel=titel[:255], kategorie=(kategorie or '')[:100],
@@ -321,7 +326,8 @@ def benachrichtige(zustellung_id) -> PortalZustellung | None:
         )
         if zustellung is None:
             return None
-        if zustellung.benachrichtigt_am is not None or zustellung.zurueckgezogen_am is not None:
+        if (zustellung.benachrichtigt_am is not None or zustellung.zurueckgezogen_am is not None
+                or zustellung.nachgetragen_am is not None):
             return zustellung
         try:
             mail_service.versende_neues_dokument(
@@ -348,6 +354,8 @@ def wiederhole_benachrichtigung(zustellung) -> PortalZustellung:
     zustellung.refresh_from_db()
     if zustellung.zurueckgezogen_am is not None:
         raise PostfachFehler('Das Dokument ist zurückgezogen.')
+    if zustellung.nachgetragen_am is not None:
+        raise PostfachFehler('Für nachgetragene frühere Dokumente gibt es keine Benachrichtigung.')
     if zustellung.benachrichtigt_am is not None:
         raise PostfachFehler('Die Benachrichtigung wurde bereits versendet.')
     return benachrichtige(zustellung.pk)
@@ -422,7 +430,7 @@ def zustellungen_fuer_portal(zugang, eigentuemer=None, einheit_id=None, ungelese
     if einheit_id:
         qs = qs.filter(einheit_id=einheit_id)
     if ungelesen:
-        qs = qs.filter(zuerst_abgerufen_am__isnull=True)
+        qs = qs.filter(zuerst_abgerufen_am__isnull=True, nachgetragen_am__isnull=True)
     return qs
 
 
