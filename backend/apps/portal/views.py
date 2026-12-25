@@ -37,6 +37,7 @@ from .serializers import (
     WegKarteSerializer,
 )
 from .services import (
+    bestand_service,
     einheiten_service,
     einwilligung_service,
     iban_service,
@@ -127,6 +128,7 @@ class MagicLinkEinloesenView(APIView):
             return Response(
                 {'detail': _UNGUELTIGER_LINK}, status=status.HTTP_401_UNAUTHORIZED
             )
+        bestand_service.trage_nach_ohne_fehler(session.zugang)
 
         return Response({
             'token': session.token,

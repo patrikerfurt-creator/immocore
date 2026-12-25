@@ -36,7 +36,7 @@ class PortalDokumentSerializer(serializers.ModelSerializer):
         return _einheit_bezeichnung(obj.einheit)
 
     def get_neu(self, obj) -> bool:
-        return obj.zuerst_abgerufen_am is None
+        return obj.zuerst_abgerufen_am is None and obj.nachgetragen_am is None
 
 
 class ZustellungVerwaltungSerializer(serializers.ModelSerializer):
@@ -60,6 +60,7 @@ class ZustellungVerwaltungSerializer(serializers.ModelSerializer):
             'quelle', 'objekt', 'objekt_bezeichnung', 'einheit', 'einheit_bezeichnung',
             'dokument', 'titel', 'kategorie', 'schreiben', 'serienlauf', 'ev',
             'status', 'bereitgestellt_am', 'benachrichtigt_am', 'benachrichtigung_fehler',
+            'nachgetragen_am',
             'erinnert_am', 'erinnerung_fehler', 'zuerst_abgerufen_am', 'zuletzt_abgerufen_am',
             'abruf_anzahl', 'abrufe',
             'kopie_kanal', 'kopie_status', 'kopie_fehler', 'post_kostenfrei',
@@ -87,6 +88,8 @@ class ZustellungVerwaltungSerializer(serializers.ModelSerializer):
             return 'zurueckgezogen'
         if obj.zuerst_abgerufen_am:
             return 'abgerufen'
+        if obj.nachgetragen_am:
+            return 'nachgetragen'
         if obj.benachrichtigt_am:
             return 'benachrichtigt'
         if obj.benachrichtigung_fehler:

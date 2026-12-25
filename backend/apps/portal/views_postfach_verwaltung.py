@@ -56,7 +56,8 @@ class PortalZustellungViewSet(viewsets.ReadOnlyModelViewSet):
             if params.get(feld):
                 qs = qs.filter(**{f'{feld}_id': params[feld]})
         if _wahr(params.get('nicht_abgerufen')):
-            qs = qs.filter(zuerst_abgerufen_am__isnull=True, zurueckgezogen_am__isnull=True)
+            qs = qs.filter(zuerst_abgerufen_am__isnull=True, zurueckgezogen_am__isnull=True,
+                           nachgetragen_am__isnull=True)
         if _wahr(params.get('benachrichtigung_fehlgeschlagen')):
             qs = qs.filter(benachrichtigt_am__isnull=True).exclude(benachrichtigung_fehler='')
         return qs

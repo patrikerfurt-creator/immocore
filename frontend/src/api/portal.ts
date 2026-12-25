@@ -761,6 +761,7 @@ export async function dokumentLaden(id: string, art: 'ansicht' | 'download'): Pr
 
 export type ZustellungStatus =
   'bereitgestellt' | 'benachrichtigt' | 'benachrichtigung_fehlgeschlagen' | 'abgerufen' | 'zurueckgezogen'
+  | 'nachgetragen'
 
 export interface ZustellungAbruf {
   zeitpunkt: string

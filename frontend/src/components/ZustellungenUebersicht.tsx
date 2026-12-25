@@ -12,6 +12,7 @@ const STATUS_LABEL: Record<ZustellungStatus, string> = {
   benachrichtigung_fehlgeschlagen: 'Benachrichtigung fehlgeschlagen',
   abgerufen: 'Abgerufen',
   zurueckgezogen: 'Zurückgezogen',
+  nachgetragen: 'Früheres Dokument',
 }
 const KOPIE_KANAL: Record<PortalZustellung['kopie_kanal'], string> = {
   keine: '–', email: 'E-Mail', post: 'Post',

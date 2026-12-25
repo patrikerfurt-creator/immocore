@@ -15,7 +15,7 @@ from .serializers_einwilligung import (
     ZustellungAendernSerializer,
     stand_dict,
 )
-from .services import einwilligung_service, einwilligung_text, zugang_service
+from .services import bestand_service, einwilligung_service, einwilligung_text, zugang_service
 from .services.einwilligung_service import EinwilligungFehler
 
 
@@ -61,6 +61,7 @@ class EinwilligungView(APIView):
             )
         except EinwilligungFehler as exc:
             return _fehler(exc)
+        bestand_service.trage_nach_ohne_fehler(request.portal_zugang)
         return Response(_antwort(request.portal_zugang), status=status.HTTP_201_CREATED)
 
 

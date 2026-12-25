@@ -17,6 +17,7 @@ export const ZUSTELLUNG_STATUS_LABEL: Record<ZustellungStatus, string> = {
   benachrichtigung_fehlgeschlagen: 'Benachrichtigung fehlgeschlagen',
   abgerufen: 'Abgerufen',
   zurueckgezogen: 'Zurückgezogen',
+  nachgetragen: 'Früheres Dokument',
 }
 
 const STATUS_STIL: Record<ZustellungStatus, string> = {
@@ -25,6 +26,7 @@ const STATUS_STIL: Record<ZustellungStatus, string> = {
   benachrichtigung_fehlgeschlagen: 'bg-red-100 text-red-700',
   abgerufen: 'bg-green-100 text-green-800',
   zurueckgezogen: 'bg-gray-100 text-gray-600',
+  nachgetragen: 'bg-gray-100 text-gray-700',
 }
 
 const KOPIE_STATUS_LABEL: Record<PortalZustellung['kopie_status'], string> = {

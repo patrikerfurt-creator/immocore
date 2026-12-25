@@ -794,6 +794,6 @@ class AltesRoutingTest(BevollmaechtigterBasis):
 
         self.zugang_bev.refresh_from_db()
         self.assertEqual(self.zugang_bev.status, 'aktiv')
-        self.assertFalse(zustell_service._hat_portalzugang(frisch(self.bev)))
-        # Eigentümer (Typ 100) mit aktivem Zugang bleibt Portal.
-        self.assertTrue(zustell_service._hat_portalzugang(frisch(self.c)))
+        self.assertNotEqual(zustell_service.automatischer_kanal(frisch(self.bev)), 'portal')
+        # Schalter aus: auch der Eigentümer (Typ 100) mit aktivem Zugang nicht.
+        self.assertNotEqual(zustell_service.automatischer_kanal(frisch(self.c)), 'portal')
