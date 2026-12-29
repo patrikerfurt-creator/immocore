@@ -125,10 +125,19 @@ function unescHtml(s: string): string {
   return s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
+/** Formatierungs-Tags, die auch in Text ohne Absatz-Tags vorkommen dürfen (der Renderer gibt sie roh aus). */
+const INLINE_TAG = /^<\/?(strong|b|em|i|u|s|sub|sup|small|span)(\s[^<>]*)?>$/i
+
+/** Escaped Text ohne Absatz-Tags, lässt aber Formatierungs-Tags und vorhandene Entities stehen. */
+function escAusserInline(s: string): string {
+  return s.replace(/<[^<>]*>|&(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);|[&<>]/gi, teil =>
+    INLINE_TAG.test(teil) || (teil.length > 1 && teil.startsWith('&')) ? teil : escHtml(teil))
+}
+
 /**
  * Gespeicherter Blocktext -> HTML für TipTap. Text ohne Block-Tags gilt als
  * Absätze (Leerzeile = neuer Absatz, Zeilenumbruch = `<br>`), wie im Renderer
- * des Backends. `{{ ausdruck }}` wird zum Platzhalter-Chip.
+ * des Backends; Formatierungs-Tags wie `<strong>` bleiben erhalten. `{{ ausdruck }}` wird zum Platzhalter-Chip.
  */
 export function jinjaZuEditorHtml(quelle: string | null | undefined): string {
   const text = quelle ?? ''
@@ -137,7 +146,7 @@ export function jinjaZuEditorHtml(quelle: string | null | undefined): string {
     html = text
   } else {
     const absaetze = text.trim().split(/\n\s*\n/).map(a => a.trim()).filter(Boolean)
-    html = absaetze.map(a => `<p>${escHtml(a).replace(/\n/g, '<br>')}</p>`).join('')
+    html = absaetze.map(a => `<p>${escAusserInline(a).replace(/\n/g, '<br>')}</p>`).join('')
   }
   return html.replace(PLATZHALTER, (_m, ausdruck: string) =>
     `<span data-platzhalter="${escAttr(ausdruck)}">{{ ${escHtml(ausdruck)} }}</span>`)

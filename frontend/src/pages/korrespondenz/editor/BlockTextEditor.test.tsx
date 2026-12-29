@@ -36,6 +36,16 @@ describe('BlockTextEditor', () => {
     expect(screen.getByText('Zweiter Absatz')).toBeInTheDocument()
   })
 
+  it('behält Fettdruck aus Text ohne Absatz-Tags beim Bearbeiten', async () => {
+    const { container, onChange, holeEditor } = rendere('Portal <strong>www.example.org</strong> nutzen')
+    const feld = await screen.findByLabelText('Testblock')
+    expect(container.querySelector('strong')).toHaveTextContent('www.example.org')
+    await act(async () => { feld.focus() })
+    await act(async () => { holeEditor().chain().focus('end').insertContent('!').run() })
+    const letzter = onChange.mock.calls[onChange.mock.calls.length - 1][0] as string
+    expect(letzter).toBe('<p>Portal <strong>www.example.org</strong> nutzen!</p>')
+  })
+
   it('gibt Änderungen als Jinja-Text zurück (Chip -> {{ ausdruck }})', async () => {
     const { onChange, holeEditor } = rendere('<p>Hallo </p>')
     // Die Editor-Instanz kommt über onFokus (DOM-Fokus auf das Editierfeld).

@@ -19,6 +19,16 @@ describe('jinjaZuEditorHtml', () => {
     expect(jinjaZuEditorHtml('a < b & c')).toBe('<p>a &lt; b &amp; c</p>')
   })
 
+  it('behält Fettdruck in Text ohne Block-Tags (nicht als sichtbares <strong>)', () => {
+    expect(jinjaZuEditorHtml('Konto\n\nIBAN: <strong>{{ bank.iban | iban }}</strong>, <em>neu</em>'))
+      .toBe('<p>Konto</p><p>IBAN: <strong><span data-platzhalter="bank.iban | iban">{{ bank.iban | iban }}</span></strong>, <em>neu</em></p>')
+  })
+
+  it('escaped spitze Klammern, die kein Formatierungs-Tag sind, und lässt Entities stehen', () => {
+    expect(jinjaZuEditorHtml('<info@example.org> A&nbsp;B &amp; C'))
+      .toBe('<p>&lt;info@example.org&gt; A&nbsp;B &amp; C</p>')
+  })
+
   it('wandelt Platzhalter samt Filter in Chips', () => {
     const html = jinjaZuEditorHtml('<p>Ab {{ hausgeld.gueltig_ab | datum }} gilt es</p>')
     expect(html).toContain('<span data-platzhalter="hausgeld.gueltig_ab | datum">{{ hausgeld.gueltig_ab | datum }}</span>')
