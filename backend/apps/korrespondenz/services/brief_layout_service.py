@@ -188,17 +188,38 @@ def baue_bezugszeichen(kontext: dict) -> dict:
     }
 
 
+def _flaechen_text(einheit: dict) -> str:
+    """Flächenbezeichnung und Lage, z. B. ``Wohnung Nr. 299, 1. OG links``.
+
+    Eine reine Zahl als Bezeichnung bekommt den Typ davor (``Wohnung 12``). Steckt ein
+    Teil schon im anderen (``Haus 1-0.1`` / ``Haus 1``), steht er nur einmal da.
+    """
+    bezeichnung = (einheit.get('einheit_nr') or '').strip()
+    lage = (einheit.get('lage') or '').strip()
+    typ = (einheit.get('typ') or '').strip()
+    if bezeichnung.isdigit():
+        if typ and typ.lower() in lage.lower():
+            bezeichnung = ''
+        else:
+            bezeichnung = f'{typ or "Einheit"} {bezeichnung}'
+    if bezeichnung and bezeichnung.lower() in lage.lower():
+        bezeichnung = ''
+    elif lage and lage.lower() in bezeichnung.lower():
+        lage = ''
+    return ', '.join(t for t in (bezeichnung, lage) if t)
+
+
 def baue_objektzeilen(kontext: dict) -> list:
-    """``Objekt: 53-WEG …`` / ``Fläche: 0012-Wohnung …``; entfällt ohne Objekt/Einheit."""
+    """``Objekt: 53-WEG …`` / ``Fläche: 0012-Wohnung Nr. 12, 2. OG …``; entfällt ohne Objekt/Einheit."""
     zeilen = []
     objekt = kontext.get('objekt') or {}
     if objekt.get('bezeichnung'):
         nummer = objekt.get('objektnummer')
         zeilen.append('Objekt: ' + (f'{nummer}-' if nummer else '') + objekt['bezeichnung'])
     einheit = kontext.get('einheit') or {}
-    if einheit.get('lage') or einheit.get('flaechennummer'):
-        nummer = einheit.get('flaechennummer')
-        zeilen.append('Fläche: ' + '-'.join(t for t in (nummer, einheit.get('lage')) if t))
+    teile = [t for t in (einheit.get('flaechennummer'), _flaechen_text(einheit)) if t]
+    if teile:
+        zeilen.append('Fläche: ' + '-'.join(teile))
     return zeilen
 
 
