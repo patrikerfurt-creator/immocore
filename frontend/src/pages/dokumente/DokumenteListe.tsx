@@ -166,6 +166,10 @@ export function DokumenteListe() {
   const [searchParams] = useSearchParams()
   const [objektId, setObjektId] = useState(searchParams.get('objekt') ?? '')
   const [kategorie, setKategorie] = useState('')
+  const [filterRegister, setFilterRegister] = useState('')
+  const [filterTyp, setFilterTyp] = useState('')
+  const [filterJahr, setFilterJahr] = useState('')
+  const [suche, setSuche] = useState('')
   const [uploadKategorie, setUploadKategorie] = useState('allgemein')
   const [beschreibung, setBeschreibung] = useState('')
   const [ordering, setOrdering] = useState<Ordering | ''>('')
@@ -201,12 +205,22 @@ export function DokumenteListe() {
   const registerAuswahl = (registerAlle ?? []).filter(
     r => r.objekt === null || r.objekt === uploadObjektId,
   )
+  // Registerfilter: nur die gemeinsame Gliederung — ein Elternregister
+  // findet auch seine objektspezifischen Unterregister ("16" -> "16/A").
+  const { data: filterRegisterListe } = useQuery({
+    queryKey: ['aktenregister', 'alle'],
+    queryFn: () => aktenApi.alleRegister(),
+  })
   const { data: dokumente, isLoading } = useQuery({
-    queryKey: ['dokumente', objektId, kategorie, ordering],
+    queryKey: ['dokumente', objektId, kategorie, ordering, filterRegister, filterTyp, filterJahr, suche],
     queryFn: () => {
       const params: Record<string, string> = {}
       if (objektId) params.objekt = objektId
       if (kategorie) params.kategorie = kategorie
+      if (filterRegister) params.register = filterRegister
+      if (filterTyp) params.dokument_typ = filterTyp
+      if (/^\d{4}$/.test(filterJahr)) params.jahr = filterJahr
+      if (suche.trim()) params.search = suche.trim()
       if (ordering) params.ordering = ordering
       return dokumenteApi.list(params)
     },
@@ -458,7 +472,7 @@ export function DokumenteListe() {
         )}
       </div>
 
-      <div className="flex gap-3 mb-4">
+      <div className="flex flex-wrap gap-3 mb-4">
         <select
           className="rounded border border-gray-300 px-3 py-2 text-sm"
           value={objektId}
@@ -477,6 +491,42 @@ export function DokumenteListe() {
           <option value="">Alle Kategorien</option>
           {KATEGORIEN.map(k => <option key={k} value={k}>{k}</option>)}
         </select>
+        <select
+          aria-label="Register"
+          className="rounded border border-gray-300 px-3 py-2 text-sm"
+          value={filterRegister}
+          onChange={e => setFilterRegister(e.target.value)}
+        >
+          <option value="">Alle Register</option>
+          <option value="ohne">Ohne Register</option>
+          {(filterRegisterListe ?? []).filter(r => r.objekt === null).map(r => (
+            <option key={r.id} value={r.id}>{r.code} {r.bezeichnung}</option>
+          ))}
+        </select>
+        <select
+          aria-label="Dokumenttyp"
+          className="rounded border border-gray-300 px-3 py-2 text-sm"
+          value={filterTyp}
+          onChange={e => setFilterTyp(e.target.value)}
+        >
+          <option value="">Alle Typen</option>
+          {DOKUMENT_TYPEN.map(t => <option key={t.wert} value={t.wert}>{t.label}</option>)}
+        </select>
+        <input
+          aria-label="Jahr"
+          className="w-24 rounded border border-gray-300 px-3 py-2 text-sm"
+          placeholder="Jahr"
+          inputMode="numeric"
+          value={filterJahr}
+          onChange={e => setFilterJahr(e.target.value.replace(/\D/g, '').slice(0, 4))}
+        />
+        <input
+          aria-label="Suche"
+          className="flex-1 min-w-40 rounded border border-gray-300 px-3 py-2 text-sm"
+          placeholder="Suche in Titel, Dateiname, Beschreibung"
+          value={suche}
+          onChange={e => setSuche(e.target.value)}
+        />
       </div>
 
       {isLoading ? (

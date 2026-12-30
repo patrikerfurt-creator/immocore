@@ -291,7 +291,8 @@ def lege_einladung_in_hausakte_ab(ev, erstellt_von) -> None:
         return
 
     pdf.register = register
-    pdf.save(update_fields=['register'])
+    pdf.register_quelle = 'system'
+    pdf.save(update_fields=['register', 'register_quelle'])
     vermerke_ereignis(
         ev, 'einladung_abgelegt', erstellt_von,
         text=f'Einladung "{pdf.dateiname}" in Hausakte-Register '

@@ -20,8 +20,13 @@ AUS_DEM_PAPIER = {
 
 class AktenregisterSeedTest(TestCase):
     def test_einundzwanzig_register_sind_angelegt(self):
+        # Hausakte 01-20 plus "21 Schriftwechsel" (alle Akten). Die Register
+        # der Wohnungs-/Eigentuemerakte (Migration 0017) zaehlen hier nicht.
         self.assertEqual(
-            Aktenregister.objects.filter(objekt__isnull=True).count(), 21)
+            Aktenregister.objects.filter(
+                objekt__isnull=True,
+                aktenart__in=[Aktenregister.AKTENART_HAUS, Aktenregister.AKTENART_ALLE],
+            ).count(), 21)
 
     def test_gewohnte_nummern_stehen_unveraendert(self):
         for code, teil in AUS_DEM_PAPIER.items():
@@ -44,13 +49,16 @@ class AktenregisterSeedTest(TestCase):
                          Aktenregister.AKTENART_EIGENTUEMER):
             with self.subTest(aktenart=aktenart):
                 codes = [r.code for r in akten_service.register_einer_akte(aktenart)]
-                self.assertEqual(codes, ['21'])
+                self.assertIn('21', codes)
+                self.assertFalse(any(c.isdigit() and c != '21' for c in codes))
 
     def test_sortierung_laesst_platz_zum_einschieben(self):
         # Zehnerschritte: zwischen zwei Register passt eines, ohne alle
         # folgenden neu zu nummerieren.
-        werte = sorted(Aktenregister.objects.filter(objekt__isnull=True)
-                       .values_list('sortierung', flat=True))
+        werte = sorted(Aktenregister.objects.filter(
+            objekt__isnull=True,
+            aktenart__in=[Aktenregister.AKTENART_HAUS, Aktenregister.AKTENART_ALLE],
+        ).values_list('sortierung', flat=True))
         self.assertEqual(werte[0], 10)
         self.assertTrue(all(b - a == 10 for a, b in zip(werte, werte[1:])))
 

@@ -27,11 +27,22 @@ export interface AktenDokument {
   /** Über welchen Weg das Dokument in dieser Akte landet: "Einheit W01",
    *  "Vorgang V-26-00038", "Rechnungsbeleg", "Mail-Import", "Objekt". */
   herkunft: string
+  /** Jahr für die Gliederung im Register: fachliches Datum, sonst Ablagedatum. */
+  jahr: number | null
+  /** Wer das Register gesetzt hat ('' = vor Einführung erfasst). */
+  register_quelle: '' | 'hand' | 'regel' | 'ki' | 'system'
+  /** "WE01 Wirtschaftsplan …" — gebraucht in der Gruppe "In anderer Akte einsortiert". */
+  register_bezeichnung: string
 }
 
+/** 'ohne_register' = Arbeitsliste; 'andere_akte' = abgelegt, aber unter einem
+ *  Register einer anderen Akte (z.B. Einzelabrechnungen in der Hausakte). */
+export type GruppenArt = 'register' | 'ohne_register' | 'andere_akte'
+
 export interface RegisterGruppe {
-  /** null bei der Sammelgruppe "Ohne Register". */
+  /** null bei den Sammelgruppen ("Ohne Register", "In anderer Akte einsortiert"). */
   register_id: string | null
+  art: GruppenArt
   code: string
   bezeichnung: string
   pfad: string
@@ -80,7 +91,7 @@ export interface Registervorschlag {
   code: string
   bezeichnung: string
   /** Woher der Vorschlag stammt (siehe register_vorschlag_service). */
-  quelle: 'kreditor' | 'dokumenttyp' | 'ki' | 'keine'
+  quelle: 'kreditor' | 'ablageregel' | 'dokumenttyp' | 'ki' | 'keine'
   konfidenz: number | null
   begruendung: string
   fehler: string
@@ -133,6 +144,11 @@ export const aktenApi = {
   registerListe: (aktenart: Aktenart = 'haus'): Promise<AktenregisterEintrag[]> =>
     client.get('/aktenregister/', { params: { aktenart } }).then(r => r.data),
 
+  /** Alle Register der gemeinsamen Gliederung und aller Objekte — für den
+   *  Registerfilter der Dokumentliste (akten-übergreifend). */
+  alleRegister: (): Promise<AktenregisterEintrag[]> =>
+    client.get('/aktenregister/').then(r => r.data),
+
   /** Legt eine objektspezifische Untergliederung an ("05/A Hebeanlage"). */
   unterregisterAnlegen: (eingabe: UnterregisterEingabe) =>
     client.post('/aktenregister/', eingabe).then(r => r.data),
@@ -143,6 +159,11 @@ export const aktenApi = {
   /** Setzt das Register eines Dokuments; null nimmt es wieder heraus. */
   einsortieren: (dokumentId: string, registerId: string | null) =>
     client.post(`/dokumente/${dokumentId}/einsortieren/`, { register: registerId })
+      .then(r => r.data),
+
+  /** Mehrere Dokumente auf einmal einsortieren (alles oder nichts). */
+  sammelEinsortieren: (dokumentIds: string[], registerId: string | null): Promise<{ anzahl: number }> =>
+    client.post('/dokumente/einsortieren-sammel/', { dokumente: dokumentIds, register: registerId })
       .then(r => r.data),
 
   /** Schlägt ein Register vor, ohne es zu setzen. Lazy aufrufen (die

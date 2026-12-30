@@ -19,7 +19,7 @@ from django.core.files.base import ContentFile
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from apps.dokumente.models import Aktenregister, Dokument
+from apps.dokumente.models import Ablageregel, Aktenregister, Dokument
 from apps.objekte.models import Einheit, Objekt
 from apps.personen.models import EigentumsVerhaeltnis, Person
 from apps.rechnungen.models import Kreditor, Rechnung
@@ -178,9 +178,10 @@ class WohnungsUndEigentuemerakteApiTest(AktenApiBasis):
                                   {'einheit': str(self.einheit.id)})
 
         self.assertEqual(antwort.status_code, 200)
-        # Nur "21 Schriftwechsel" hat aktenart='alle'; eigene
-        # Wohnungsakten-Register gibt es noch nicht.
-        self.assertEqual([r['code'] for r in antwort.data['register']], ['21'])
+        # Eigene W-Register, das gemeinsame WE01 (Wohnungs- + Eigentuemerakte)
+        # und "21 Schriftwechsel" — keine Hausakten- oder E-Register.
+        self.assertEqual([r['code'] for r in antwort.data['register']],
+                         ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'WE01', '21'])
 
     def test_eigentuemerakte_liefert_die_person(self):
         person = Person.objects.create(
@@ -300,6 +301,12 @@ class RegistervorschlagApiTest(AktenApiBasis):
     Getestet wird die deterministische Dokumenttyp-Stufe (beschluss -> "15"):
     sie braucht keinen API-Schluessel und keinen Claude-Aufruf.
     """
+
+    def setUp(self):
+        super().setUp()
+        # Ohne Ablageregeln: geprueft wird die Vorschlags-Stufe selbst. Mit
+        # Regeln saesse das Register schon beim Anlegen (test_ablageregeln.py).
+        Ablageregel.objects.all().delete()
 
     def _beschluss(self, dateiname='beschluss.pdf'):
         dokument = self._dokument(dateiname, objekt=self.objekt)

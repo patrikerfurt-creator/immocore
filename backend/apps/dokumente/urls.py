@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import DokumentViewSet
 from .views_akten import (
-    AktenregisterViewSet, DokumentEinsortierenView, EigentuemerakteView,
+    AktenregisterViewSet, DokumenteSammelEinsortierenView, DokumentEinsortierenView, EigentuemerakteView,
     HausakteView, KreditorakteView, RegistervorschlagView, WohnungsakteView,
 )
 
@@ -11,7 +11,11 @@ router = DefaultRouter()
 router.register(r'dokumente', DokumentViewSet, basename='dokumente')
 router.register(r'aktenregister', AktenregisterViewSet, basename='aktenregister')
 
-urlpatterns = router.urls + [
+urlpatterns = [
+    # Vor router.urls: sonst faengt dokumente/<pk>/ den Pfad ab.
+    path('dokumente/einsortieren-sammel/',
+         DokumenteSammelEinsortierenView.as_view(), name='dokumente-einsortieren-sammel'),
+] + router.urls + [
     path('akten/hausakte/', HausakteView.as_view(), name='akte-haus'),
     path('akten/wohnungsakte/', WohnungsakteView.as_view(), name='akte-wohnung'),
     path('akten/eigentuemerakte/', EigentuemerakteView.as_view(), name='akte-eigentuemer'),

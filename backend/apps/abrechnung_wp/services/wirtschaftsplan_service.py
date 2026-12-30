@@ -188,7 +188,29 @@ def commite_beschluss(wp: Wirtschaftsplan, beschluss_datum: date, top: str, beme
         diff_stats = verarbeite_rueckwirkenden_beschluss(wp, ev_ba_map, user)
         stats.update(diff_stats)
 
+    # DMS: Einzelwirtschaftsplaene erst nach erfolgreichem Commit ablegen —
+    # scheitert der Beschluss, entsteht kein verwaistes Dokument.
+    _archiviere_nach_commit(wp, user)
+
     return stats
+
+
+def _archiviere_nach_commit(wp, user):
+    if user is None:
+        return
+
+    def _start():
+        from apps.abrechnung_wp.tasks import einzelwirtschaftsplaene_archivieren
+        try:
+            einzelwirtschaftsplaene_archivieren.delay(str(wp.id), user.pk)
+        except Exception:
+            # Broker nicht erreichbar: Beschluss bleibt gueltig, die Ablage
+            # laesst sich per Task/Shell nachholen.
+            import logging
+            logging.getLogger(__name__).exception(
+                'Ablage der Einzelwirtschaftsplaene fuer WP %s nicht gestartet', wp.id)
+
+    transaction.on_commit(_start)
 
 
 @transaction.atomic
