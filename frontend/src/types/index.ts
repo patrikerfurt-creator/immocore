@@ -349,6 +349,8 @@ export interface SEPAMandat {
   bic: string
   unterzeichnet_am: string
   aktiv: boolean
+  /** Herkunft: von der Verwaltung erfasst oder vom Eigentümer im Portal erteilt. */
+  quelle?: 'verwaltung' | 'portal'
 }
 
 export type SollstellungRichtung = 'forderung' | 'guthaben'
