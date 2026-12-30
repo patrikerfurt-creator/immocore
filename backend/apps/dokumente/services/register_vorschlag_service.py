@@ -184,7 +184,7 @@ def _ueber_ki(dokument, register: list, nach_code: dict, ergebnis: dict,
     try:
         import anthropic
 
-        modell = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+        modell = settings.ANTHROPIC_MODEL
         client = anthropic.Anthropic(api_key=api_key)
         antwort = client.messages.create(
             model=modell,

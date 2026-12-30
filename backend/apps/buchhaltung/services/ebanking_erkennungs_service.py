@@ -922,7 +922,7 @@ Antworte NUR mit JSON (kein Markdown):
 
     try:
         client = anthropic.Anthropic(api_key=api_key)
-        model = getattr(settings, 'ANTHROPIC_MODEL', 'claude-haiku-4-5-20251001')
+        model = settings.ANTHROPIC_MODEL
         msg = client.messages.create(
             model=model, max_tokens=4000,  # claude-sonnet-5 denkt zuerst — Budget für Thinking + JSON
             messages=[{'role': 'user', 'content': prompt}],

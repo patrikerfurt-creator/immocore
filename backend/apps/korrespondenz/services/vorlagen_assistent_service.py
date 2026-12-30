@@ -136,7 +136,7 @@ def _rufe_ki(prompt: str) -> str:
     api_key = getattr(settings, 'ANTHROPIC_API_KEY', None)
     if not api_key:
         raise AssistentNichtVerfuegbar('ANTHROPIC_API_KEY nicht konfiguriert.')
-    modell = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+    modell = settings.ANTHROPIC_MODEL
     client = anthropic.Anthropic(api_key=api_key, timeout=TIMEOUT_SEKUNDEN, max_retries=0)
     try:
         nachricht = client.messages.create(

@@ -212,7 +212,7 @@ def _ueber_ki(dateiname: str, beschreibung: str, inhalt_text: str,
     try:
         import anthropic
 
-        modell = getattr(settings, 'ANTHROPIC_MODEL', 'claude-sonnet-4-5')
+        modell = settings.ANTHROPIC_MODEL
         teile = [f'Dateiname: {dateiname}']
         if beschreibung:
             teile.append(f'Beschreibung: {beschreibung[:500]}')
