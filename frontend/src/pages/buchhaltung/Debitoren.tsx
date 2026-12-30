@@ -115,7 +115,7 @@ function DebSortIcon({ active, dir }: { active: boolean; dir: DebSortDir }) {
   return <span className="ml-1 text-primary-600">{dir === 'asc' ? '↑' : '↓'}</span>
 }
 
-function PersonenkontoListe({
+export function PersonenkontoListe({
   objektId,
   wjId,
   wjSelector,
@@ -143,7 +143,7 @@ function PersonenkontoListe({
     (k.einheit_nr ?? '').toLowerCase().includes(filters.einheit_nr.toLowerCase()) &&
     (filters.saldo === '' || EUR(k.saldo_offen).includes(filters.saldo)) &&
     k.status.toLowerCase().includes(filters.status.toLowerCase()) &&
-    (filters.sepa === '' || (k.sepa_mandat?.aktiv ? 'ja' : 'nein').includes(filters.sepa.toLowerCase())),
+    (filters.sepa === '' || sepaFilterText(k.sepa_mandat).includes(filters.sepa.trim().toLowerCase())),
   ), [konten, filters])
 
   const sorted = useMemo(() => [...filtered].sort((a, b) => {
@@ -262,7 +262,13 @@ function PersonenkontoListe({
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         {k.sepa_mandat?.aktiv
-                          ? <span className="text-green-500 text-base">✓</span>
+                          ? (
+                            <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+                              <span className="text-green-500 text-base">✓</span>
+                              {k.sepa_mandat.quelle === 'portal' && <PortalBadge />}
+                              <span className="text-xs text-gray-500">{mandatDatum(k.sepa_mandat)}</span>
+                            </div>
+                          )
                           : <span className="text-gray-300 text-base">—</span>
                         }
                       </td>
@@ -296,7 +302,7 @@ function PersonenkontoListe({
 // Ebene 2: Kontoauszug (Gesamt-Buchungen)
 // ---------------------------------------------------------------------------
 
-function KontoauszugView({
+export function KontoauszugView({
   konto,
   objektId,
   wjId,
@@ -467,6 +473,29 @@ function KontoauszugView({
 // Lastschriftmandat-Sektion
 // ---------------------------------------------------------------------------
 
+function mandatDatum(mandat: SEPAMandat): string {
+  return new Date(mandat.unterzeichnet_am).toLocaleDateString('de-DE', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+  })
+}
+
+/** Suchtext der SEPA-Spalte: „ja“/„nein“, bei Portal-Mandaten zusätzlich „portal“. */
+function sepaFilterText(mandat: SEPAMandat | null): string {
+  if (!mandat?.aktiv) return 'nein'
+  return mandat.quelle === 'portal' ? 'ja portal' : 'ja'
+}
+
+function PortalBadge() {
+  return (
+    <span
+      title="Vom Eigentümer im Portal erteilt"
+      className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700"
+    >
+      Portal
+    </span>
+  )
+}
+
 const inputCls = 'w-full text-sm border border-gray-300 rounded px-2.5 py-1.5 focus:outline-none focus:border-blue-500'
 const labelCls = 'text-xs text-gray-400 mb-1'
 
@@ -586,7 +615,13 @@ function LastschriftmandatSection({ konto, objektId }: { konto: PersonenkontoSal
           )}
           <div>
             <dt className="text-xs text-gray-400">Unterzeichnet am</dt>
-            <dd className="text-gray-800">{new Date(mandat.unterzeichnet_am).toLocaleDateString('de-DE')}</dd>
+            <dd className="text-gray-800">{mandatDatum(mandat)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-gray-400">Herkunft</dt>
+            <dd className="text-gray-800">
+              {mandat.quelle === 'portal' ? <PortalBadge /> : 'Verwaltung'}
+            </dd>
           </div>
           <div>
             <dt className="text-xs text-gray-400">Status</dt>

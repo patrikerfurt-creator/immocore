@@ -254,6 +254,7 @@ def _sepa_mandat_data(mandat):
         'bic': mandat.bic,
         'unterzeichnet_am': str(mandat.unterzeichnet_am),
         'aktiv': mandat.aktiv,
+        'quelle': mandat.quelle,
     }
 
 
