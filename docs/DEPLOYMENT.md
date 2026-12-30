@@ -75,6 +75,13 @@ ssh -i "$USERPROFILE/.ssh/strato_server_key" -o StrictHostKeyChecking=no patrik@
 | Compose-Datei | `docker-compose.prod.yml` |
 | Env-Datei | `.env.prod` (nicht in Git) |
 
+**epostbox (SFTP-Postversand):** Die SFTP-Adresse `printing.epostbox.de:2222`
+ist als Voreinstellung im Code hinterlegt (`backend/config/settings.py:288-294`).
+Sie lässt sich in `.env.prod` mit `EPOSTBOX_SFTP_HOST`, `EPOSTBOX_SFTP_PORT`
+und `EPOSTBOX_SFTP_VERZEICHNIS` überschreiben. Ändert sich der Host, muss auch
+`EPOSTBOX_SFTP_HOSTKEY` angepasst werden. `EPOSTBOX_UPLOAD_AB` ist ein Zeitpunkt,
+keine Adresse. Alles Weitere steht in `docs/EPOSTBOX_SFTP_BETRIEB.md`.
+
 ## Container-Status prüfen
 
 ```bash
